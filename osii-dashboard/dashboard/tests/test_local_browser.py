@@ -445,7 +445,7 @@ def test_processor_settings_are_saved_on_a_dedicated_page(isolated_library):
         extractor = "Python text-layer PDF and Office extractor"
         expect(page.get_by_role("heading", name=extractor, exact=True)).to_be_visible()
         detail_url = page.url
-        chunk_size = page.get_by_role("spinbutton", name="chunk chars")
+        chunk_size = page.get_by_role("form", name="Processing settings").get_by_role("spinbutton", name="chunk chars", exact=True)
         expect(chunk_size).to_have_value("4000")
         chunk_size.fill("4200")
         page.get_by_role("button", name="Save settings", exact=True).click()
