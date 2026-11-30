@@ -233,6 +233,41 @@ def queue_directory(page, path, names, status, *, last_folder=None):
     return run
 
 
+def test_browse_custom_source_and_saved_folder_link(isolated_library):
+    from osii.domain.storage.folders import write_folder_manifest
+    from osii.domain.storage.root_descriptor import write_root_toml
+
+    _, configured_root, env = isolated_library
+    custom_root = configured_root.with_name("osii_files")
+    nested = custom_root / "reports"
+    nested.mkdir(parents=True)
+    store = Path(env["OSII_ROOT"])
+    for file, text in [
+        (custom_root / "welcome.txt", "A document at the custom source root."),
+        (nested / "inspection.txt", "A document in the reports folder."),
+    ]:
+        file.write_text(text, encoding="utf-8")
+        NativeTextExtractor().extract(
+            source_path=file, data_volume_root=custom_root.parent, osii_store=store,
+        )
+    write_root_toml(store, "root", container_path=str(custom_root))
+    write_folder_manifest(store, "older-reports", "reports", [], [])
+
+    # Reopening this saved library with a different configured source root
+    # still needs to resolve legacy links against the recorded file paths.
+    with dashboard_page(isolated_library, "browse-custom-source-trace") as page:
+        page.goto("/browse")
+        page.get_by_role("button", name="Open folder osii_files", exact=True).click()
+        expect(page.get_by_role("button", name="Open file welcome.txt", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Open file inspection.txt", exact=True)).to_have_count(0)
+        page.get_by_role("button", name="Open folder reports", exact=True).click()
+        expect(page.get_by_role("button", name="Open file inspection.txt", exact=True)).to_be_visible()
+
+        page.goto("/browse?folder_id=older-reports")
+        expect(page.get_by_role("button", name="Open file inspection.txt", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Open file welcome.txt", exact=True)).to_have_count(0)
+
+
 def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(isolated_library):
     root, source, env = isolated_library
     first = source / "reports"
@@ -410,7 +445,7 @@ def test_processor_settings_are_saved_on_a_dedicated_page(isolated_library):
         extractor = "Python text-layer PDF and Office extractor"
         expect(page.get_by_role("heading", name=extractor, exact=True)).to_be_visible()
         detail_url = page.url
-        chunk_size = page.get_by_role("spinbutton", name="chunk chars")
+        chunk_size = page.get_by_role("form", name="Processing settings").get_by_role("spinbutton", name="chunk chars", exact=True)
         expect(chunk_size).to_have_value("4000")
         chunk_size.fill("4200")
         page.get_by_role("button", name="Save settings", exact=True).click()
