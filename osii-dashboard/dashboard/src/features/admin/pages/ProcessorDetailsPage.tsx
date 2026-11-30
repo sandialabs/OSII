@@ -37,7 +37,7 @@ function RuntimeSettings({ id, saved, properties, busy, run }: {
   run: RunAction;
 }) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
-  return <Paper variant="outlined" component="form" sx={{ p: 2 }} onSubmit={event => {
+  return <Paper variant="outlined" component="form" aria-labelledby="processing-settings-heading" sx={{ p: 2 }} onSubmit={event => {
     event.preventDefault();
     void run(async () => {
       await saveProcessorSettings(id, { ...saved, ...draft });
@@ -46,7 +46,7 @@ function RuntimeSettings({ id, saved, properties, busy, run }: {
     });
   }}>
     <Stack spacing={1.5}>
-      <Typography variant="h6" component="h2">Processing settings</Typography>
+      <Typography variant="h6" component="h2" id="processing-settings-heading">Processing settings</Typography>
       {Object.entries(properties).map(([name, property]) => <ProcessorConfigInput key={name} name={name} property={property}
         value={draft[name] ?? saved[name] ?? property.default} onChange={value => setDraft(current => ({ ...current, [name]: value }))} />)}
       <Button type="submit" variant="contained" disabled={busy || !Object.keys(draft).length} sx={{ alignSelf: "start" }}>Save settings</Button>
@@ -191,11 +191,11 @@ export function ProcessorDetailsPage() {
       {notice && <Alert severity={notice.severity} onClose={() => setNotice(null)} sx={{ overflowWrap: "anywhere" }}>{notice.text}</Alert>}
       {settings.isError && <Alert severity="error">{settings.error.message}</Alert>}
       {Object.keys(properties).length > 0 && settings.data &&
-        <RuntimeSettings key={id} id={id} saved={settings.data.settings[id] ?? emptySettings} properties={properties} busy={busy} run={run} />}
+        <RuntimeSettings key={"runtime:" + id} id={id} saved={settings.data.settings[id] ?? emptySettings} properties={properties} busy={busy} run={run} />}
       {endpoint && <EndpointSettings key={JSON.stringify([endpoint.id, endpoint.base_url, endpoint.model_access?.bindings])} endpoint={endpoint}
         providers={providers.data?.models ?? []} busy={busy} run={run} />}
       {!endpoint && address && <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{address}</Typography>}
-      <ProcessorStartupSettings key={id} processorId={id} service={service} />
+      <ProcessorStartupSettings key={"startup:" + id} processorId={id} service={service} />
       <Paper component="section" variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1}>
           <Typography variant="h6" component="h2">Status</Typography>

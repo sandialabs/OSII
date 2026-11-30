@@ -79,15 +79,16 @@ export function BrowsePage() {
     queryKey: ["catalog-browse-legacy", folderId],
     enabled: pathParam === null && Boolean(folderId),
     queryFn: async ({ signal }) => {
-      const { scopes } = await listFolderScopes();
+      const { scopes, source_namespace: savedSourceName } = await listFolderScopes();
       const folder = scopes.find(item => item.folder_id === folderId);
       const path = normalizeFolderPath(folder?.path ?? "");
       if (!path) return path;
       const result = await browseCatalog(path, { signal });
       // Older sidecar folder records were relative to the configured source
       // while document records can include the source folder as a prefix.
-      return result.items.length || !result.source_name || path.startsWith("external/")
-        ? path : result.source_name + "/" + path;
+      const sourceName = savedSourceName || result.source_name;
+      return result.items.length || !sourceName || path.startsWith("external/")
+        ? path : sourceName + "/" + path;
     },
   });
   if (legacyPath.fetchStatus !== "idle" && legacyPath.isPending) return <LinearProgress aria-label="Loading folder" />;
