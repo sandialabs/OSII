@@ -596,6 +596,8 @@ def run_worker(
                             enricher_config=enricher_config or {},
                         )
                         append_log(run_id, f"Enrichment complete: {src.name}")
+                        for warning in enrichment_result.get("warnings", ()):
+                            append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
                         _record_failure(run_id, index, exc, enricher_name, "enrichment")
                         enrichment_error = redact(str(exc))
@@ -605,6 +607,8 @@ def run_worker(
                     enrichment_item["steps"]["enricher"] = "error" if enrichment_error else "done"
                     enrichment_item["enrichment"] = enrichment_result.get("result") if enrichment_result else None
                     enrichment_item["enrichment_error"] = enrichment_error
+                    if enrichment_result and enrichment_result.get("warnings"):
+                        enrichment_item["note"] = " ".join(redact(warning) for warning in enrichment_result["warnings"])
                     save_run(run)
 
                 run = get_run(run_id)

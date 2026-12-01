@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.env_credentials import resolve_secret
 from app.ollama_context import (
-    OllamaContextOverflow,
+    OllamaPromptIncomplete,
     complete_document_chat,
     raise_for_context_overflow,
 )
@@ -272,6 +272,8 @@ class ProviderSynthesizer(Synthesizer):
         model = _model(self.provider, "synthesis", request.config)
         max_tokens = max(256, min(int(request.config.get("max_tokens", 1200)), 4000))
         temperature = max(0.0, min(float(request.config.get("temperature", 0.2)), 2.0))
+        context_warnings = []
+
         def complete(messages, *, metadata=False):
             if self.provider == "ollama":
                 provider_payload = {"model": model, "messages": messages, "stream": False, "options": {"num_predict": max_tokens, "temperature": temperature}}
@@ -282,12 +284,17 @@ class ProviderSynthesizer(Synthesizer):
                     schema["properties"] = {name: schema["properties"][name] for name in fields}
                     schema["required"] = list(fields)
                     provider_payload["format"] = schema
-                payload = complete_document_chat(
-                    lambda body: CLIENTS["ollama"].request(
-                        "POST", "/api/chat", payload=body, timeout=180, capability="synthesis"
-                    ),
-                    provider_payload,
-                )
+                try:
+                    payload = complete_document_chat(
+                        lambda body: CLIENTS["ollama"].request(
+                            "POST", "/api/chat", payload=body, timeout=180, capability="synthesis"
+                        ),
+                        provider_payload,
+                    )
+                except OllamaPromptIncomplete as exc:
+                    if metadata:
+                        context_warnings.append(str(exc))
+                    raise
                 markdown = payload.get("message", {}).get("content", "")
             else:
                 payload = CLIENTS[self.provider].request("POST", "/chat/completions", payload={"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}, timeout=180, capability="synthesis")
@@ -301,6 +308,7 @@ class ProviderSynthesizer(Synthesizer):
                     )
             return markdown, payload.get("usage", {})
         response = synthesize_bounded(request, self.descriptor, model, complete, complete_metadata=lambda messages: complete(messages, metadata=True))
+        response.warnings.extend(context_warnings)
         response.metadata.update(provider=self.provider, endpoint_type="ollama-native" if self.provider == "ollama" else "openai-compatible")
         return response
 
@@ -545,7 +553,7 @@ def gateway_chat(
                 lambda body: _gateway_request(client, "POST", "/api/chat", payload=body, timeout=180),
                 provider_payload,
             )
-        except OllamaContextOverflow as exc:
+        except OllamaPromptIncomplete as exc:
             raise HTTPException(status_code=422, detail={
                 "code": "ollama_context_overflow", "error": str(exc),
             }) from exc
