@@ -230,7 +230,10 @@ def _call_model(
         )
     except APIStatusError as exc:
         detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
-        if response_format and isinstance(detail, dict) and detail.get("provider_status"):
+        if isinstance(detail, dict) and (
+            detail.get("code") == "ollama_context_overflow"
+            or (response_format and detail.get("provider_status"))
+        ):
             batch = request.scope.metadata.get("scope_batch", {}).get("id")
             location = f" (connection {model}, batch {batch})" if batch is not None else f" (connection {model})"
             raise ValueError(f"{detail['error']}{location}") from None

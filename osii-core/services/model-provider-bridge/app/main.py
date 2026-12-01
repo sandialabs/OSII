@@ -17,6 +17,11 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.env_credentials import resolve_secret
+from app.ollama_context import (
+    OllamaContextOverflow,
+    complete_document_chat,
+    raise_for_context_overflow,
+)
 
 from osii.processor_sdk import (
     Capability,
@@ -128,6 +133,8 @@ class ProviderHTTP:
             response.raise_for_status()
             data = response.json()
         except requests.HTTPError as exc:
+            if self.provider == "ollama" and path == "/api/chat" and (payload or {}).get("truncate") is False:
+                raise_for_context_overflow(exc.response)
             detail = (exc.response.text or str(exc))[:1000]
             if 400 <= exc.response.status_code < 500:
                 # Processor API reports invalid provider inputs as 422 so the
@@ -275,7 +282,12 @@ class ProviderSynthesizer(Synthesizer):
                     schema["properties"] = {name: schema["properties"][name] for name in fields}
                     schema["required"] = list(fields)
                     provider_payload["format"] = schema
-                payload = CLIENTS[self.provider].request("POST", "/api/chat", payload=provider_payload, timeout=180, capability="synthesis")
+                payload = complete_document_chat(
+                    lambda body: CLIENTS["ollama"].request(
+                        "POST", "/api/chat", payload=body, timeout=180, capability="synthesis"
+                    ),
+                    provider_payload,
+                )
                 markdown = payload.get("message", {}).get("content", "")
             else:
                 payload = CLIENTS[self.provider].request("POST", "/chat/completions", payload={"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}, timeout=180, capability="synthesis")
@@ -476,6 +488,12 @@ def _gateway_request(client: ProviderHTTP, method: str, path: str, *, payload: d
         return response.json()
     except (requests.RequestException, ValueError) as exc:
         if (
+            client.provider == "ollama" and path == "/api/chat"
+            and payload.get("truncate") is False
+            and isinstance(exc, requests.HTTPError) and exc.response is not None
+        ):
+            raise_for_context_overflow(exc.response)
+        if (
             isinstance(exc, requests.HTTPError)
             and exc.response is not None
             and exc.response.status_code in {400, 422}
@@ -522,13 +540,15 @@ def gateway_chat(
             provider_payload["format"] = response_format.json_schema.schema_
         elif response_format and response_format.type == "json_object":
             provider_payload["format"] = "json"
-        payload = _gateway_request(
-            client,
-            "POST",
-            "/api/chat",
-            payload=provider_payload,
-            timeout=180,
-        )
+        try:
+            payload = complete_document_chat(
+                lambda body: _gateway_request(client, "POST", "/api/chat", payload=body, timeout=180),
+                provider_payload,
+            )
+        except OllamaContextOverflow as exc:
+            raise HTTPException(status_code=422, detail={
+                "code": "ollama_context_overflow", "error": str(exc),
+            }) from exc
         content = payload.get("message", {}).get("content", "")
         result = {
             "id": f"chatcmpl-{uuid.uuid4().hex}",

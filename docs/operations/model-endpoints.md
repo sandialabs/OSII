@@ -84,6 +84,14 @@ the associated secret file. It does not substitute a shared key if a selected
 connection's named credential is missing. New chat connections also provide
 synthesis; processor modules continue to use their explicitly bound connections.
 
+For native Ollama connections, document summaries and wikis ask Ollama to
+reject prompts that exceed the available context. When Ollama reports the
+required input size, OSII can retry once with more context, up to 65,536 tokens.
+This requires an Ollama version that supports disabling prompt truncation in
+`/api/chat`. Larger contexts use more memory. If Ollama still cannot fit a
+prompt, reduce the synthesis window or wiki input batch in the processor
+settings, or select a model with a larger context.
+
 Reranking configuration creates a callable in `app.state.rag_reranker` for
 opt-in Core RAG strategies. It does not change default chat or ordinary search.
 There are no automatic model downloads, index rebuilds, or model invocations

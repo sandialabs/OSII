@@ -38,6 +38,97 @@ def test_provider_client_preserves_ollama_context_error(monkeypatch):
         CLIENTS["ollama"].request("POST", "/api/embed", payload={"input": ["long"]})
 
 
+@pytest.mark.parametrize("route", ["synthesis", "gateway", "structured_gateway"])
+@pytest.mark.parametrize(("required", "runner_limit", "expected_contexts"), [
+    (3048, 8192, [4096]),
+    (6505, 8192, [4096, 8192]),
+    (7900, 12288, [4096, 12288]),
+    (6505, 4096, [4096, 8192]),
+    (70000, 8192, [4096]),
+])
+def test_ollama_document_context_keeps_all_evidence_or_reports_overflow(
+    monkeypatch, route, required, runner_limit, expected_contexts
+):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test")
+    monkeypatch.setenv("OSII_MODEL_GATEWAY_SECRET", "test-gateway-secret")
+    monkeypatch.setattr("app.main.model_connection", lambda alias: {
+        "type": "ollama-local", "base_url": "http://ollama.test",
+        "model": "actual", "capabilities": ["chat"],
+    })
+    evidence = ["Alder 317", "Birch 463", "Cedar 589"]
+    document = ("\n" + "instrument log\n" * 1300).join(evidence)
+    calls = []
+
+    def ollama(method, url, *, json, **kwargs):
+        assert (method, url) == ("POST", "http://ollama.test/api/chat")
+        calls.append(json)
+        requested = json["options"].get("num_ctx", 4096)
+        available = min(requested, runner_limit)
+        prompt = json["messages"][-1]["content"]
+        response = requests.Response()
+        response.status_code = 200
+        if required > available:
+            if json.get("truncate") is False:
+                response.status_code = 400
+                response._content = (
+                    f'request ({required} tokens) exceeds the available context size '
+                    f'({available} tokens), try increasing it'
+                ).encode()
+                return response
+            # Match the old behavior: it answered from the tail and still
+            # returned a successful HTTP response.
+            prompt = prompt[-len(evidence[-1]):]
+        response.json = lambda: {
+            "message": {"content": "# Calibration results\n\n" + "\n".join(
+                fact for fact in evidence if fact in prompt
+            )},
+        }
+        return response
+
+    monkeypatch.setattr(requests, "request", ollama)
+    with TestClient(app) as client:
+        if route == "synthesis":
+            response = client.post("/ollama/synthesizer/v1/synthesize", json={
+                "request_id": "summary", "config": {
+                    "model": "actual", "extract_metadata": False, "max_tokens": 512,
+                },
+                "scope": {"scope_type": "object", "scope_id": "a", "documents": [
+                    {"file_id": "a", "filename": "a.txt", "text": document},
+                ]},
+            })
+        else:
+            token = issue_model_gateway_token(
+                tool_id="toolbox.readable-wiki", job_id="wiki", bindings={"chat": "writer"},
+            )
+            body = {"model": "writer", "max_tokens": 512, "messages": [
+                {"role": "user", "content": document},
+            ]}
+            if route == "structured_gateway":
+                body["response_format"] = {"type": "json_object"}
+            response = client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token}"},
+                json=body,
+            )
+
+    if required <= runner_limit:
+        assert response.status_code == 200, response.text
+        body = response.json()
+        markdown = body["markdown"] if route == "synthesis" else body["choices"][0]["message"]["content"]
+        assert all(fact in markdown for fact in evidence)
+    else:
+        assert response.status_code == 422, response.text
+        assert f"{required:,} input tokens" in response.text
+        assert "smaller synthesis window or wiki input batch" in response.text
+    assert [call["options"].get("num_ctx", 4096) for call in calls] == expected_contexts
+    assert "num_ctx" not in calls[0]["options"]
+    assert all(call["truncate"] is False and call["shift"] is False for call in calls)
+    assert all(call["messages"] == calls[0]["messages"] for call in calls)
+    assert all(call["options"]["num_predict"] == 512 for call in calls)
+    if route == "structured_gateway":
+        assert all(call["format"] == "json" for call in calls)
+
+
 def test_synthesis_explains_output_budget_exhaustion(monkeypatch):
     monkeypatch.setenv("OSII_CHAT_MODEL", "reasoning-model")
     monkeypatch.setattr(CLIENTS["openai"], "request", lambda *args, **kwargs: {
