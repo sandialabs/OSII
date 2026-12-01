@@ -90,7 +90,12 @@ required input size, OSII can retry once with more context, up to 65,536 tokens.
 This requires an Ollama version that supports disabling prompt truncation in
 `/api/chat`. Larger contexts use more memory. If Ollama still cannot fit a
 prompt, reduce the synthesis window or wiki input batch in the processor
-settings, or select a model with a larger context.
+settings, or select a model with a larger context. OSII also rejects replies
+that declare truncation or report implausibly few prompt tokens. Older Ollama
+versions may ignore the no-truncation flag. The count check can catch severe
+clipping when token usage is available. Use a current Ollama for full enforcement.
+Context failures appear in the run's issues. Optional metadata can report a
+context warning while keeping a completed summary.
 
 Reranking configuration creates a callable in `app.state.rag_reranker` for
 opt-in Core RAG strategies. It does not change default chat or ordinary search.

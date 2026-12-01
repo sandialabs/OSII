@@ -13,7 +13,11 @@ _CONTEXT_ERROR = re.compile(
 )
 
 
-class OllamaContextOverflow(ValueError):
+class OllamaPromptIncomplete(ValueError):
+    """Ollama rejected or appears to have clipped source text."""
+
+
+class OllamaContextOverflow(OllamaPromptIncomplete):
     def __init__(self, prompt_tokens: int, context_tokens: int) -> None:
         self.prompt_tokens = prompt_tokens
         self.context_tokens = context_tokens
@@ -37,7 +41,7 @@ def complete_document_chat(send: Callable[[dict], dict], payload: dict) -> dict:
     # Keep the provider's configured context for requests that already fit.
     request = {**payload, "truncate": False, "shift": False}
     try:
-        return send(request)
+        result = send(request)
     except OllamaContextOverflow as overflow:
         options = request["options"]
         needed = max(
@@ -49,4 +53,21 @@ def complete_document_chat(send: Callable[[dict], dict], payload: dict) -> dict:
         )
         if retry_context > MAX_RETRY_CONTEXT:
             raise
-        return send({**request, "options": {**options, "num_ctx": retry_context}})
+        result = send({**request, "options": {**options, "num_ctx": retry_context}})
+
+    # Older Ollama versions may ignore truncate=false. Check the provider's
+    # count against a conservative word count to flag severe clipping.
+    evaluated = result.get("prompt_eval_count")
+    words = sum(
+        len(re.findall(r"\w+", message["content"]))
+        for message in request["messages"]
+        if isinstance(message.get("content"), str)
+    )
+    if (result.get("truncated") is True or result.get("done_reason") in {"truncated", "context_length"}
+            or (words >= 1024 and isinstance(evaluated, int) and evaluated < 0.6 * words)):
+        counts = f" It reported {evaluated:,} prompt tokens for {words:,} words." if isinstance(evaluated, int) else ""
+        raise OllamaPromptIncomplete(
+            "Ollama appears to have truncated the input." + counts
+            + " OSII discarded the response. Reduce the input window or use a model with a larger context."
+        )
+    return result

@@ -686,3 +686,41 @@ def test_bridge_credential_file_must_contain_one_valid_key(monkeypatch, tmp_path
     assert resolve_secret("OPENAI_API_KEY") == ""
     secret.write_text("valid-key\n", encoding="utf-8")
     assert resolve_secret("OPENAI_API_KEY") == "valid-key"
+
+
+@pytest.mark.parametrize("route", ["synthesis", "gateway"])
+def test_ollama_discards_suspected_clipped_success(monkeypatch, route):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test")
+    monkeypatch.setattr("app.main.model_connection", lambda alias: {
+        "type": "ollama-local", "model": "actual", "capabilities": ["chat"],
+    })
+    calls = []
+
+    def reply(method, url, *, json, **kwargs):
+        calls.append(json)
+        response = requests.Response()
+        response.status_code = 200
+        response.json = lambda: {
+            "message": {"content": "Tail only"}, "prompt_eval_count": 2048, "eval_count": 2,
+        }
+        return response
+
+    monkeypatch.setattr(requests, "request", reply)
+    document = "instrument log " * 3500
+    if route == "gateway":
+        token = issue_model_gateway_token(tool_id="wiki", job_id="clipped", bindings={"chat": "writer"})
+        result = TestClient(app).post("/v1/chat/completions",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"model": "writer", "messages": [{"role": "user", "content": document}]})
+    else:
+        result = TestClient(app).post("/ollama/synthesizer/v1/synthesize", json={
+            "request_id": "clipped",
+            "config": {"model": "actual", "extract_metadata": False},
+            "scope": {"scope_type": "object", "scope_id": "source", "documents": [
+                {"file_id": "source", "filename": "report.pdf", "text": document},
+            ]},
+        })
+    assert result.status_code == 422
+    assert "appears to have truncated the input" in result.text
+    assert "Tail only" not in result.text
+    assert len(calls) == 1
