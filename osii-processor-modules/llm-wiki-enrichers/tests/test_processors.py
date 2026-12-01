@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 from fastapi.testclient import TestClient
 
@@ -69,6 +71,32 @@ def test_readable_wiki_returns_one_standard_markdown_artifact() -> None:
     assert fake.requests[0]["model"] == "top"
     assert "response_format" not in fake.requests[0]
     assert "Treat Atlas" in fake.requests[0]["messages"][1]["content"]
+
+
+def test_readable_wiki_reports_ollama_context_failure_without_an_artifact(monkeypatch):
+    source = request()
+    source.scope.metadata["scope_batch"] = {"phase": "map", "id": "map-2"}
+    source.model_context = ModelContext(
+        gateway_url="http://gateway.test/v1", token="test-token", bindings={"chat": "top"}
+    )
+    gateway_detail = {
+        "code": "ollama_context_overflow",
+        "error": "Ollama needs to read 7,000 input tokens. Use a smaller wiki input batch.",
+    }
+
+    def reject(_request):
+        return httpx.Response(422, json={"detail": gateway_detail})
+
+    with httpx.Client(transport=httpx.MockTransport(reject)) as http:
+        client = openai.OpenAI(
+            base_url=source.model_context.gateway_url, api_key="test-token", http_client=http,
+        )
+        monkeypatch.setattr("openai.OpenAI", lambda **kwargs: client)
+        result = TestClient(readable_app).post("/v1/enrich", json=source.model_dump(mode="json"))
+
+    assert result.status_code == 422
+    assert result.json()["detail"] == gateway_detail["error"] + " (connection top, batch map-2)"
+    assert "artifacts" not in result.json()
 
 
 def test_reduction_publishes_article_without_instructions_or_draft_sources():
