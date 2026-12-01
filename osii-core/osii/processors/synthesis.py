@@ -18,6 +18,10 @@ from osii.processors.text import synthesis_prompt, model_synthesis_response
 from osii.processors.document_metadata import metadata_prompt, parse_document_metadata
 
 
+class OptionalMetadataUnavailable(ValueError):
+    """The provider could not read this optional metadata prompt."""
+
+
 def synthesis_call_estimate(
     characters: int, window_chars: int = 100_000, *, extract_metadata: bool = True
 ) -> int:
@@ -184,7 +188,7 @@ def synthesize_bounded(
                 completion=complete_metadata,
             )
             inferred = validate_metadata(raw)
-        except (ValueError, RuntimeError, OSError):
+        except OptionalMetadataUnavailable:
             warnings.append("Summary saved. Suggested metadata was unavailable. Use Suggest metadata to try again.")
     response = model_synthesis_response(
         request,

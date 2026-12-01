@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from osii.processors.synthesis import synthesize_bounded
+from osii.processors.synthesis import OptionalMetadataUnavailable, synthesize_bounded
 from osii.processors.document_metadata import metadata_prompt, parse_document_metadata
 
 import hashlib
@@ -294,6 +294,7 @@ class ProviderSynthesizer(Synthesizer):
                 except OllamaPromptIncomplete as exc:
                     if metadata:
                         context_warnings.append(str(exc))
+                        raise OptionalMetadataUnavailable(str(exc)) from None
                     raise
                 markdown = payload.get("message", {}).get("content", "")
             else:
