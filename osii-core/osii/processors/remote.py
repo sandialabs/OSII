@@ -455,6 +455,7 @@ class RemoteSynthesizer:
         return {
             "file_id": file_id,
             **saved.result,
+            "warnings": response.warnings,
             "error": None,
         }
 
@@ -663,7 +664,7 @@ class RemoteEnricher:
                 validated, _commit_descriptor(self._descriptor), input_revision=input_revision,
                 provenance={**provenance, "processor_url": self.base_url}))
             results = saved.result["artifacts"]
-            return {"ok": True, "result": results[0], "artifacts": results, "error": None}
+            return {"ok": True, "result": results[0], "artifacts": results, "warnings": validated.warnings, "error": None}
         from osii.processor_sdk import EnrichmentRequest
         request = EnrichmentRequest(request_id=request_id, scope=ScopeInput.model_validate(processor_input["scope"]),
             expert_context=expert_context, config=enricher_config or {})
@@ -676,5 +677,6 @@ class RemoteEnricher:
             "ok": True,
             "result": results[0],
             "artifacts": results,
+            "warnings": validated.warnings,
             "error": None,
         }
