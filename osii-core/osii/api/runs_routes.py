@@ -563,6 +563,8 @@ def run_worker(
                         if synthesis_result.get("fallback_failures"):
                             append_log(run_id, f"Synthesis used fallback {synthesis_result['actual_synthesizer']}; earlier failures: {'; '.join(synthesis_result['fallback_failures'])}")
                         append_log(run_id, f"synthesis complete: {src.name}")
+                        for warning in synthesis_result.get("warnings", ()):
+                            append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
                         _record_failure(run_id, index, exc, synthesizer_name, "synthesis")
                         synthesis_error = redact(str(exc))

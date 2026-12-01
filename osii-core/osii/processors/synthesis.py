@@ -170,18 +170,22 @@ def synthesize_bounded(
             summaries = combined
         markdown = summaries[0]
     inferred = None
+    warnings = []
     if request.config.get("extract_metadata", True) and len(documents) == 1:
         text = documents[0].text or ""
 
         def validate_metadata(raw):
             return parse_document_metadata(raw, text=text, model=model)
 
-        raw = call(
-            [{"role": "user", "content": metadata_prompt(text, markdown)}],
-            validate=validate_metadata,
-            completion=complete_metadata,
-        )
-        inferred = validate_metadata(raw)
+        try:
+            raw = call(
+                [{"role": "user", "content": metadata_prompt(text, markdown)}],
+                validate=validate_metadata,
+                completion=complete_metadata,
+            )
+            inferred = validate_metadata(raw)
+        except (ValueError, RuntimeError, OSError):
+            warnings.append("Summary saved. Suggested metadata was unavailable. Use Suggest metadata to try again.")
     response = model_synthesis_response(
         request,
         descriptor,
@@ -195,6 +199,7 @@ def synthesize_bounded(
         },
     )
 
+    response.warnings.extend(warnings)
     if inferred is not None:
         response.metadata.update(
             document_metadata=inferred,

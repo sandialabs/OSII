@@ -455,6 +455,7 @@ class RemoteSynthesizer:
         return {
             "file_id": file_id,
             **saved.result,
+            "warnings": response.warnings,
             "error": None,
         }
 
