@@ -129,7 +129,7 @@ def execute_job(job: dict) -> None:
         return
 
     run = get_run(job["run_id"])
-    if payload.get("job_kind") == "full_index":
+    if payload.get("job_kind") in {"full_index", "selected_index"}:
         if run and run.get("indexing_status") == "done":
             run["status"] = "done"
             save_run(run)

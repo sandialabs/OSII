@@ -15,7 +15,7 @@ import { isActiveRun } from "../../../domain/workflow";
 import { QUEUE_ACTIVITY_PATH, wikiRunRoute } from "../../../utils/routes";
 import { RunFiles } from "../components/RunFiles";
 
-const parents = [{ label: "Queue & activity", to: QUEUE_ACTIVITY_PATH }];
+const parents = [{ label: "Queue", to: QUEUE_ACTIVITY_PATH }];
 const diagnosticText = (error: string) => flowTestError({ ok: false, detail: error }, "Copy run report");
 
 function RunIssues({ run }: { run: ProcessingRun }) {
@@ -201,7 +201,7 @@ export function RunDetailsPage() {
     <Stack spacing={2} sx={{ maxWidth: 1120, mx: "auto" }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
         <PageBreadcrumbs parents={parents} current={`Run ${runId.slice(0, 8)}`} />
-        <Button component={Link} to={QUEUE_ACTIVITY_PATH}>Back to activity</Button>
+        <Button component={Link} to={QUEUE_ACTIVITY_PATH}>Back to queue</Button>
       </Stack>
       {run.isPending && <LinearProgress aria-label="Loading run" />}
       {run.isError && <Alert severity="error" action={<Button onClick={() => void run.refetch()}>Retry</Button>}>{run.error.message}</Alert>}

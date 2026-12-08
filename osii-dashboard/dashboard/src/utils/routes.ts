@@ -4,7 +4,7 @@ import { READ_WIKIS_PATH } from "../domain/workbench";
 
 export { CREATE_WIKI_PATH, READ_WIKIS_PATH } from "../domain/workbench";
 
-export const QUEUE_ACTIVITY_PATH = "/intake?tab=activity";
+export const QUEUE_ACTIVITY_PATH = "/queue";
 
 export function buildRunRoute(runId: string): string {
   return `/intake/runs/${encodeURIComponent(runId)}`;

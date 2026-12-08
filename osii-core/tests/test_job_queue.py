@@ -221,3 +221,41 @@ def test_embedding_retry_does_not_repeat_partial_file_processing(tmp_path: Path)
     assert retried["file_processing_status"] == "done"
     assert retried["error_phase"] == "embedding"
     assert retried["items"][0]["status"] == "partial"
+
+
+def test_queue_grid_pages_full_history_with_files_and_scope_results(client, temp_osii_root):
+    from osii.domain.processing.jobs import enqueue_run
+    from osii.domain.scopes.collections import create_collection
+
+    configure_job_store(temp_osii_root)
+    collection = create_collection(temp_osii_root, name="Field notes")
+    for index in range(105):
+        run_id = f"run-{index:03}"
+        save_run({
+            "id": run_id, "status": "done", "created_at": "2026-01-01T00:00:00+00:00",
+            "workflow": "intake", "items": [{
+                "path": f"/example/file-{index:03}.txt", "display": f"file-{index:03}.txt",
+                "status": "done", "steps": {"extraction": "done"}, "extractor": "local.native-text",
+            }],
+            "logs": ["private run detail"],
+        })
+    save_run({
+        "id": "wiki-run", "status": "queued", "created_at": "2026-01-01T00:00:00+00:00",
+        "workflow": "tool", "tool_id": "example.wiki", "tool_label": "Example wiki",
+        "scope": {"scope_type": "collection", "collection_id": collection["id"]},
+    })
+    enqueue_run("wiki-run", {"job_kind": "tool", "method_kind": "enricher"})
+
+    response = client.get("/api/queue", params={"kind": "object", "sort": "target", "offset": 100, "limit": 3})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["total"] == 105 and result["active_runs"] == 1
+    assert [row["target"] for row in result["rows"]] == ["file-100.txt", "file-101.txt", "file-102.txt"]
+    assert result["rows"][0]["stages"]["extraction"] == {"status": "done", "processor": "local.native-text"}
+    assert "private run detail" not in response.text
+
+    result = client.get("/api/queue", params={"kind": "collection", "disposition": "active", "query": "field"}).json()
+    row, = result["rows"]
+    assert row["target"] == "Field notes"
+    assert row["controls"] == ["pause", "cancel"]
+    assert row["stages"]["enrichment"] == {"status": "queued", "processor": "example.wiki"}

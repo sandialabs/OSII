@@ -289,7 +289,7 @@ The archived Tika adapter requires a Java runtime and its own validation.
 Use **Advanced → Advanced intake** to choose a saved processing flow.
 **Advanced setup** contains the readiness checklist, sample tests, processor
 settings, and service diagnostics. Both intake workflows share the file
-selection and **Queue & activity**. Legacy API clients retain explicit
+selection. Monitor both workflows in **Queue**. Legacy API clients retain explicit
 operation flags and saved preset compatibility.
 
 Open **Toolbox** for a single task. **Read files** extracts text, **Create a
@@ -301,13 +301,25 @@ shared task such as wiki creation.
 To build the semantic index for the existing library, select **Build index**
 in Setup’s readiness steps or open **Toolbox → Search index**. The page shows
 saved-text coverage and the selected embedding model. It queues a full index
-build from saved text using the bundled flow’s chunk sizes and opens **Queue &
-activity** for progress. Intake continues to embed only the files you queue there.
+build from saved text using the bundled flow’s chunk sizes and opens **Queue**
+for progress. Intake continues to embed only the files you queue there.
 
 Use a collection's **Processing status** panel to process existing text or reread
 originals while preserving extraction history. Current semantic vectors depend
 on the selected embedding model; this panel reports read, synthesis, enrichment,
-and embedding coverage. Open a run in **Queue & activity** for a bookmarkable
+and embedding coverage.
+
+**Queue** shows pending, active, and historical work. Each intake run has a row
+per file, with a rollup when the run records a destination collection.
+A scope tool has one result row for its file, folder, collection, or library.
+Filter to **Needs attention** or sort a stage column to find failures.
+The row menu retries a failed stage in the saved run where supported. To start
+a new run, select files and choose **Requeue** with a processing flow. Use
+**Queue action** to pick a scope and an available processor from the current
+tool catalog. A file embedding action uses saved text and the configured
+embedding model.
+
+Open a row in **Queue** for a bookmarkable
 report with failures first, the recorded file and processor steps, and retry or
 pause controls. **Copy run report** includes diagnostics and saved log lines.
 Open **Run log** when you need the timeline. Read generated products from

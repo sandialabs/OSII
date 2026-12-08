@@ -225,8 +225,14 @@ def queue_directory(page, path, names, status, *, last_folder=None):
     with page.expect_response(lambda response: response.url.endswith("/api/runs") and response.request.method == "POST") as queued:
         page.get_by_role("button", name=f"Queue {count} {noun}", exact=True).click()
     assert queued.value.ok, queued.value.text()
-    expect(page.get_by_text(status, exact=True)).to_be_visible(timeout=30_000)
-    run_response = page.request.get("/api/runs/" + queued.value.json()["id"])
+    run_id = queued.value.json()["id"]
+    expect(page).to_have_url(re.compile(r"/queue$"))
+    grid = page.get_by_role("table", name="Processing queue")
+    row_status = "Failed" if status == "Completed with issues" else "Completed"
+    rows = grid.get_by_role("row").filter(has=page.locator(f'a[href="/intake/runs/{run_id}"]'))
+    expect(rows.get_by_text(row_status, exact=True).first).to_be_visible(timeout=30_000)
+    page.wait_for_function("async id => (await (await fetch('/api/runs/' + id)).json()).status === 'done'", arg=run_id, polling=200)
+    run_response = page.request.get("/api/runs/" + run_id)
     assert run_response.ok, run_response.text()
     run = run_response.json()
     assert run["indexing_status"] == "done", run.get("indexing_error")
@@ -295,10 +301,19 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
         log_requests = []
         page.on("request", lambda request: log_requests.append(request.url)
                 if request.url.endswith(f"/api/runs/{second_run['id']}/logs") else None)
-        page.get_by_role("link", name=re.compile(r"Completed with issues")).click()
+        grid = page.get_by_role("table", name="Processing queue")
+        expect(page.get_by_role("navigation", name="Main navigation").get_by_role("button", name="Queue", exact=True)).to_have_attribute("aria-current", "page")
+        page.get_by_role("combobox", name="Disposition").click()
+        page.get_by_role("option", name="Needs attention").click()
+        expect(grid.get_by_role("link", name="report.txt")).to_have_count(0)
+        grid.get_by_role("button", name="Extraction").click()
+        expect(grid.get_by_role("columnheader", name="Extraction")).to_have_attribute("aria-sort", "ascending")
+        failed_row = grid.get_by_role("row", name=re.compile("damaged.pdf"))
+        expect(failed_row.locator(".MuiChip-colorError").get_by_text("Failed", exact=True).last).to_be_visible()
+        failed_row.get_by_role("link", name="damaged.pdf").click()
         expect(page).to_have_url(re.compile(detail_path + "$"))
         breadcrumbs = page.get_by_role("navigation", name="Breadcrumbs")
-        expect(breadcrumbs.get_by_role("link", name="Queue & activity")).to_have_attribute("href", "/intake?tab=activity")
+        expect(breadcrumbs.get_by_role("link", name="Queue", exact=True)).to_have_attribute("href", "/queue")
         failures = page.get_by_role("region", name="Failures", exact=True)
         files = page.get_by_role("table", name="Files and processors")
         expect(failures).to_contain_text("damaged.pdf")
@@ -329,8 +344,8 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
         page.reload()
         expect(failures).to_be_visible()
         expect(page.get_by_role("button", name="Refresh log", exact=True)).to_have_count(0)
-        breadcrumbs.get_by_role("link", name="Queue & activity").click()
-        expect(page).to_have_url(re.compile(r"/intake\?tab=activity$"))
+        breadcrumbs.get_by_role("link", name="Queue", exact=True).click()
+        expect(page).to_have_url(re.compile(r"/queue$"))
 
         page.goto("/browse")
         expect(page.get_by_role("heading", name="Browse")).to_be_visible()
@@ -414,8 +429,11 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
 
         (root / "offline").rename(second.parent)
         shutil.copyfile(SAMPLE, second / "damaged.pdf")
-        page.goto(detail_path)
-        page.get_by_role("button", name="Retry reading", exact=True).click()
+        page.goto("/queue")
+        failed_row.get_by_role("button", name="Actions for damaged.pdf").click()
+        page.get_by_role("menuitem", name="Retry reading in run").click()
+        expect(page.get_by_role("alert").filter(has_text="Retry queued.")).to_be_visible()
+        failed_row.get_by_role("link", name="damaged.pdf").click()
         expect(page.get_by_text("Completed", exact=True).first).to_be_visible(timeout=30_000)
         expect(failures).to_have_count(0, timeout=30_000)
         after_retry = page.request.get("/api/runs/" + second_run["id"]).json()
@@ -423,6 +441,21 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
         kept = next(item for item in after_retry["items"] if item["file_id"] == good_item["file_id"])
         assert kept["finished_at"] == good_item["finished_at"]
         assert kept["extraction_variant_id"] == good_item["extraction_variant_id"]
+        page.get_by_role("link", name="Back to queue").click()
+        good_row = grid.get_by_role("row", name=re.compile("report.txt")).filter(
+            has=page.locator(f'a[href="{detail_path}"]')
+        )
+        good_row.get_by_role("checkbox", name="Select report.txt").check()
+        page.get_by_role("button", name="Requeue 1 file").click()
+        dialog = page.get_by_role("dialog", name="Requeue 1 file")
+        with page.expect_response(lambda response: response.url.endswith("/api/runs")
+                                  and response.request.method == "POST") as repeated:
+            dialog.get_by_role("button", name="Queue files").click()
+        assert repeated.value.ok, repeated.value.text()
+        requeued = repeated.value.json()
+        assert requeued["id"] != second_run["id"] and requeued["resolved_count"] == 1
+        saved = page.request.get(f"/api/runs/{requeued['id']}").json()
+        assert saved["selection"]["paths"] == [str(second / "report.txt")]
 
 
 def test_processor_settings_are_saved_on_a_dedicated_page(isolated_library):
@@ -594,17 +627,31 @@ def test_setup_build_index_queues_existing_text_without_reopening_intake(isolate
                                   and response.request.method == "POST") as queued:
             page.get_by_role("button", name="Build index", exact=True).click()
         assert queued.value.ok, queued.value.text()
-        expect(page).to_have_url(re.compile(r"/intake\?tab=activity$"))
-        expect(page.get_by_role("tab", name=re.compile(r"^Queue & activity"))).to_have_attribute("aria-selected", "true")
-        run_card = page.get_by_role("link", name=re.compile(r"Full index rebuild.*Completed", re.DOTALL))
-        expect(run_card).to_be_visible(timeout=30_000)
-        run_card.click()
+        expect(page).to_have_url(re.compile(r"/queue$"))
+        row = page.get_by_role("table", name="Processing queue").get_by_role("row", name=re.compile("Full index rebuild")).filter(
+            has=page.get_by_role("link", name=file.name, exact=True)
+        )
+        expect(row.get_by_text("Completed", exact=True)).to_be_visible(timeout=30_000)
+        row.get_by_role("link", name=file.name).click()
         expect(page.get_by_role("table", name="Files and processors")).to_contain_text(file.name)
         expect(page.get_by_role("table", name="Files and processors")).to_contain_text("Embed · Completed · local.hashing")
         run = page.request.get("/api/runs/" + queued.value.json()["run_id"]).json()
         assert run["operations"] == {"extract": False, "embed": True}
         assert run["indexing_status"] == "done"
         assert run["indexing_progress"]["completed_documents"] == 1
+        page.get_by_role("link", name="Back to queue").click()
+        row.get_by_role("button", name=f"Actions for {file.name}").click()
+        page.get_by_role("menuitem", name="Queue another action").click()
+        dialog = page.get_by_role("dialog", name="Queue action")
+        dialog.get_by_role("combobox", name="Processing action").click()
+        page.get_by_role("option", name="Build embeddings", exact=True).click()
+        with page.expect_response(lambda response: response.url.endswith("/api/embeddings/build")
+                                  and response.request.method == "POST") as selected:
+            dialog.get_by_role("button", name="Queue processing").click()
+        assert selected.value.ok, selected.value.text()
+        assert selected.value.request.post_data_json["file_ids"] == run["indexing_file_ids"]
+        selected_row = page.get_by_role("table", name="Processing queue").get_by_role("row", name=re.compile("Embed selected files"))
+        expect(selected_row.get_by_text("Completed", exact=True)).to_be_visible(timeout=30_000)
 
         page.goto("/tools")
         page.get_by_role("link", name="Stats Keywords Enricher", exact=True).click()

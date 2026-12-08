@@ -31,6 +31,12 @@ export async function runObjectSynthesis(
   );
 }
 
+export function runCollectionSynthesis(collectionId: string, payload: ObjectSynthesisRequest) {
+  return apiJson<{ run_id: string }>(`/api/collections/${encodeURIComponent(collectionId)}/syntheses`, {
+    method: "POST", json: payload,
+  });
+}
+
 export async function runEnrichmentJob(payload: {
   enricher_name: string;
   scope: ScopeDescribeRequest;
