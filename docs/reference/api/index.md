@@ -145,7 +145,7 @@ in the JSON response.
 `POST /api/runs` queues the selected paths with a lightweight preview instead
 of rereading every original to repeat that plan. The worker owns content hashes
 and extraction; slow source-folder access during queueing does not block API
-health or Queue & activity requests. Completed Intake/library runs with failed
+health or Queue requests. Completed Intake/library runs with failed
 or partially processed files also accept `retry`: successful files stay complete,
 failed files return to pending, and the same durable job is requeued. Successful
 extraction versions on partial files are retained when their content identity
@@ -153,6 +153,19 @@ still matches. Recovered files are included when embedding membership is rebuilt
 existing chunk/vector checkpoints are preserved. Retrying an
 embedding failure retains its existing embedding-only behavior. Fully successful
 and cancelled runs remain terminal.
+
+`GET /api/queue` returns a paged view of durable processing history. For intake
+and index runs, it returns one row per file, plus a rollup for a recorded folder
+tree, destination collection, or full index rebuild. A scoped tool produces one
+row for the target scope. `query`, `kind`, `disposition`, `sort`, and `descending`
+filter and sort before `offset` and `limit` are applied. Rows include stage
+status, recorded processors, a run ID, and permitted run controls. Diagnostics
+and logs are available on the existing run endpoint.
+
+`POST /api/embeddings/build` optionally accepts 1–10,000 `file_ids` with saved
+text. It queues incremental embeddings for those files with the configured
+model and preserves other vectors. Omitting `file_ids` keeps the full rebuild
+behavior and the legacy polling alias.
 
 ### Bounded file discovery and selection
 

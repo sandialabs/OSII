@@ -8,14 +8,17 @@ from pathlib import Path
 from osii.expert_context import resolve_expert_context
 import sqlite3
 import threading
+from contextlib import closing
+from functools import lru_cache
 from time import monotonic
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 from osii.api.intake_routes import resolve_requested_path
 
 from osii.domain.processing.capability_readiness import embedding_readiness
-from osii.domain.catalog_db import rebuild_catalog, upsert_document
+from osii.domain.catalog_db import connect_catalog, rebuild_catalog, upsert_document
 from osii.domain.scopes.collections import add_documents_to_collection, create_collection, get_collection
 from osii.domain.artifacts.extraction_variants import extract_document_variant, read_extraction_text
 from osii.domain.artifacts.text_representations import get_preferred_text_representation
@@ -34,6 +37,7 @@ from osii.domain.processing.jobs import (
     configure_job_store,
     enqueue_run,
     get_run,
+    iter_queue_runs,
     list_queue_jobs,
     list_runs,
     queue_status_for_run,
@@ -42,6 +46,7 @@ from osii.domain.processing.jobs import (
     worker_status,
 )
 from osii.domain.processing.intake_embeddings import run_with_embedding_progress
+from osii.domain.processing.queue_view import QueueQuery, queue_page, scope_label
 from osii.domain.processing.manifests import save_manifest
 from osii.domain.processing.quick_intake import FLOW_ID
 from osii.domain.storage.root_descriptor import write_collection_synthesis, write_collection_toml
@@ -1077,6 +1082,17 @@ async def list_run_status(limit: int = 100):
         "queue": list_queue_jobs(limit=limit),
         "worker": worker_status(),
     }
+
+
+@router.get("/queue")
+def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
+    with closing(connect_catalog(request.app.state.osii_root)) as catalog:
+        @lru_cache(maxsize=4096)
+        def record(statement, key):
+            return catalog.execute(statement, {"key": key}).fetchone()
+
+        runs = ((run_with_embedding_progress(run), status) for run, status in iter_queue_runs())
+        return {**queue_page(runs, lambda scope: scope_label(scope, record), **filters.model_dump()), "worker": worker_status()}
 
 
 @router.post("/runs/recover")

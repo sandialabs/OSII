@@ -3,16 +3,14 @@ import { Alert, Button, IconButton, Menu, MenuItem, Paper, Stack, Tooltip, Typog
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import HelpOutline from "@mui/icons-material/HelpOutline";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { isActiveRun, queuePollInterval } from "../../../domain/workflow";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { queuePollInterval } from "../../../domain/workflow";
 import { createProcessingRun, listProcessingRuns, resolveIntake } from "../../../api/queue";
 import { buildRunRoute, QUEUE_ACTIVITY_PATH } from "../../../utils/routes";
 import type { PickedFile } from "../../../components/discovery/LocationBrowser";
 import { PageBreadcrumbs } from "../../../components/workbench/PageBreadcrumbs";
 import { FileSelectionPanel } from "../components/FileSelectionPanel";
 import { ProcessingFlowSelect, useProcessingFlows } from "../components/ProcessingFlowSelect";
-import { IntakeSections } from "../components/IntakeSections";
-import { ProcessingActivity } from "../components/ProcessingActivity";
 import { getQuickStart, QuickStartModels, type QuickStart } from "../components/QuickStartModels";
 
 const selectionKey = "osii:intake-files";
@@ -41,16 +39,19 @@ export function AdvancedQueuePage() {
 }
 
 export function QueuePage({ advanced = false }: { advanced?: boolean }) {
+  const [params] = useSearchParams();
+  if (!advanced && params.get("tab") === "activity") return <Navigate to={QUEUE_ACTIVITY_PATH} replace />;
+  return <IntakePage advanced={advanced} />;
+}
+
+function IntakePage({ advanced }: { advanced: boolean }) {
   const client = useQueryClient();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const section = !advanced && params.get("tab") === "activity" ? "activity" : "add";
-  const simple = !advanced && section === "add";
   const [files, setFiles] = useState<PickedFile[]>(restoreFiles);
   const [chosenFlow, setChosenFlow] = useState(() => sessionStorage.getItem("osii:intake-flow") || "");
   const [starting, setStarting] = useState(false);
   const [notice, setNotice] = useState<{ severity: "error" | "success"; text: string } | null>(null);
-  const setup = useQuery({ queryKey: quickStartKey, queryFn: getQuickStart, enabled: simple });
+  const setup = useQuery({ queryKey: quickStartKey, queryFn: getQuickStart, enabled: !advanced });
   const flows = useProcessingFlows(advanced);
   const selectedFlow = flows.data?.flows.find(flow => flow.id === chosenFlow)?.id
     ?? flows.data?.default_flow_id ?? "bundled";
@@ -61,7 +62,7 @@ export function QueuePage({ advanced = false }: { advanced?: boolean }) {
   const preview = useQuery({
     queryKey: ["intake", "selected-files", paths],
     queryFn: ({ signal }) => resolveIntake({ queue_paths: paths, include_subfolders: false, run_extraction: true, metadata_only: true }, signal),
-    enabled: Boolean(files.length) && section === "add" && canSelect,
+    enabled: Boolean(files.length) && canSelect,
     retry: false, staleTime: Infinity, refetchOnWindowFocus: false,
   });
   const count = preview.data?.preview.matched_count ?? 0;
@@ -110,17 +111,14 @@ export function QueuePage({ advanced = false }: { advanced?: boolean }) {
         {advanced ? <Stack direction="row" gap={1}>
           <Button component={Link} to="/intake">Back to intake</Button>
           <Tooltip describeChild title="See what is running, review errors, or retry a failed stage">
-            <Button component={Link} to={QUEUE_ACTIVITY_PATH}>Queue &amp; activity</Button>
+            <Button component={Link} to={QUEUE_ACTIVITY_PATH}>Queue</Button>
           </Tooltip>
         </Stack> : <AdvancedMenu />}
       </Stack>
-      {!advanced && <IntakeSections value={section}
-        onChange={tab => setParams(tab === "activity" ? { tab: "activity" } : {})}
-        activeCount={runs.data?.runs.filter(run => isActiveRun(run.status)).length ?? 0} />}
       {notice && <Alert severity={notice.severity}>{notice.text}</Alert>}
-      {simple && <QuickStartModels data={setup.data} loading={setup.isPending} error={setup.error}
+      {!advanced && <QuickStartModels data={setup.data} loading={setup.isPending} error={setup.error}
         onUpdate={onModelsUpdated} onRefresh={() => void setup.refetch()} />}
-      {section === "add" && canSelect && <>
+      {canSelect && <>
         <FileSelectionPanel files={files} onFiles={setFiles} title={advanced ? "1. Select files" : "2. Add documents"} />
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Stack spacing={1.5}>
@@ -148,10 +146,6 @@ export function QueuePage({ advanced = false }: { advanced?: boolean }) {
             </Button>
           </Stack>
         </Paper>
-      </>}
-      {section === "activity" && <>
-        <ProcessingActivity recentRuns={runs.data?.runs ?? []} workerAvailable={runs.data?.worker?.available} />
-        {runs.isError && <Alert severity="error">{runs.error.message}</Alert>}
       </>}
     </Stack>
   );

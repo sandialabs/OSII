@@ -16,7 +16,7 @@ export function SidebarNav() {
     <WorkbenchNavigation
       availability={availability}
       items={workbenchTools.filter(tool => tool.navigation !== false)}
-      selected={current?.id === "setup" ? "intake"
+      selected={pathname.startsWith("/intake/runs/") ? "queue" : current?.id === "setup" ? "intake"
         : current?.id === "create-wiki" ? "wiki"
         : current?.navigation === false && current.group === "tools" ? "tools" : current?.id ?? "home"}
       onNavigate={(id) => {

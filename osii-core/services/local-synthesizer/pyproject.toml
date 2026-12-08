@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "osii-local-synthesizer"
-version = "0.1.0"
+version = "0.1.5"
 description = "Deterministic local extractive preview service for OSII."
 requires-python = ">=3.11,<3.14"
 dependencies = ["osii", "uvicorn[standard]>=0.35,<1"]

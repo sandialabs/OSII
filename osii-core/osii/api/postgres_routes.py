@@ -7,16 +7,19 @@ The normal local launcher binds the API to loopback for either backend.
 from __future__ import annotations
 
 import fnmatch
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import time
+from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from osii.domain.read.contracts import ReadScope, cursor_encode, cursor_decode
+from osii.domain.processing.queue_view import QueueQuery, queue_page, scope_label
 from osii.domain.storage.authoring import AuthoringConflict, ProductRef
 from osii.domain.storage.retrieval import RetrievalRequest
 
@@ -903,6 +906,33 @@ def runs(request: Request):
     }
 
 
+@router.get("/api/queue")
+def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
+    lib = library(request)
+
+    @lru_cache(maxsize=4096)
+    def record(statement, key):
+        rows = lib.query(statement, key=key)
+        return rows[0] if rows else None
+
+    @lru_cache(maxsize=1)
+    def folders_by_id():
+        return {row["folder_id"]: row["path"] for row in lib.folders()}
+
+    def label(scope):
+        if scope["scope_type"] == "folder":
+            identifier = scope.get("folder_id")
+            path = folders_by_id().get(identifier, identifier) or "/"
+            return path.rsplit("/", 1)[-1] or "/", path
+        return scope_label(scope, record)
+
+    live = time.time() - lib.setting("local_worker", {}).get("heartbeat", 0) < 15
+    return {
+        **queue_page(workflow(request).queue.iter_queue_runs(), label, stage_retries=False, **filters.model_dump()),
+        "worker": {"available": live, "last_heartbeat": None},
+    }
+
+
 @router.get("/api/runs/{run_id}")
 def run(request: Request, run_id: str):
     row = workflow(request).queue.get(run_id)
@@ -1533,24 +1563,43 @@ def embedding_meta(request: Request):
 
 @router.post("/api/embeddings/build")
 def build_embeddings(request: Request, payload: dict):
+    from osii.api.embedding_routes import selected_file_ids
     lib = library(request)
     from osii.domain.model_provider_config import selected_processor
     from osii.domain.processing.postgres_workflow import configuration_stamp, processor
 
     flow = workflow(request)
+    try:
+        file_ids = selected_file_ids(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     name = selected_processor("embedder", osii_root=flow.root)
     processor(flow.root, name, "embedder")
-    items = [
-        {"file_id": d.file_id, "display": d.filename, "status": "done", "steps": {}}
-        for d in lib.documents()
-    ]
+    if file_ids is None:
+        items = [
+            {"file_id": d.file_id, "display": d.filename, "status": "done", "steps": {}}
+            for d in lib.documents()
+        ]
+    else:
+        rows = lib.query(
+            """SELECT file_id,filename,source_relpath FROM documents
+               WHERE active AND length(text)>0 AND file_id IN (
+                   SELECT jsonb_array_elements_text(CAST(:ids AS jsonb))
+               )""", ids=json.dumps(file_ids),
+        )
+        if len(rows) != len(file_ids):
+            raise HTTPException(422, "Every selected file must have saved text before building embeddings.")
+        items = [
+            {"file_id": d["file_id"], "display": d["filename"], "source_relpath": d["source_relpath"], "status": "done", "steps": {}}
+            for d in rows
+        ]
     if not items:
         raise HTTPException(422, "No saved documents to embed")
     options = {
         **payload,
         "build_embeddings": True,
         "embedder_name": name,
-        "rebuild_embeddings": True,
+        "rebuild_embeddings": file_ids is None,
     }
     job = flow.queue.submit(
         "local-intake",
@@ -1558,13 +1607,14 @@ def build_embeddings(request: Request, payload: dict):
             "workflow": "library",
             "options": options,
             "items": items,
-            "tool_label": "Full index rebuild",
+            "tool_label": "Full index rebuild" if file_ids is None else "Embed selected files",
             "configuration_stamp": configuration_stamp(flow.root),
         },
     )
-    lib.set_setting("embedding_build", job.job_id)
+    if file_ids is None:
+        lib.set_setting("embedding_build", job.job_id)
     return {
-        "job_id": "segments",
+        "job_id": "segments" if file_ids is None else job.job_id,
         "run_id": job.job_id,
         "status": "running",
         "queue_status": "queued",

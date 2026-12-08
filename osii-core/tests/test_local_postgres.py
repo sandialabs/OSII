@@ -585,6 +585,13 @@ def test_combined_intake_products_vectors_and_search(pg_client, monkeypatch):
         "enricher": "done",
         "embedding": "done",
     }
+    response = client.get("/api/queue", params={"disposition": "completed", "sort": "embedding"})
+    assert response.status_code == 200, response.text
+    row, = response.json()["rows"]
+    assert row["target"] == "one.txt" and row["scope"]["file_id"] == file_id
+    assert {stage: record["status"] for stage, record in row["stages"].items()} == {
+        "extraction": "done", "synthesis": "done", "enrichment": "done", "embedding": "done",
+    }
     assert "tasks" not in run and "embedding_checkpoint" not in json.dumps(run)
     assert (
         client.get(f"/api/objects/{file_id}/syntheses").json()["current_text"]

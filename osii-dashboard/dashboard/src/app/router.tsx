@@ -52,7 +52,6 @@ export function AppRouter() {
         <Route path="/intake/advanced" element={<ToolBoundary key="advanced-intake"><AdvancedQueuePage /></ToolBoundary>} />
         <Route path="/admin/processing-flows/:flowId" element={<ToolBoundary key="processing-flow"><ProcessingFlowPage /></ToolBoundary>} />
         <Route path="/intake/runs/:runId" element={<ToolBoundary key="run"><RunDetailsPage /></ToolBoundary>} />
-        <Route path="/queue" element={<Navigate to="/intake" replace />} />
         <Route path="/home" element={<Navigate to="/" replace />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

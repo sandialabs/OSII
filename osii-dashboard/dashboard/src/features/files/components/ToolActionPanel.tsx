@@ -16,8 +16,8 @@ import { ProcessorConfigInput } from "../../queue/components/ProcessorConfigInpu
 const activeStatuses = ["pending", "queued", "running", "pausing", "cancelling"];
 
 /** One action surface for every registered scope tool, including new methods. */
-export function ToolActionPanel({ scope, action, title, methodId, compact = false }: {
-  scope: ScopeDescribeRequest; action?: string; title?: string; methodId?: string; compact?: boolean;
+export function ToolActionPanel({ scope, action, title, methodId, compact = false, onQueued }: {
+  scope: ScopeDescribeRequest; action?: string; title?: string; methodId?: string; compact?: boolean; onQueued?: (runId: string) => void;
 }) {
   const client = useQueryClient();
   const catalog = useQuery({ queryKey: ["tool-catalog"], queryFn: getToolCatalog, staleTime: 30_000 });
@@ -66,6 +66,7 @@ export function ToolActionPanel({ scope, action, title, methodId, compact = fals
       enricher_config: { ...(properties.title && title ? { title: `${title} Wiki` } : {}), ...config } });
     setRunId(result.run_id);
     localStorage.setItem(key, result.run_id);
+    onQueued?.(result.run_id);
   };
   if (catalog.isPending) return <CircularProgress size={22} />;
   if (catalog.isError) return <Alert severity="error">Tools could not be loaded. <Button onClick={() => void catalog.refetch()}>Retry</Button></Alert>;

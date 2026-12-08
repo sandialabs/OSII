@@ -64,6 +64,8 @@ def configure_job_store(osii_root: Path) -> Path:
             );
             CREATE INDEX IF NOT EXISTS idx_queue_jobs_status_created
               ON queue_jobs(status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_queue_jobs_run_created
+              ON queue_jobs(run_id, created_at DESC);
             CREATE TABLE IF NOT EXISTS run_aliases (alias TEXT PRIMARY KEY, run_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS intake_embeddings (
                 run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
@@ -287,6 +289,35 @@ def list_runs(*, limit: int = 100) -> list[dict]:
         _reconcile_terminal_queue_state(json.loads(row["data_json"]))
         for row in rows
     ]
+
+
+def iter_queue_runs():
+    """Read the full durable history without changing records or loading job inputs."""
+    if _store_path() is None:
+        return
+    from contextlib import closing
+
+    with closing(_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT json_remove(r.data_json, '$.logs', '$.diagnostics') AS data_json,
+                   q.status AS queue_status, q.finished_at,
+                   json_extract(q.payload_json, '$.method_kind') AS method_kind
+            FROM runs r
+            LEFT JOIN queue_jobs q ON q.id = (
+                SELECT id FROM queue_jobs WHERE run_id = r.id
+                ORDER BY created_at DESC LIMIT 1
+            )
+            """
+        )
+        for row in rows:
+            run = json.loads(row["data_json"])
+            status = row["queue_status"]
+            if status in {"error", "cancelled"} and run.get("status") not in {"done", "error", "cancelled"}:
+                run.update(status=status, finished_at=row["finished_at"])
+            if row["method_kind"]:
+                run["processor_kind"] = row["method_kind"]
+            yield run, status
 
 
 def enqueue_run(run_id: str, payload: dict[str, Any], *, job_id: str | None = None, alias: str | None = None) -> dict:
@@ -570,11 +601,24 @@ def can_resume_embeddings(run: dict) -> bool:
     )
 
 
+RETRY_STAGES = {"retry-reading": "extraction", "retry-synthesis": "synthesizer", "retry-enrichment": "enricher"}
+
+
+def matches_retry_stage(item, stage):
+    if not item.get("path") or item.get("status") not in {"error", "partial"}:
+        return False
+    steps = item.get("steps") or {}
+    return stage is None or (
+        stage == "extraction" and (
+            steps.get("source") == "error" or steps.get("extraction") in {"error", "partial"} or item.get("extract_error")
+        )
+    ) or steps.get(stage) == "error"
+
+
 def control_run(run_id: str, action: str) -> dict:
     """Persist a cooperative pause, resume, cancel, or retry request."""
-    stage_actions = {"retry-reading": "extraction", "retry-synthesis": "synthesizer", "retry-enrichment": "enricher"}
-    stage = stage_actions.get(action)
-    if action not in {"pause", "resume", "cancel", "retry", "retry-embeddings", *stage_actions}:
+    stage = RETRY_STAGES.get(action)
+    if action not in {"pause", "resume", "cancel", "retry", "retry-embeddings", *RETRY_STAGES}:
         raise ValueError("Unknown queue action")
     retry = action == "retry" or action == "retry-embeddings" or stage is not None
     run = get_run(run_id)
@@ -587,18 +631,8 @@ def control_run(run_id: str, action: str) -> dict:
         embedding_retry = can_resume_embeddings(run)
         if not embedding_retry:
             raise ValueError("No completed file processing is available to resume embeddings for this run")
-    def matches(item):
-        if not item.get("path") or item.get("status") not in {"error", "partial"}:
-            return False
-        steps = item.get("steps") or {}
-        return stage is None or (
-            stage == "extraction" and (
-                steps.get("source") == "error" or steps.get("extraction") in {"error", "partial"} or item.get("extract_error")
-            )
-        ) or steps.get(stage) == "error"
-
     file_retry = not embedding_retry and retry and run.get("workflow") in {"intake", "library"} and any(
-        matches(item) for item in run.get("items", [])
+        matches_retry_stage(item, stage) for item in run.get("items", [])
     )
     if stage and not file_retry:
         raise ValueError("This run has no files with a failure in the selected stage")
@@ -656,7 +690,7 @@ def control_run(run_id: str, action: str) -> dict:
             run["error"] = None
             run["finished_at"] = None
             for item in run.get("items", []):
-                if (matches(item) if file_retry else item.get("status") == "error") and run.get("error_phase") != "embedding":
+                if (matches_retry_stage(item, stage) if file_retry else item.get("status") == "error") and run.get("error_phase") != "embedding":
                     if file_retry and item.get("status") == "partial" and item.get("extraction_variant_id") and not item.get("extract_error"):
                         item["retry_extraction_id"] = item["extraction_variant_id"]
                     if stage == "extraction" or (stage is None and item.get("extract_error")):
