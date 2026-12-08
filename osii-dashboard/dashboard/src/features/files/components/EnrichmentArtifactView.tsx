@@ -1,4 +1,5 @@
 import { ScopeBatchResults, type BatchProgress } from "./ScopeBatchResults";
+import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
 import {
   Alert,
@@ -300,7 +301,7 @@ function KnowledgeGraphView({ artifact }: { artifact: StandardKnowledgeGraphArti
 function WikiView({ artifact }: { artifact: StandardWikiMarkdownArtifact }) {
   return (
     <Box className="markdown-body" sx={{ maxHeight: 640, overflowY: "auto", pr: 1, "& table": { borderCollapse: "collapse" }, "& td, & th": { border: "1px solid", borderColor: "divider", p: 1 } }}>
-      <MathpixText text={artifact.markdown} />
+      <MathpixText text={citationMarkdown(artifact.markdown, artifact.citations)} />
     </Box>
   );
 }

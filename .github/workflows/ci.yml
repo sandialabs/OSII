@@ -80,6 +80,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.1.0
       - name: Windows bootstrap and worker imports
         run: uv run --frozen --python 3.12 --package osii --extra dev python -m pytest --noconftest osii-core/tests/test_dev_stack_supervisor.py -q -k "worker_spawn or powershell or runtime_probe"
+      - name: Windows filesystem paths
+        run: uv run --frozen --python 3.12 --package osii --extra dev python -m pytest --noconftest osii-core/tests/test_filesystem_paths.py osii-core/tests/test_product_history_sqlite.py -q
       - name: Windows Python and OCR processor contracts
         shell: pwsh
         run: |

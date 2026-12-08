@@ -119,6 +119,13 @@ Runtime data defaults to `osii-data/`, separately from original documents.
 Configuration is in `osii-data/config/`. Preserve these directories and your
 `.env` when updating the checkout.
 
+On Windows, OSII can open long local and UNC source paths. Individual file
+and folder names still need to fit the filesystem's limits. For the local
+library, use a short runtime path such as `OSII_RUNTIME_DIR=C:/osii-data`.
+If you need to move existing runtime data, stop OSII first and move the library
+and queue database together. Saved selections still reference their original
+file paths. If those paths also changed, select the moved files in a new run.
+
 Sidecars are the default library store. [Optional local PostgreSQL](../reference/local-storage.md)
 uses the same startup commands, but requires explicit schema initialization and
 an explicit, non-destructive import to carry over existing sidecar data.
@@ -269,9 +276,17 @@ steps for the selected files and opens the run report. Refreshing the page reads
 saved verification results. A changed model or key requires a new check and
 the file selection remains saved in the browser.
 
-**Browse files** opens the last folder you used. Choose **Locations** for
-shortcuts or paste a path into **Folder path**. Select files in the list and
-choose **Use files** to return to Intake.
+Use **Add folder tree** to bring in a folder and its subfolders. Browse
+**Locations** or paste a path into **Folder path**, then choose **Use folder and
+subfolders**. Name the collection to keep that set together in **Collections**,
+or leave the name blank. Repeat from any accessible local folder or mounted
+share. Each run keeps the reviewed set of paths and can process up to 10,000
+files or 1 GiB. Hidden entries and symbolic links are skipped.
+
+Use **Browse files** when you only need a few documents. The picker remembers
+the last folder and recent folder trees. If the last folder is unavailable,
+choose another **Location** or paste a new path. Originals remain in place,
+and **Browse** shows ingested folders and paths from the saved catalog.
 
 The standard flow reads a PDF's embedded text first and tries Tesseract if
 the native reader cannot extract text. PNG, JPEG, and TIFF go directly to
@@ -310,14 +325,15 @@ on the selected embedding model; this panel reports read, synthesis, enrichment,
 and embedding coverage.
 
 **Queue** shows pending, active, and historical work. Each intake run has a row
-per file, with a rollup when the run records a destination collection.
+per file, with a rollup for a selected folder tree or destination collection.
 A scope tool has one result row for its file, folder, collection, or library.
 Filter to **Needs attention** or sort a stage column to find failures.
-The row menu retries a failed stage in the saved run where supported. To start
-a new run, select files and choose **Requeue** with a processing flow. Use
-**Queue action** to pick a scope and an available processor from the current
-tool catalog. A file embedding action uses saved text and the configured
-embedding model.
+Filter to **Paused** and use **Resume** beside the row's status to continue a run.
+Open a row's **Actions** to see compatible processing steps and run controls,
+including supported retries. To start a new run for several files, select them
+and choose **Requeue** with a processing flow. **Queue action** also lets you
+pick a saved file or scope. A file embedding action uses saved text and the
+configured embedding model.
 
 Open a row in **Queue** for a bookmarkable
 report with failures first, the recorded file and processor steps, and retry or

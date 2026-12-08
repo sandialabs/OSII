@@ -6,7 +6,7 @@ import {
   type FileDisplay,
 } from "../../../domain/fileDisplay";
 import { usePdfThumbnail } from "../../../hooks/usePdfThumbnail";
-import { getObjectSourceUrl } from "../../../api/source";
+import { getObjectSourceUrl, getOfficeThumbnailUrl } from "../../../api/source";
 
 export function formatFileSize(sizeBytes: number | null) {
   if (sizeBytes === null || sizeBytes < 0) return null;
@@ -31,6 +31,7 @@ export function formatModifiedDate(value: string | null) {
         day: "numeric",
       });
 }
+
 function Thumbnail({ file }: { file: FileCardModel }) {
   const pdf = file.mime === "application/pdf";
   const { thumbnailUrl } = usePdfThumbnail(
@@ -43,7 +44,7 @@ function Thumbnail({ file }: { file: FileCardModel }) {
     : thumbnailUrl ||
       (file.mime?.startsWith("image/")
         ? getObjectSourceUrl(file.fileId)
-        : null);
+        : getOfficeThumbnailUrl(file.fileId, file.title));
   return (
     <Box
       aria-label={image ? "Document thumbnail" : "Text thumbnail"}
@@ -59,6 +60,7 @@ function Thumbnail({ file }: { file: FileCardModel }) {
       {image ? (
         <img
           src={image}
+          loading="lazy"
           alt={`${file.title} thumbnail`}
           onError={() => setImageFailed(true)}
           style={{
@@ -146,7 +148,7 @@ export function FileCard({
           minHeight: list ? 52 : undefined,
         }}
       >
-        {!list && <Thumbnail file={file} />}
+        {!list && <Thumbnail key={file.fileId} file={file} />}
         {(display.show_name || list || details) && (
           <Stack spacing={0.25} sx={{ p: 1.2, minWidth: 0 }}>
             {(display.show_name || list) && (

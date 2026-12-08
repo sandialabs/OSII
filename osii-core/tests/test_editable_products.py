@@ -87,7 +87,7 @@ def test_summary_edit_regeneration_and_history_api(
 def test_scope_summary_edit(temp_osii_root, scope, filename):
     path = product_path(temp_osii_root, scope, filename, "synthesis")
     write_text_product(temp_osii_root, path, "Generated")
-    previous = read_product(path)["current"]
+    previous = read_product(temp_osii_root, path)["current"]
     edit_product_data(
         temp_osii_root, scope, filename, {"text": "Human"}, previous, "synthesis"
     )
@@ -107,7 +107,7 @@ def test_structured_products_validate_format_and_preserve_original(
         "rows": [{"count": 2}],
     }
     publish_product(temp_osii_root, path, data)
-    original = read_product(path)
+    original = read_product(temp_osii_root, path)
     address = {
         "scope": scope,
         "filename": "table.json",
@@ -124,8 +124,8 @@ def test_structured_products_validate_format_and_preserve_original(
     )
     assert result.status_code == 200
     publish_product(temp_osii_root, path, {**data, "rows": [{"count": 4}]})
-    assert read_product(path)["data"]["rows"] == [{"count": 3}]
-    assert read_product(path)["revisions"][0]["data"] == data
+    assert read_product(temp_osii_root, path)["data"]["rows"] == [{"count": 3}]
+    assert read_product(temp_osii_root, path)["revisions"][0]["data"] == data
     assert json.loads(path.read_text())["rows"] == [{"count": 3}]
 
 
@@ -324,6 +324,6 @@ def test_markdown_mirror_does_not_invent_external_metadata_revision(temp_osii_ro
             "citations": [],
         },
     )
-    history = read_product(path)
+    history = read_product(temp_osii_root, path)
     assert history["data"]["title"] == "Descriptive title"
     assert len(history["revisions"]) == 1

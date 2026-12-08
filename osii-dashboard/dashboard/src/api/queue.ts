@@ -125,7 +125,7 @@ export type QueueRow = {
 export type QueueFilters = {
   query: string;
   kind: "all" | QueueRow["kind"];
-  disposition: "all" | "active" | "failed" | "completed" | "cancelled";
+  disposition: "all" | "active" | "paused" | "failed" | "completed" | "cancelled";
   sort: QueueStage | "priority" | "target" | "tool" | "status" | "updated";
   descending: boolean;
   offset: number;

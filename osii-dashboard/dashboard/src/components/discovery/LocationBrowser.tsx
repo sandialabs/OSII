@@ -29,6 +29,25 @@ export type PickedFile = {
   size_bytes: number | null;
   mime?: string | null;
 };
+const recentFolderTreesKey = "osii:folder-trees";
+
+function recentFolderTrees(): string[] {
+  try {
+    const paths = JSON.parse(localStorage.getItem(recentFolderTreesKey) || "[]");
+    return Array.isArray(paths) ? paths.filter(path => typeof path === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberFolderTree(path: string) {
+  try {
+    localStorage.setItem(recentFolderTreesKey, JSON.stringify(
+      [path, ...recentFolderTrees().filter(previous => previous !== path)].slice(0, 12),
+    ));
+  } catch { /* The selection remains available in this session. */ }
+}
+
 type Page = {
   current_path: string;
   parent_path: string | null;
@@ -40,6 +59,7 @@ export function LocationBrowser({
   initialPath,
   boundaryPath,
   foldersOnly = false,
+  folderTree = false,
   singleFile = false,
   selected = [],
   onClose,
@@ -50,6 +70,7 @@ export function LocationBrowser({
   initialPath?: string;
   boundaryPath?: string;
   foldersOnly?: boolean;
+  folderTree?: boolean;
   singleFile?: boolean;
   selected?: PickedFile[];
   onClose: () => void;
@@ -129,13 +150,14 @@ export function LocationBrowser({
       const last = initialPath || (!boundaryPath ? localStorage.getItem("osii:last-folder") : null);
       setAddress(last ?? "");
       setPage(null);
-      setShowLocations(!last);
+      // Give users another way in immediately, even if the last location is slow.
+      setShowLocations(true);
       if (last) void load(last);
     } else release();
     return release;
   }, [open]);
   const total = files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0);
-  const locations = roots.data?.items.filter(insideBoundary) ?? [];
+  const locations = [...new Set([...(boundaryPath ? [] : recentFolderTrees()), ...(roots.data?.items ?? [])])].filter(insideBoundary);
   const toggle = (file: PickedFile) =>
     setFiles((current) =>
       current.some((item) => item.path === file.path)
@@ -145,7 +167,7 @@ export function LocationBrowser({
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>
-        {foldersOnly ? "Choose a location" : singleFile ? "Select a file" : "Select files"}
+        {folderTree ? "Add a folder tree" : foldersOnly ? "Choose a location" : singleFile ? "Select a file" : "Select files"}
       </DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ pt: 1 }}>
@@ -337,7 +359,7 @@ export function LocationBrowser({
             disabled={!page || busy || Boolean(error)}
             onClick={() => { if (page) { localStorage.setItem("osii:last-folder", page.current_path); onFolder?.(page.current_path); } }}
           >
-            Use this location
+            {folderTree ? "Use folder and subfolders" : "Use this location"}
           </Button>
         ) : (
           <Button

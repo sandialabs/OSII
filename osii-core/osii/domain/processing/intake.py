@@ -4,6 +4,8 @@ import os
 import stat
 from pathlib import Path
 
+from osii.domain.storage.filesystem import filesystem_path, resolve_path
+
 from osii.domain.storage.store import object_dir
 from osii.domain.artifacts.artifact_staleness import get_artifact_staleness
 from osii.indexing.common import embeddings_mapping_path
@@ -269,21 +271,25 @@ def serialize_queue_items(paths: list[Path], shared_root: Path, upload_root: Pat
     return items
 
 
-def _metadata_files(root: Path, recursive: bool, show_hidden: bool):
+def _metadata_files(
+    root: Path, recursive: bool, show_hidden: bool, follow_file_links: bool, skipped_roots: tuple[Path, ...],
+):
     """Reuse DirEntry metadata instead of repeatedly resolving/statting paths."""
     pending = [root]
     while pending:
         directory = pending.pop()
-        with os.scandir(directory) as entries:
+        with os.scandir(filesystem_path(directory)) as entries:
             for entry in entries:
                 if not show_hidden and entry.name.startswith("."):
                     continue
                 path = directory / entry.name
+                if path in skipped_roots:
+                    continue
                 if entry.is_symlink():
                     # Keep the existing explicit file-link behavior. Mounted
                     # mode still revalidates the resolved target at the API.
-                    if path.is_file():
-                        yield path, path.stat(), True
+                    if follow_file_links and filesystem_path(path).is_file():
+                        yield path, filesystem_path(path).stat(), True
                 elif entry.is_dir(follow_symlinks=False):
                     if recursive:
                         pending.append(path)
@@ -307,15 +313,16 @@ def expand_queue_to_files(
     shared_root: Path,
     upload_root: Path,
     excluded_paths: list[str] | None = None,
+    *,
+    follow_file_links: bool = True,
+    skipped_roots: tuple[Path, ...] = (),
 ) -> tuple[list[Path], dict]:
     resolved_files: list[Path] = []
     seen = set()
     total_size = 0
     stopped_reason = None
-    omitted = {str(Path(path).resolve()) for path in (excluded_paths or [])}
+    omitted = {str(resolve_path(Path(path))) for path in (excluded_paths or [])}
     available_files: list[dict] = []
-    shared_root = shared_root.resolve()
-    upload_root = upload_root.resolve()
 
     def label(path: Path) -> str:
         # These paths are already canonical; avoid repeated network realpath
@@ -327,15 +334,19 @@ def expand_queue_to_files(
         return path.as_posix()
 
     for item in queue_items:
-        p = Path(item["path"]).resolve()
-        if not p.exists():
+        p = resolve_path(Path(item["path"]))
+        target = filesystem_path(p)
+        if not target.exists():
             continue
 
-        directory = p.is_dir()
+        directory = target.is_dir()
         if directory:
-            candidates = sorted(_metadata_files(p, include_subfolders, show_hidden), key=lambda item: item[0].as_posix())
-        elif p.is_file():
-            candidates = [(p, p.stat(), False)]
+            # Apply limits while walking, even in a large flat directory.
+            candidates = _metadata_files(p, include_subfolders, show_hidden, follow_file_links, skipped_roots)
+            if follow_file_links or (max_files is None and max_total_size is None):
+                candidates = sorted(candidates, key=lambda item: item[0].as_posix())
+        elif target.is_file():
+            candidates = [(p, target.stat(), False)]
         else:
             continue
 
@@ -352,7 +363,7 @@ def expand_queue_to_files(
             if exclude_patterns and excluded(rel, exclude_patterns):
                 continue
 
-            key = str(f.resolve() if is_link else f)
+            key = str(resolve_path(f) if is_link else f)
             if key in seen:
                 continue
 

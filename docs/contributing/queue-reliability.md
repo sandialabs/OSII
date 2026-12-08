@@ -16,6 +16,18 @@ for browsing and search.
 - **Retry embeddings** resumes a failed embedding stage with its saved chunk
   checkpoints. The published index stays available while a run is retried.
   Changing the embedding model calls for an explicit index rebuild.
+- After restarting OSII, open **Queue & activity**. The worker reclaims
+  interrupted runs once the previous worker's heartbeat expires. **Recover
+  interrupted runs** checks for abandoned work without touching active workers.
+- Open a failed run to see its stage, affected files, and copyable diagnostics.
+  If an original moved or you need a different flow, **Review files for a new
+  run** opens Advanced Intake with the affected paths. You can revise the
+  selection before queueing it.
+
+**Files → Library health** shows how many saved files have text and summaries.
+The attention count reflects unresolved file failures in recent processing
+runs. Use the run page for exact stage retries when the original paths and flow
+are still valid.
 
 ## Local queue stages
 
@@ -32,29 +44,9 @@ prior diagnostics, and retries for reading, summaries, enrichment, or embeddings
 A retry skips successful stages for the same saved text. If reading produces a
 different text revision, its dependent stages run against that revision.
 
-## Shared queue follow-through
+## Validation
 
-1. Persist receipts for source verification, extraction, synthesis, enrichment,
-   and embeddings. Key each by library, source revision, processor and
-   configuration fingerprint. Reuse the existing processing job store, worker
-   leases, idempotent commits, and vector checkpoints. Design the API and status
-   model together for local SQLite and server PostgreSQL.
-2. Carry these dependencies through hosted and packaged deployments. Extraction needs readable source
-   bytes. Summary, enrichment, and embeddings need saved text. The embedding
-   worker can start as soon as text is ready and should continue while an
-   optional summary is delayed. Publish index snapshots atomically and avoid
-   concurrent writers for the same library and model.
-3. Classify failures before retrying. Retry transient file and network failures
-   with bounded backoff. Surface inaccessible originals, invalid model
-   configuration, and corrupt documents with a specific action. Resume only
-   the unfinished stages after pause or crash. Record attempt history so a
-   retry can preserve evidence from the first attempt.
-4. Show the queue in Activity with counts for readable files, saved text,
-   embedded files, and unresolved problems. Offer retry for the affected files
-   or stage. Show what was skipped and why, and keep completed outputs
-   available while the remaining work proceeds.
-
-Validate with mixed-format batches, unavailable cloud files, empty model
-responses, provider outages, and forced restarts during OCR and indexing.
-Run these checks against installed Windows and macOS builds as well as the
-shared local and server APIs.
+Test mixed-format batches, unreadable originals, provider outages, and worker
+restarts during OCR and indexing. Verify that completed text and published
+vectors remain available and that retries resume at the failed stage. Run the
+checks against both the Windows and macOS packages and each storage backend.

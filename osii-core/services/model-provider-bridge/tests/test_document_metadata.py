@@ -44,8 +44,10 @@ def test_metadata_step_is_checkpointed_and_a_failure_reuses_synthesis():
         if len(calls)==2: return '# Invalid metadata',{}
         if 'OSII DOCUMENT METADATA EXTRACTION' in messages[0]['content']: return json.dumps(suggested()),{}
         return '# Gardening Summary\nGrounded source.',{}
-    with pytest.raises(ValueError,match='invalid JSON'):
-        synthesize_bounded(request,chat_synthesizer_descriptor(),'test',complete,checkpoint=checkpoint)
+    partial = synthesize_bounded(request, chat_synthesizer_descriptor(), 'test', complete, checkpoint=checkpoint)
+    assert partial.markdown == '# Gardening Summary\nGrounded source.'
+    assert partial.warnings and 'Suggested metadata was unavailable' in partial.warnings[0]
+    assert 'document_metadata' not in partial.metadata
     assert len(cache)==1  # Invalid metadata is never cached as successful.
     response=synthesize_bounded(request,chat_synthesizer_descriptor(),'test',complete,checkpoint=checkpoint)
     assert len(calls)==3
@@ -91,3 +93,38 @@ def test_ollama_metadata_uses_schema_without_constraining_markdown(monkeypatch, 
     assert "format" not in calls[0]
     assert set(calls[1]["format"]["required"]) == {"descriptive_title", "title", "author", "date", "agency", "document_type"}
     assert response.metadata["document_metadata"]["descriptive_title"]["value"] == "Wartime garden advice"
+
+
+def test_empty_metadata_does_not_fail_the_model_summary():
+    file_id = "sha256-" + "a" * 64
+    request = SynthesisRequest(request_id="metadata-empty", scope={"scope_type": "object", "scope_id": file_id,
+        "documents": [{"file_id": file_id, "filename": "garden.pdf", "text": "Grow vegetables at home."}]})
+
+    def complete(messages):
+        assert file_id not in messages[0]["content"]
+        assert "[Source 1] (garden.pdf)" in messages[0]["content"]
+        return "# Gardening\n\nGrow vegetables at home. [Source 1]", {}
+
+    response = synthesize_bounded(request, chat_synthesizer_descriptor(), "test", complete,
+                                  complete_metadata=lambda _: ("", {}))
+    assert "Grow vegetables at home. [Source 1]" in response.markdown
+    assert response.citations[0].file_id == file_id
+    assert response.warnings == ["Summary saved. Suggested metadata was unavailable. Use Suggest metadata to try again."]
+
+
+def test_numbered_sources_remain_stable_across_summary_windows():
+    ids = ["sha256-" + digit * 64 for digit in "ab"]
+    request = SynthesisRequest(request_id="multiple-windows", config={"window_chars": 4000},
+        scope={"scope_type": "collection", "scope_id": "scope", "documents": [
+            {"file_id": file_id, "filename": f"doc-{index}.pdf", "text": "x" * 4000}
+            for index, file_id in enumerate(ids, 1)
+        ]})
+    prompts = []
+    def complete(messages):
+        prompts.append(messages[0]["content"])
+        return "# A grounded summary", {}
+    response = synthesize_bounded(request, chat_synthesizer_descriptor(), "test", complete)
+    assert "[Source 1] (doc-1.pdf)" in prompts[0]
+    assert "[Source 2] (doc-2.pdf)" in prompts[1]
+    assert all(file_id not in prompt for file_id in ids for prompt in prompts)
+    assert [citation.file_id for citation in response.citations] == ids

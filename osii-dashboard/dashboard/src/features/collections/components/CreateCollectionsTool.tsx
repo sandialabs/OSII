@@ -7,7 +7,12 @@ import {
   Autocomplete,
   Button,
   Checkbox,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControlLabel,
+  InputAdornment,
   LinearProgress,
   List,
   ListItemButton,
@@ -19,6 +24,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import SearchOutlined from "@mui/icons-material/SearchOutlined";
 import { CollectionSuggestions } from "./CollectionSuggestions";
 import { apiJson } from "../../../api/client";
 import { useWorkbenchHome } from "../../../hooks/useWorkbenchHome";
@@ -37,12 +43,13 @@ export function CreateCollectionsTool({
   const home=useWorkbenchHome();
   const [params] = useSearchParams(),
     client = useQueryClient();
-  const [mode, setMode] = useState("files"),
+  const [mode, setMode] = useState(() => params.get("source") === "suggestions" ? "suggestions" : "files"),
     [query, setQuery] = useState(""),
     [name, setName] = useState("");
   const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(params.get("file_id") ? [params.get("file_id")!] : []),
+    () => new Set(params.getAll("file_id").filter(Boolean)),
   );
+  const [selectedOnly, setSelectedOnly] = useState(() => params.has("file_id"));
   const [target, setTarget] = useState("");
   const existing = useQuery({
     queryKey: ["collections", "builder"],
@@ -62,7 +69,7 @@ export function CreateCollectionsTool({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [saved, setSaved] = useState<Set<string>>(new Set());
-  const [review, setReview] = useState(false),
+  const [reviewOpen, setReviewOpen] = useState(false),
     [limit, setLimit] = useState(40);
   const catalog = useQuery({
     queryKey: ["collection-candidates"],
@@ -105,8 +112,8 @@ export function CreateCollectionsTool({
       () => matchingCandidates(documents, query),
       [documents, query],
     );
+  const visibleMatches = selectedOnly ? matches.filter((doc) => selected.has(doc.file_id)) : matches;
   useEffect(() => {
-    setReview(false);
     setError("");
   }, [mode, selected, folders, name, separate, target]);
   const ids =
@@ -143,7 +150,9 @@ export function CreateCollectionsTool({
   const key = (proposal: (typeof proposals)[number]) =>
     JSON.stringify([target, proposal]);
   const remaining = proposals.filter((proposal) => !saved.has(key(proposal)));
+  const canSave = valid && catalog.isSuccess && !busy && remaining.length > 0;
   const save = async () => {
+    setReviewOpen(false);
     setBusy(true);
     setError("");
     try {
@@ -164,10 +173,10 @@ export function CreateCollectionsTool({
     }
   };
   return (
-    <Stack spacing={2} sx={{ maxWidth: 1000, mx: "auto" }}>
-      <Stack direction="row" justifyContent="space-between">
-        <Typography variant="h5" fontWeight={700}>
-          Create Collections
+    <Stack spacing={1.5} sx={{ maxWidth: 1000, mx: "auto" }}>
+      <Stack direction="row" justifyContent="space-between" alignItems="center">
+        <Typography component="h1" variant="h5" fontWeight={700}>
+          Collection Builder
         </Typography>
         <Button component={Link} to="/collections">
           View collections
@@ -215,6 +224,68 @@ export function CreateCollectionsTool({
         </Stack>
       ) : (
         <>
+          <Stack
+            component="form"
+            aria-label="Save collection"
+            direction="row"
+            spacing={1}
+            useFlexGap
+            flexWrap="wrap"
+            alignItems="center"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canSave) return;
+              if (proposals.length > 1) setReviewOpen(true);
+              else void save();
+            }}
+          >
+            <TextField
+              select
+              label="Save to"
+              value={target}
+              disabled={busy}
+              size="small"
+              sx={{ flex: "1 1 160px" }}
+              onChange={(event) => setTarget(event.target.value)}
+            >
+              <MenuItem value="">New collection</MenuItem>
+              {choices.map((item) => (
+                <MenuItem key={item.id} value={item.id}>
+                  {item.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            {!target && (
+              <TextField
+                label={mode === "folders" && separate ? "Optional name prefix" : "Collection name"}
+                value={name}
+                size="small"
+                disabled={busy}
+                sx={{ flex: "2 1 180px" }}
+                onChange={(event) => setName(event.target.value)}
+                inputProps={{ maxLength: 150 }}
+              />
+            )}
+            {mode === "folders" && (
+              <Typography variant="body2" color="text.secondary">{ids.length} selected</Typography>
+            )}
+            <Button variant="contained" type="submit" disabled={!canSave}>
+              {busy ? "Saving…" : target ? "Add files" : proposals.length > 1 ? "Save collections" : "Save collection"}
+            </Button>
+          </Stack>
+          {proposals.some((proposal) => proposal.ids.length > 10000) && (
+            <Alert severity="warning">A collection supports up to 10,000 files. Save a smaller selection.</Alert>
+          )}
+          {error && (
+            <Alert severity="error">
+              {error} Completed changes are kept. Retry to save the rest.
+            </Alert>
+          )}
+          {valid && !remaining.length && !error && (
+            <Alert severity="success">
+              {target ? "Documents added to the collection." : proposals.length === 1 ? "Collection saved." : "Collections saved."}
+            </Alert>
+          )}
           {mode === "folders" ? (
             <Stack spacing={1}>
               <Autocomplete
@@ -259,22 +330,32 @@ export function CreateCollectionsTool({
             </Stack>
           ) : (
             <>
-              <TextField
-                label="Find files"
-                size="small"
-                value={query}
-                disabled={busy}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setLimit(40);
-                }}
-              />
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Typography variant="body2">
-                  {selected.size} selected · {matches.length} matching files
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
+                <TextField
+                  label={selectedOnly ? "Filter selected files" : "Filter names or paths"}
+                  size="small"
+                  value={query}
+                  disabled={busy}
+                  sx={{ flex: "1 1 190px" }}
+                  InputProps={{ startAdornment: <InputAdornment position="start"><SearchOutlined fontSize="small" /></InputAdornment> }}
+                  onChange={(event) => {
+                    setQuery(event.target.value);
+                    setLimit(40);
+                  }}
+                />
+                <Typography variant="body2" color="text.secondary" aria-live="polite">
+                  {ids.length} selected · {visibleMatches.length} matching
                 </Typography>
+                <Button size="small" disabled={busy || (!selectedOnly && !ids.length)} onClick={() => {
+                  setSelectedOnly(!selectedOnly);
+                  setLimit(40);
+                }}>
+                  {selectedOnly ? "Show all files" : "Show selected"}
+                </Button>
+                {!selectedOnly && (
                 <Button
-                  disabled={busy || !catalog.isSuccess}
+                  size="small"
+                  disabled={busy || !catalog.isSuccess || !matches.length}
                   onClick={() =>
                     setSelected(
                       (current) =>
@@ -287,7 +368,8 @@ export function CreateCollectionsTool({
                 >
                   Select matching
                 </Button>
-                <Button disabled={busy} onClick={() => setSelected(new Set())}>
+                )}
+                <Button size="small" disabled={busy || !ids.length} onClick={() => setSelected(new Set())}>
                   Clear
                 </Button>
               </Stack>
@@ -302,7 +384,7 @@ export function CreateCollectionsTool({
                   borderRadius: 1,
                 }}
               >
-                {matches.slice(0, limit).map((doc) => (
+                {visibleMatches.slice(0, limit).map((doc) => (
                   <ListItemButton
                     key={doc.file_id}
                     disabled={busy}
@@ -316,24 +398,33 @@ export function CreateCollectionsTool({
                         return next;
                       })
                     }
+                    sx={{ py: 0, px: 1, minHeight: 36 }}
                   >
                     <Checkbox
                       checked={selected.has(doc.file_id)}
                       tabIndex={-1}
                       disableRipple
                       inputProps={{ "aria-hidden": true }}
+                      size="small"
+                      sx={{ p: 0.5, mr: 0.75 }}
                     />
                     <ListItemText
                       primary={doc.filename}
                       secondary={doc.source_relpath}
                       primaryTypographyProps={{ noWrap: true }}
                       secondaryTypographyProps={{ noWrap: true }}
+                      sx={{ my: 0.25 }}
                     />
                   </ListItemButton>
                 ))}
               </List>
-              {limit < matches.length && (
-                <Button onClick={() => setLimit(limit + 40)}>
+              {catalog.isSuccess && !!documents.length && !visibleMatches.length && (
+                <Typography variant="body2" color="text.secondary">
+                  {selectedOnly && !ids.length ? "No selected files." : "No matching files."}
+                </Typography>
+              )}
+              {limit < visibleMatches.length && (
+                <Button size="small" sx={{ alignSelf: "start" }} onClick={() => setLimit(limit + 40)}>
                   Show more matching files
                 </Button>
               )}
@@ -344,99 +435,25 @@ export function CreateCollectionsTool({
               Add documents before creating a collection.
             </Alert>
           )}
-          <TextField
-            select
-            label="Save to"
-            value={target}
-            disabled={busy}
-            size="small"
-            onChange={(event) => setTarget(event.target.value)}
-          >
-            <MenuItem value="">New collection</MenuItem>
-            {choices.map((item) => (
-              <MenuItem key={item.id} value={item.id}>
-                {item.name}
-              </MenuItem>
-            ))}
-          </TextField>
-          {!target && (
-            <TextField
-              label={
-                mode === "folders" && separate && !target
-                  ? "Optional name prefix"
-                  : "Collection name"
-              }
-              value={name}
-              size="small"
-              disabled={busy}
-              onChange={(event) => setName(event.target.value)}
-              inputProps={{ maxLength: 150 }}
-            />
-          )}
-          <Button
-            variant="outlined"
-            sx={{ alignSelf: "start" }}
-            disabled={!valid || !catalog.isSuccess || busy}
-            onClick={() => setReview(true)}
-          >
-            Preview{" "}
-            {proposals.length > 1
-              ? `${proposals.length} collections`
-              : `collection · ${ids.length} files`}
-          </Button>
-          {ids.length > 10000 && !(mode === "folders" && separate) && (
-            <Alert severity="warning">
-              A collection supports up to 10,000 document references. Split this
-              selection into smaller collections.
-            </Alert>
-          )}
-          {review && (
-            <Stack
-              spacing={1}
-              sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 2 }}
-            >
-              <Typography fontWeight={700}>Review collections</Typography>
-              <Stack sx={{ maxHeight: 300, overflow: "auto" }}>
+          <Dialog open={reviewOpen} onClose={() => setReviewOpen(false)} aria-labelledby="review-collections-title" fullWidth maxWidth="sm">
+            <DialogTitle id="review-collections-title">Review collections</DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={0.5}>
                 {proposals.map((proposal, index) => (
                   <Typography key={index} variant="body2">
                     {proposal.name} · {proposal.ids.length} files
-                    {saved.has(key(proposal)) ? " · Created" : ""}
+                    {saved.has(key(proposal)) ? " · Saved" : ""}
                   </Typography>
                 ))}
               </Stack>
-              <Button
-                variant="contained"
-                disabled={busy || !remaining.length || !valid}
-                onClick={() => void save()}
-              >
-                {busy
-                  ? "Saving…"
-                  : target
-                    ? `Add ${ids.length} files`
-                    : `Create ${remaining.length} collection${remaining.length === 1 ? "" : "s"}`}
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setReviewOpen(false)}>Cancel</Button>
+              <Button variant="contained" disabled={!canSave} onClick={() => void save()}>
+                Save {remaining.length} {remaining.length === 1 ? "collection" : "collections"}
               </Button>
-            </Stack>
-          )}
-          {error && (
-            <Alert severity="error">
-              {error} Completed collections are kept; retry creates only the
-              remaining ones.
-            </Alert>
-          )}
-          {review && !remaining.length && (
-            <Alert
-              severity="success"
-              action={
-                <Button component={Link} to="/collections">
-                  Open collections
-                </Button>
-              }
-            >
-              {target
-                ? "Documents added to the collection."
-                : "Collections created."}
-            </Alert>
-          )}
+            </DialogActions>
+          </Dialog>
         </>
       )}
     </Stack>

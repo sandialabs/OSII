@@ -9,6 +9,7 @@ import tomllib
 from osii.domain.read.catalog import load_files_catalog
 from osii.domain.read.segments import list_segments
 from osii.domain.artifacts.text_representations import get_preferred_text_representation
+from osii.domain.storage.filesystem import filesystem_path
 from osii.domain.storage.store import embeddings_chunks_manifest_path, meta_toml_path
 from osii.domain.storage.atomic import atomic_write_text
 
@@ -190,9 +191,8 @@ def generate_chunk_records(
         for file_id in sorted(file_ids):
             if not file_id or Path(file_id).name != file_id or file_id in {".", ".."}:
                 raise ValueError("Invalid document identity")
-            meta = tomllib.loads(
-                meta_toml_path(osii_root, file_id).read_text(encoding="utf-8")
-            )
+            metadata_path = filesystem_path(meta_toml_path(osii_root, file_id))
+            meta = tomllib.loads(metadata_path.read_text(encoding="utf-8"))
             files.append(
                 {
                     "file_id": file_id,

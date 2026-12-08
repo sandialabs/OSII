@@ -14,6 +14,7 @@ import time
 import uuid
 
 from contextlib import ExitStack
+from osii.domain.storage.filesystem import filesystem_path, path_length_help
 from .directory_scan import checked_path, open_directory
 
 
@@ -38,7 +39,7 @@ def _reader(
             else:
                 from .source_access import resolve_intake_path
                 current = resolve_intake_path(raw, Path(source), Path(uploads), filesystem_mode=mode, host_root=host)
-                target = current
+                target = filesystem_path(current)
             iterator = stack.enter_context(os.scandir(target))
             while connection.poll(45):
                 limit = connection.recv()
@@ -94,7 +95,7 @@ def _reader(
             if isinstance(exc, FileNotFoundError)
             else 422
         )
-        connection.send({"error": f"Cannot browse this folder: {exc}", "status": code})
+        connection.send({"error": f"Cannot browse this folder: {path_length_help(exc) or exc}", "status": code})
     finally:
         connection.close()
 

@@ -1,8 +1,16 @@
 # Local storage: sidecars or PostgreSQL
 
-**Nothing changes for the normal installation:** `make dev` (Windows:
-`.\scripts\osii.ps1 dev`) saves library data in portable `.osii` sidecars.
-An ambient `DATABASE_URL` does not change that choice.
+The normal local installation saves product revision history in
+`.osii/state/history.sqlite3`. SQLite ships with Python and needs no database
+service. Originals, extraction evidence, and collection records use their
+existing local layout. An ambient `DATABASE_URL` does not select PostgreSQL.
+
+This history database is part of the library backup. Stop OSII before copying
+or moving a library and keep `state/history.sqlite3` with the rest of `.osii`.
+OSII can still read previous `.history` manifests and imports their complete
+revision history into SQLite the next time you edit, regenerate, or delete the
+product. Existing manifest files are kept as compatibility copies. Open an
+updated library in a version that understands the SQLite history.
 
 You can explicitly select PostgreSQL for the **whole local Workbench**, not
 just Python reads: Intake, incremental browsing, source/PDF viewing, extraction
@@ -21,7 +29,8 @@ the available projection and safeguards. It does not expose either SQLite store.
 | Data | Sidecar default | Optional PostgreSQL |
 | --- | --- | --- |
 | Original documents | Your existing folder or mounted share | Same; never copied into PostgreSQL |
-| Text, locations, provenance, products, edits and collections | Canonical `.osii` files | PostgreSQL records and revision history |
+| Extracted text, source locations, provenance, and collections | Files under `.osii` | PostgreSQL records |
+| Summary, wiki, and enrichment revision history | Canonical `state/history.sqlite3` | PostgreSQL revision records |
 | Processing jobs and checkpoints | Operational `state/jobs.sqlite3` | PostgreSQL `jobs` table |
 | Retrieval | Rebuildable BM25/FAISS files | Saved chunks/vectors; in-process BM25/cosine ranking |
 | File metadata inventory | Separate canonical local SQLite | **The same independent SQLite**, never reset or migrated |

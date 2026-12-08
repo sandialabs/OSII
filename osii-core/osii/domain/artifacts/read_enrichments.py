@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
+
+from osii.domain.storage.filesystem import filesystem_path
 import json
 
 from osii.domain.storage.store import (
@@ -9,36 +12,40 @@ from osii.domain.storage.store import (
     object_enrichments_dir,
     root_enrichments_dir,
 )
-from osii.domain.artifacts.products import read_product, delete_product, validate_scope
+from osii.domain.artifacts.products import delete_product, list_product_paths, read_product, validate_scope
 from osii.domain.scopes.scopes import normalize_scope_type
 from osii.domain.read.sidecar import SidecarLibraryReader
 
 
-def _list_enrichment_dir(path: Path, rel_prefix: str) -> list[dict]:
-    if not path.exists():
-        return []
-
+def _list_enrichment_dir(root: Path, path: Path, rel_prefix: str) -> list[dict]:
     items = []
-
-    children = {child.name: child for child in path.iterdir()}
-    # A committed wiki is discoverable even if the compatibility JSON could not
-    # be repaired after interruption. The manifest is the commit point.
-    for manifest_path in (path / ".history").glob("*/manifest.json"):
-        manifest = _read_json_if_exists(manifest_path)
-        name = manifest.get("filename") if isinstance(manifest, dict) else None
-        if name and Path(name).name == name and manifest.get("current"):
-            children.setdefault(name, path / name)
+    disk = filesystem_path(path)
+    children = {child.name: path / child.name for child in disk.iterdir()} if disk.is_dir() else {}
+    virtual = {}
+    for product in list_product_paths(root, path, recursive=True):
+        parts = product.relative_to(path).parts
+        children.setdefault(parts[0], path / parts[0])
+        if len(parts) > 1:
+            virtual.setdefault(parts[0], set()).add(parts[1])
     for child in sorted(children.values(), key=lambda p: p.name.lower()):
         if child.name.startswith("."):
             continue
-        if child.is_dir():
+        disk_child = filesystem_path(child)
+        if disk_child.is_symlink():
+            continue
+        if disk_child.is_dir() or child.name in virtual:
             files = []
-            for sub in sorted(child.iterdir(), key=lambda p: p.name.lower()):
+            names = {sub.name for sub in disk_child.iterdir()} if disk_child.is_dir() else set()
+            names.update(virtual.get(child.name, ()))
+            for name in sorted(names, key=str.lower):
+                sub = child / name
+                if sub.name.startswith(".") or filesystem_path(sub).is_symlink():
+                    continue
                 files.append(
                     {
                         "name": sub.name,
                         "relpath": f"{rel_prefix}/{child.name}/{sub.name}",
-                        "is_dir": sub.is_dir(),
+                        "is_dir": filesystem_path(sub).is_dir(),
                     }
                 )
             items.append(
@@ -56,7 +63,9 @@ def _list_enrichment_dir(path: Path, rel_prefix: str) -> list[dict]:
                 "relpath": f"{rel_prefix}/{child.name}",
             }
             if child.suffix == ".json" and not child.name.endswith(".meta.json"):
-                payload = read_product(child)["data"]
+                payload = read_product(root, child)["data"]
+                if payload is None:
+                    continue
                 if isinstance(payload, dict):
                     artifact_type = payload.get("artifact_type")
                     title = payload.get("title")
@@ -76,6 +85,7 @@ def list_scope_enrichments(osii_root: Path, scope: dict) -> list[dict]:
     if scope_type == "object":
         file_id = scope["file_id"]
         return _list_enrichment_dir(
+            osii_root,
             object_enrichments_dir(osii_root, file_id),
             f"objects/{file_id}/enrichments",
         )
@@ -83,6 +93,7 @@ def list_scope_enrichments(osii_root: Path, scope: dict) -> list[dict]:
     if scope_type == "folder":
         folder_id = scope["folder_id"]
         return _list_enrichment_dir(
+            osii_root,
             folder_enrichments_dir(osii_root, folder_id),
             f"folders/folder-{folder_id}.enrichments",
         )
@@ -90,12 +101,14 @@ def list_scope_enrichments(osii_root: Path, scope: dict) -> list[dict]:
     if scope_type == "collection":
         collection_id = scope["collection_id"]
         return _list_enrichment_dir(
+            osii_root,
             collection_enrichments_dir(osii_root, collection_id),
             f"collections/{collection_id}/enrichments",
         )
 
     if scope_type == "root":
         return _list_enrichment_dir(
+            osii_root,
             root_enrichments_dir(osii_root),
             "enrichments",
         )
@@ -103,17 +116,8 @@ def list_scope_enrichments(osii_root: Path, scope: dict) -> list[dict]:
     raise ValueError(f"Unsupported scope type: {scope_type}")
 
 
-def _read_json_if_exists(path: Path):
-    if not path.exists() or not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
 def get_object_enrichment_payload(osii_root: Path, file_id: str, filename: str) -> dict | None:
-    reader = SidecarLibraryReader(osii_root, product_reader=read_product)
+    reader = SidecarLibraryReader(osii_root, product_reader=partial(read_product, osii_root))
     # Existing HTTP responses retain their full-payload behavior; new callers
     # get the reader's bounded default unless they opt out explicitly.
     artifact = reader.get_artifact(file_id, f"enrichments/{filename}", max_bytes=None)
@@ -155,11 +159,11 @@ def get_scope_enrichment_payload(osii_root: Path, scope: dict, filename: str) ->
         raise ValueError(f"Unsupported scope type: {scope_type}")
 
     if scope_type == "object":
-        artifact = SidecarLibraryReader(osii_root, product_reader=read_product).get_artifact(
+        artifact = SidecarLibraryReader(osii_root, product_reader=partial(read_product, osii_root)).get_artifact(
             scope_id, f"enrichments/{filename}", max_bytes=None)
         data = json.loads(artifact.data) if artifact else None
     else:
-        data = read_product(base_dir / filename)["data"]
+        data = read_product(osii_root, base_dir / filename)["data"]
     if data is None:
         return None
     return {

@@ -114,7 +114,7 @@ def test_native_batch_outputs_do_not_publish_over_shared_products(
     execute_job(job)
     assert jobs.get_run(run_id)["status"] == "paused"
     assert (
-        read_product(product_path(root, scope, "wiki--stats_keywords.json"))["data"][
+        read_product(root, product_path(root, scope, "wiki--stats_keywords.json"))["data"][
             "markdown"
         ]
         == "Previous published result"
@@ -161,7 +161,7 @@ def test_keyword_ranking_combines_complete_batch_counts(
     )["run_id"]
     execute_job(jobs.claim_next_queue_job("worker"))
     assert LocalBatchStorage(root, run_id).summary()["map_batches"] > 1
-    result = read_product(product_path(root, scope, "keywords--stats_keywords.json"))[
+    result = read_product(root, product_path(root, scope, "keywords--stats_keywords.json"))[
         "data"
     ]
     assert result["rows"] == [{"term": "beta", "count": 13500}]

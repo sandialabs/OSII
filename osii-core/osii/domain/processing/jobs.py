@@ -248,6 +248,7 @@ def _reconcile_terminal_queue_state(run: dict) -> dict:
         run["status"] = "error"
         run["control_state"] = "error"
         run["error"] = detail
+        run["error_phase"] = run.get("error_phase") or "processing worker"
         run["finished_at"] = queue.get("finished_at") or _now()
         log_line = f"Worker error: {detail}"
         if not any(log_line in line for line in run.get("logs", [])):
@@ -447,8 +448,9 @@ def claim_next_queue_job(worker_id: str = "legacy-worker") -> dict | None:
 def recover_stale_queue_jobs(*, stale_after_seconds: float = 15.0) -> list[str]:
     """Recover jobs whose owning worker disappeared or stopped heartbeating."""
     cutoff = time.time() - max(0.0, stale_after_seconds)
-    recovered: list[tuple[str, str, str]] = []
+    recovered: list[str] = []
     with _connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             """
             SELECT id, run_id, status, worker_id, heartbeat_at, started_at
@@ -508,38 +510,30 @@ def recover_stale_queue_jobs(*, stale_after_seconds: float = 15.0) -> list[str]:
                     """,
                     (row["id"],),
                 )
-            recovered.append((str(row["run_id"]), status, next_status))
-
-    for run_id, _, next_status in recovered:
-        run = get_run(run_id)
-        if run is None:
-            continue
-        if next_status == "cancelled":
-            run["status"] = "cancelled"
-            run["control_state"] = "cancelled"
-            run["finished_at"] = _now()
-            for item in run.get("items", []):
-                if item.get("status") in {"pending", "running"}:
-                    item["status"] = "cancelled"
-        elif next_status == "paused":
-            run["status"] = "paused"
-            run["control_state"] = "paused"
-        else:
-            run["status"] = "queued"
-            run["control_state"] = "running"
-            run["started_at"] = run.get("started_at")
-            for item in run.get("items", []):
-                if item.get("status") == "running":
-                    item["status"] = "pending"
-                    item["started_at"] = None
-                    item["finished_at"] = None
-                    item["duration_seconds"] = None
-            append_log(
-                run_id,
-                "The previous worker stopped unexpectedly. The unfinished run was returned to the queue.",
-            )
-        save_run(run)
-    return [run_id for run_id, _, _ in recovered]
+            run_id = str(row["run_id"])
+            recovered.append(run_id)
+            saved = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if saved is None:
+                continue
+            run = json.loads(saved["data_json"])
+            run["status"] = next_status
+            run["control_state"] = next_status if next_status != "queued" else "running"
+            if next_status == "cancelled":
+                run["finished_at"] = _now()
+                for item in run.get("items", []):
+                    if item.get("status") in {"pending", "running"}:
+                        item["status"] = "cancelled"
+            elif next_status == "queued":
+                for item in run.get("items", []):
+                    if item.get("status") == "running":
+                        item.update(status="pending", started_at=None, finished_at=None, duration_seconds=None)
+                timestamp = datetime.now(UTC).strftime("%H:%M:%S")
+                run.setdefault("logs", []).append(
+                    f"[{timestamp}] The previous worker stopped unexpectedly. "
+                    "The unfinished run was returned to the queue."
+                )
+            _write_run(conn, run)
+    return recovered
 
 
 def complete_queue_job(job_id: str, *, error: str | None = None) -> None:
@@ -688,6 +682,8 @@ def control_run(run_id: str, action: str) -> dict:
             run["status"] = "queued"
             run["control_state"] = "running"
             run["error"] = None
+            if not embedding_retry:
+                run["error_phase"] = None
             run["finished_at"] = None
             for item in run.get("items", []):
                 if (matches_retry_stage(item, stage) if file_retry else item.get("status") == "error") and run.get("error_phase") != "embedding":

@@ -15,7 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
-from osii.api.intake_routes import resolve_requested_path
+from osii.api.intake_routes import folder_tree, resolve_requested_path
 
 from osii.domain.processing.capability_readiness import embedding_readiness
 from osii.domain.catalog_db import connect_catalog, rebuild_catalog, upsert_document
@@ -52,9 +52,10 @@ from osii.domain.processing.quick_intake import FLOW_ID
 from osii.domain.storage.root_descriptor import write_collection_synthesis, write_collection_toml
 from osii.domain.storage.folders import folder_stats, get_or_create_folder_id, write_folder_manifest
 from osii.domain.storage.synth import write_folder_synth_text
+from osii.domain.storage.filesystem import filesystem_path, path_length_help
 from osii.domain.storage.ids import compute_file_id
 from osii.domain.storage.store import ensure_osii_store_layout
-from osii.domain.processing.pathing import display_rel, path_within, source_relpath
+from osii.domain.processing.pathing import display_rel, source_relpath
 from osii.domain.processor_settings import load_processor_settings, merged_processor_settings
 from osii.domain.processing.extractor_selection import extractor_routes_path, has_default_reader
 from osii.extraction.common import init_doc_context, record_source_metadata
@@ -151,14 +152,6 @@ def get_synthesizer(name: str):
     return FallbackSynthesizer(chain)
 
 
-def relpath_under(root: Path, path: Path) -> str:
-    try:
-        rel = path.resolve().relative_to(root.resolve()).as_posix()
-        return "" if rel == "." else rel
-    except Exception:
-        return path.name
-
-
 def build_folder_artifacts(
     file_ids: dict[Path, str],
     data_volume_root: Path,
@@ -170,20 +163,20 @@ def build_folder_artifacts(
 ) -> tuple[int, int]:
     folders_to_docs: dict[str, list[Path]] = {}
     folders_to_subfolders: dict[str, set[Path]] = {}
-    all_folders: set[Path] = {shared_root.resolve()}
+    all_folders: set[Path] = {shared_root}
     boundaries: set[Path] = set()
 
     for file_path in file_ids:
-        parent = file_path.parent.resolve()
+        parent = file_path.parent
         all_folders.add(parent)
         roots = [shared_root, *(source_roots or [])]
         if upload_root is not None:
             roots.append(upload_root)
-        matching_roots = [root.resolve() for root in roots if path_within(root, file_path)]
-        if path_within(shared_root, file_path):
-            boundary = shared_root.resolve()
-        elif upload_root is not None and path_within(upload_root, file_path):
-            boundary = upload_root.resolve()
+        matching_roots = [root for root in roots if file_path.is_relative_to(root)]
+        if file_path.is_relative_to(shared_root):
+            boundary = shared_root
+        elif upload_root is not None and file_path.is_relative_to(upload_root):
+            boundary = upload_root
         else:
             boundary = max(matching_roots, key=lambda root: len(root.parts)) if matching_roots else parent
         boundaries.add(boundary)
@@ -195,34 +188,34 @@ def build_folder_artifacts(
                 break
             if cursor.parent == cursor:
                 break
-            cursor = cursor.parent.resolve()
+            cursor = cursor.parent
 
     for folder in all_folders:
         folders_to_docs[str(folder)] = []
         folders_to_subfolders[str(folder)] = set()
 
     for file_path in file_ids:
-        folders_to_docs[str(file_path.parent.resolve())].append(file_path)
+        folders_to_docs[str(file_path.parent)].append(file_path)
 
     for folder in all_folders:
-        if folder == shared_root.resolve():
+        if folder == shared_root:
             continue
-        parent = folder.parent.resolve()
+        parent = folder.parent
         if str(parent) in folders_to_subfolders:
             folders_to_subfolders[str(parent)].add(folder)
     for boundary in boundaries:
-        if not path_within(shared_root, boundary):
-            folders_to_subfolders[str(shared_root.resolve())].add(boundary)
+        if not boundary.is_relative_to(shared_root):
+            folders_to_subfolders[str(shared_root)].add(boundary)
 
     def folder_path(folder: Path) -> str:
-        if path_within(shared_root, folder):
-            return relpath_under(shared_root, folder)
+        if folder.is_relative_to(shared_root):
+            return "" if folder == shared_root else folder.relative_to(shared_root).as_posix()
         return source_relpath(folder, data_volume_root)
 
     folder_id_map: dict[str, str] = {}
     for folder in sorted(all_folders):
         relpath = folder_path(folder)
-        if folder == shared_root.resolve():
+        if folder == shared_root:
             folder_id_map[str(folder)] = root_folder_id
         else:
             folder_id_map[str(folder)] = get_or_create_folder_id(osii_store, relpath)
@@ -265,6 +258,7 @@ def build_folder_artifacts(
             entrypoints={
                 "recommended_file_ids": [d["file_id"] for d in docs_payload[:3]]
             } if docs_payload else None,
+            preserve_members=True,
         )
 
         folder_label = relpath if relpath else shared_root.name
@@ -276,8 +270,8 @@ def build_folder_artifacts(
             direct_subfolder_count=len(direct_subfolders),
         )
 
-    root_direct_docs = folders_to_docs.get(str(shared_root.resolve()), [])
-    root_direct_subfolders = list(folders_to_subfolders.get(str(shared_root.resolve()), set()))
+    root_direct_docs = folders_to_docs.get(str(shared_root), [])
+    root_direct_subfolders = list(folders_to_subfolders.get(str(shared_root), set()))
     return len(root_direct_docs), len(root_direct_subfolders)
 
 
@@ -313,6 +307,7 @@ def run_worker(
     extractor_settings: dict | None = None,
 ) -> None:
     attempt_started = monotonic()
+    run_phase = "prepare library storage"
     try:
         ensure_osii_store_layout(osii_store)
         parser_routes = routes_snapshot if routes_snapshot is not None else load_parser_routes(parser_routes_path)
@@ -341,9 +336,11 @@ def run_worker(
             )
 
         root_folder_id = get_or_create_folder_id(osii_store, "")
-        collection_name = intake_name or f"collection-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
+        started_at = datetime.fromisoformat(run["started_at"])
+        collection_name = intake_name or f"collection-{started_at:%Y%m%d-%H%M%S}"
 
-        if workflow == "intake":
+        if workflow == "intake" and not run.get("manifest_name"):
+            run_phase = "save collection descriptor"
             collection_path = write_collection_toml(
                 osii_store=osii_store,
                 collection_name=collection_name,
@@ -354,6 +351,7 @@ def run_worker(
                 tool_versions={"pipeline_version": "osii-v1-draft"},
             )
             append_log(run_id, f"Collection descriptor saved: {collection_path.name}")
+            run_phase = "save intake manifest"
             manifest_path = save_manifest(
                 resolved_files=resolved_files,
                 queue_items=queue_items,
@@ -375,6 +373,7 @@ def run_worker(
             save_run(run)
             append_log(run_id, f"Run manifest saved: {manifest_path.name}")
 
+        run_phase = "process selected files"
         for index, src in enumerate(resolved_files):
             if staging and monotonic() - attempt_started >= staging["max_seconds"]:
                 run = get_run(run_id)
@@ -442,6 +441,8 @@ def run_worker(
                     reader = "No built-in reader for" if simple_intake else "No reader assigned to"
                     reason = f"{reader} {extension}. Saved file details without text."
                     record_source_metadata(osii_store, doc_ctx, reason)
+                    if collection_id:
+                        add_documents_to_collection(osii_store, collection_id, [file_id])
                     item.update(status="metadata_only", extractor=None, current_step=None,
                                 osii=f"objects/{file_id}", error=None, note=reason)
                     item["steps"]["extraction"] = "skipped"
@@ -481,7 +482,7 @@ def run_worker(
                         try:
                             extract_result = extract_document_variant(
                                 extractor_name=extractor_name,
-                                source_path=src,
+                                source_path=filesystem_path(src),
                                 data_volume_root=data_volume_root,
                                 osii_root=osii_store,
                                 expert_context=document_context,
@@ -495,7 +496,7 @@ def run_worker(
                         except Exception as exc:
                             _record_failure(run_id, index, exc, extractor_name, "extraction")
                             run = get_run(run_id)
-                            extraction_failures.append(f"{extractor_name}: {redact(str(exc))}")
+                            extraction_failures.append(f"{extractor_name}: {path_length_help(exc) or redact(str(exc))}")
                             append_log(run_id, f"Extractor '{extractor_name}' failed for {src.name}: {exc}")
                             if attempt + 1 < len(extractor_chain):
                                 append_log(run_id, f"Trying fallback extractor '{extractor_chain[attempt + 1]}'.")
@@ -572,7 +573,7 @@ def run_worker(
                             append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
                         _record_failure(run_id, index, exc, synthesizer_name, "synthesis")
-                        synthesis_error = redact(str(exc))
+                        synthesis_error = path_length_help(exc) or redact(str(exc))
                         append_log(run_id, f"synthesis error: {src.name} -> {exc}")
                     run = get_run(run_id)
                     synthesis_item = run["items"][index]
@@ -607,7 +608,7 @@ def run_worker(
                             append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
                         _record_failure(run_id, index, exc, enricher_name, "enrichment")
-                        enrichment_error = redact(str(exc))
+                        enrichment_error = path_length_help(exc) or redact(str(exc))
                         append_log(run_id, f"Enrichment error: {src.name} -> {exc}")
                     run = get_run(run_id)
                     enrichment_item = run["items"][index]
@@ -654,7 +655,7 @@ def run_worker(
                 step = {"source access": "source", "extraction": "extraction", "synthesis": "synthesizer", "enrichment": "enricher"}[phase]
                 run["items"][index]["steps"][step] = "error"
                 run["items"][index]["status"] = "error"
-                message = redact(str(exc))
+                message = path_length_help(exc) or redact(str(exc))
                 if phase == "source access" and isinstance(exc, OSError) and exc.errno == errno.EINVAL:
                     message = (
                         "OSII could not read the original file (invalid argument). "
@@ -683,6 +684,7 @@ def run_worker(
             if item.get("file_id") and (item.get("steps") or {}).get("source") != "error"
         }
         if workflow == "intake" and not staging and file_ids:
+            run_phase = "update folder and collection records"
             top_level_doc_count, top_level_subfolder_count = build_folder_artifacts(
                 file_ids=file_ids,
                 data_volume_root=data_volume_root,
@@ -704,6 +706,7 @@ def run_worker(
             )
             append_log(run_id, "Collection synthesis updated.")
         if on_text_ready is None:
+            run_phase = "update library catalog"
             rebuild_catalog(osii_store)
 
         if _honor_run_control(run_id):
@@ -714,6 +717,7 @@ def run_worker(
             return
 
         if not continue_to_embeddings:
+            run.update(error=None, error_phase=None)
             run["status"] = "done"
             run["finished_at"] = datetime.now(UTC).isoformat()
         save_run(run)
@@ -721,11 +725,14 @@ def run_worker(
         append_log(run_id, "File processing complete. Preparing embeddings." if continue_to_embeddings else "Run complete.")
 
     except Exception as exc:
-        append_log(run_id, f"Run failed: {exc}")
+        append_log(run_id, f"Run failed while trying to {run_phase}: {redact(str(exc))}")
         run = get_run(run_id)
         if run is not None:
             run["status"] = "error"
-            run["error"] = str(exc)
+            run["control_state"] = "error"
+            run["error"] = path_length_help(exc) or redact(str(exc))
+            run["error_phase"] = run_phase
+            run.setdefault("diagnostics", []).append(failure(exc, processor="Core worker", phase=run_phase))
             run["finished_at"] = datetime.now(UTC).isoformat()
             save_run(run)
 
@@ -775,10 +782,10 @@ def _start_run(request: Request, payload: dict):
                 raise ValueError("Processing time budget must be between 1 and 86,400 seconds")
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    shared_root = request.app.state.shared_volume_root if staging else request.app.state.shared_volume_root.resolve()
-    upload_root = request.app.state.upload_originals_root.resolve()
+    shared_root = request.app.state.shared_volume_root
+    upload_root = request.app.state.upload_originals_root
     osii_store = request.app.state.osii_root.resolve()
-    data_volume_root = shared_root.parent if staging else shared_root.parent.resolve()
+    data_volume_root = shared_root.parent
 
     queue_paths = payload.get("queue_paths", [])
     include_subfolders = bool(payload.get("include_subfolders", True))
@@ -859,13 +866,13 @@ def _start_run(request: Request, payload: dict):
         queue_items = []
         for raw in queue_paths:
             p = resolve_requested_path(request, raw)
-            if p.exists():
+            if filesystem_path(p).exists():
                 queue_items.append(
                     {
                         "path": str(p),
                         "display": display_rel(p, shared_root, upload_root),
-                        "kind": "folder" if p.is_dir() else "file",
-                        "source": "shared" if path_within(shared_root, p) else "upload",
+                        "kind": "folder" if filesystem_path(p).is_dir() else "file",
+                        "source": "upload" if p.is_relative_to(upload_root) else "shared",
                     }
                 )
 
@@ -904,6 +911,17 @@ def _start_run(request: Request, payload: dict):
             resolved_files = list(unique_files.values())
     if not resolved_files:
         raise HTTPException(status_code=409, detail="No eligible documents matched this processing plan.")
+
+    source_tree = payload.get("source_tree")
+    tree = None
+    if source_tree is not None:
+        if workflow != "intake" or staging:
+            raise HTTPException(422, "Choose a folder for this Intake run.")
+        tree, managed = folder_tree(request, source_tree)
+        if any(not path.is_relative_to(tree) or any(path.is_relative_to(root) for root in managed) for path in resolved_files):
+            raise HTTPException(422, "The selected files must be inside the chosen folder.")
+        queue_items = [{"path": str(tree), "display": str(tree), "kind": "folder", "source": "shared"}]
+        include_subfolders = True
 
     collection: dict | None = None
     if workflow == "library" and payload.get("target_collection_id"):
@@ -981,6 +999,7 @@ def _start_run(request: Request, payload: dict):
 
     run["selection"] = {
         "inventory_selection_id": payload.get("inventory_selection_id"),
+        **({"source_tree": str(tree)} if tree is not None else {}),
         "paths": [str(path) for path in resolved_files],
         "include_subfolders": include_subfolders, "include_patterns": include_patterns,
         "exclude_patterns": exclude_patterns,

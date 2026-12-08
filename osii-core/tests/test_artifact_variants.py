@@ -25,6 +25,7 @@ def test_write_object_synthesis_variant(temp_osii_root, sample_osii_object):
 
 def test_shared_reader_honors_committed_product_when_compatibility_file_is_missing(temp_osii_root, sample_osii_object):
     import json
+    from functools import partial
     from osii.domain.artifacts.products import read_product
     from osii.domain.read.sidecar import SidecarLibraryReader
     from osii.domain.artifacts.read_enrichments import get_object_enrichment_payload
@@ -34,9 +35,9 @@ def test_shared_reader_honors_committed_product_when_compatibility_file_is_missi
     result = write_object_enrichment_variant(temp_osii_root, file_id,
         kind="wiki", method="test", payload=payload)
     path = temp_osii_root / result["data_path"]
-    assert read_product(path)["data"] == payload
+    assert read_product(temp_osii_root, path)["data"] == payload
     path.unlink()  # Simulate interruption before the compatibility view is repaired.
-    reader = SidecarLibraryReader(temp_osii_root, product_reader=read_product)
+    reader = SidecarLibraryReader(temp_osii_root, product_reader=partial(read_product, temp_osii_root))
     listed = reader.list_artifacts(file_id)
     artifact = next(row for row in listed.items if row.kind == "wiki_markdown")
     assert json.loads(reader.get_artifact(file_id, artifact.artifact_id).data) == payload

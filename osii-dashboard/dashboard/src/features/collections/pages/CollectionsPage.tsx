@@ -8,27 +8,19 @@ import {
 } from "@mui/material";
 import { Link } from "react-router-dom";
 import { useCollections } from "../../../hooks/useCollections";
-import {
-  CollectionSuggestions,
-  useStarterCollections,
-} from "../components/CollectionSuggestions";
-import { useCreateCollectionSelection } from "../../../hooks/useCreateCollectionSelection";
 import { CollectionCard } from "../components/CollectionCard";
 
 export function CollectionsPage() {
   const { data, isLoading, isError, error } = useCollections();
   const collections = data?.collections ?? [];
-  const showSuggestions = useStarterCollections(
-    collections.length,
-    !isLoading && !isError,
-  );
-  const create = useCreateCollectionSelection();
   return (
     <Stack spacing={2}>
-      <Typography variant="h5" fontWeight={700}>
-        Collections
-      </Typography>
-      {showSuggestions && <CollectionSuggestions create={create} />}
+      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+        <Typography component="h1" variant="h5" fontWeight={700}>Collections</Typography>
+        <Button component={Link} to="/tools/collections" size="small" variant="contained">
+          Open Collection Builder
+        </Button>
+      </Stack>
       {isLoading ? (
         <CircularProgress size={24} />
       ) : isError ? (
@@ -47,15 +39,15 @@ export function CollectionsPage() {
       ) : (
         <Stack spacing={1}>
           <Typography color="text.secondary">
-            Collections are a convenient way to group documents.
+            No collections yet.
           </Typography>
           <Button
             component={Link}
-            to="/tools/collections"
-            variant="contained"
+            to="/tools/collections?source=suggestions"
+            size="small"
             sx={{ alignSelf: "start" }}
           >
-            Create Collections
+            Suggested collections
           </Button>
         </Stack>
       )}

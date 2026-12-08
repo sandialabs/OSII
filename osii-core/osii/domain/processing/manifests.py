@@ -3,12 +3,14 @@ import json
 from datetime import datetime, UTC
 from pathlib import Path
 
+from osii.domain.storage.filesystem import filesystem_path
+
 from .pathing import display_rel
 
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
-    with path.open("rb") as f:
+    with filesystem_path(path).open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -41,7 +43,7 @@ def save_manifest(
                                   "sha256": None, "inventory_entry_id": member["entry_id"], "revision": member["revision"]})
             continue
         try:
-            size = p.stat().st_size
+            size = filesystem_path(p).stat().st_size
         except Exception:
             size = None
 

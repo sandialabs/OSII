@@ -14,10 +14,12 @@ export function HeaderBar({
   actions,
   onOpenNavigation,
   navigationExpanded,
+  compact = false,
 }: {
   actions?: ReactNode;
   onOpenNavigation?: () => void;
   navigationExpanded?: boolean;
+  compact?: boolean;
 }) {
   return (
     <AppBar
@@ -32,11 +34,11 @@ export function HeaderBar({
     >
       <Toolbar
         sx={{
-          minHeight: "75px !important",
-          px: 2.5,
-          gap: 1.5,
+          minHeight: compact ? "46px !important" : "75px !important",
+          px: compact ? 1.5 : 2.5,
+          gap: compact ? 1 : 1.5,
           flexWrap: { xs: "wrap", sm: "nowrap" },
-          py: { xs: 1, sm: 0 },
+          py: compact ? 0 : { xs: 1, sm: 0 },
         }}
       >
         {onOpenNavigation && (
@@ -49,19 +51,20 @@ export function HeaderBar({
             <MenuOutlined />
           </IconButton>
         )}
-        <Box component="img" src="/corp-logo.png" alt="OSII magnifying glass" sx={{ width: 44, height: 44, flexShrink: 0 }} />
+        <Box component="img" src="/corp-logo.png" alt="OSII magnifying glass"
+          sx={{ width: compact ? 30 : 44, height: compact ? 30 : 44, flexShrink: 0 }} />
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography component={Link} to="/"
             sx={{ textDecoration: "none",
               color: "#ffffff",
               fontWeight: 700,
-              fontSize: { xs: "1.35rem", sm: "1.7rem" },
+              fontSize: compact ? "1.05rem" : { xs: "1.35rem", sm: "1.7rem" },
               lineHeight: 1.2,
             }}
           >
             OSII Workbench
           </Typography>
-          <Typography
+          {!compact && <Typography
             sx={{
               color: "rgba(255,255,255,0.90)",
               fontSize: "0.9rem",
@@ -70,7 +73,7 @@ export function HeaderBar({
             }}
           >
             Grounded browsing, search, and AI-assisted analysis
-          </Typography>
+          </Typography>}
         </Box>
         {actions && (
           <Stack direction="row" spacing={0.5} sx={{ width: { xs: "100%", sm: "auto" }, justifyContent: "flex-end" }}>

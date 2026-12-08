@@ -3,6 +3,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from osii.domain.artifacts.products import _lock, remove_legacy_history
+from osii.domain.storage.product_history import directory_entries, purge_histories
+from osii.domain.storage.filesystem import filesystem_path
 from osii.domain.storage.folder_ids import (
     get_or_create_folder_id_for_relpath,
     load_folder_id_registry,
@@ -25,26 +28,25 @@ def clear_folder_manifests(osii_store: Path) -> int:
     if not folders_dir.exists():
         return 0
 
-    removed = 0
-
-    for pattern in (
-        "folder-*.toml",
-        "folder-*.overview.toml",
-        "folder-*.synth.toml",
-        "folder-*.synth.txt",
-    ):
-        for path in folders_dir.glob(pattern):
-            path.unlink()
-            removed += 1
-
-    for pattern in ("folder-*.syntheses", "folder-*.enrichments"):
-        for path in folders_dir.glob(pattern):
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-                removed += 1
-
-    # intentionally do not remove folder_ids.toml
-    return removed
+    paths = set()
+    for pattern in ("folder-*.toml", "folder-*.synth.txt", "folder-*.syntheses", "folder-*.enrichments"):
+        paths.update(folders_dir.glob(pattern))
+    for product in directory_entries(osii_store, folders_dir, recursive=True):
+        part = product.relative_to(folders_dir).parts[0]
+        if part.startswith("folder-") and part.endswith((".synth.txt", ".syntheses", ".enrichments")):
+            paths.add(folders_dir / part)
+    with _lock(osii_store):
+        for path in paths:
+            disk = filesystem_path(path)
+            if disk.is_dir():
+                shutil.rmtree(disk)
+            else:
+                disk.unlink(missing_ok=True)
+                if path.suffix == ".txt":
+                    remove_legacy_history(path)
+        purge_histories(osii_store, sorted(paths))
+    # Keep folder_ids.toml, which records stable folder identities.
+    return len(paths)
 
 
 def build_folder_artifacts(

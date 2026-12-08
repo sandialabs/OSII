@@ -191,12 +191,15 @@ The file page's **Split view** shows the original alongside the selected saved
 product. The reading controls keep the selection while switching between layouts.
 Open **OCR Workbench** from the Toolbox to run or compare OCR.
 
-File-grid checkboxes are replaced by **Toolbox → Create Collections**. Select
-files using the compact searchable list, or select folders and preview one
-collection per folder. Folder membership includes files directly in each selected
-folder. The tool follows every catalog page before enabling writes; visible
-selector results are paged without truncating collection membership. Review the
-plan before saving. Existing collections can receive the selected files.
+Open **Collection Builder** from **Collections** or the **Toolbox**. From a
+search, choose **Open in Collection Builder** to start with the documents in the
+displayed matches selected. Use the file filter to refine the selection, or choose
+**Show all files** to add more. Name the collection and choose **Save collection**,
+or select an existing collection and choose **Add files**.
+
+Folder membership includes files directly in each selected folder. Review the plan
+when saving several folder collections at once. The builder loads every catalog
+page before enabling saves, so paging the file list preserves the full selection.
 
 **Topics** leads to the existing Topic Explorer to preview/draw a cluster and
 save its selection. Folder collections use recorded paths; this does not claim
@@ -204,8 +207,7 @@ that folders are semantic topics or introduce an automatic topic classifier.
 A document's **Saved data → Collections** opens the tool with that document
 selected. Collection creation stays private by default on the server.
 
-The Collections page shows its introduction and tool link only when empty.
-OSII package import remains available in the local Create Collections tool.
+OSII package import is available in the local Collection Builder.
 
 Starter topic suggestions and prompt-guided collection creation are documented in
 [Suggested collections](collection-suggestions.md), including selection rules,

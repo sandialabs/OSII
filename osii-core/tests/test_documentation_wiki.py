@@ -254,20 +254,16 @@ def test_locked_page_rejects_concurrent_writes(temp_osii_root, wiki_page):
 def test_interrupted_publication_preserves_readable_previous_revision(
     temp_osii_root, wiki_page, monkeypatch
 ):
-    from osii.domain.artifacts import documentation_wiki
+    from osii.domain.storage import product_history
 
-    saved = save(temp_osii_root, wiki_page)
-    from osii.domain.artifacts import products
-    write = products.atomic_write_text
+    save(temp_osii_root, wiki_page)
 
-    def interrupted_write(path, content):
-        if path.name == "manifest.json":
-            raise OSError("simulated interruption after metadata publication")
-        return write(path, content)
+    def interrupted_write(root, path, manifest):
+        raise OSError("simulated interruption after metadata publication")
 
     revised = wiki_page.model_copy(update={"markdown": "Updated calibration lesson."})
     with monkeypatch.context() as patch:
-        patch.setattr(products, "atomic_write_text", interrupted_write)
+        patch.setattr(product_history, "save_manifest", interrupted_write)
         with pytest.raises(OSError, match="simulated interruption"):
             save(temp_osii_root, revised, revision=1)
     recovered = get_documentation_wiki(temp_osii_root, None, "thermal-calibration")

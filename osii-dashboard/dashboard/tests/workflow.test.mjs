@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { filesNeedingAttention, runFilesForNewQueue } from "../src/domain/processingRun.ts";
 import { libraryWorkflowSteps, queuePollInterval } from "../src/domain/workflow.ts";
 
 const ready = () => ({
@@ -178,4 +179,25 @@ test("legacy generated service-plus-model labels no longer identify the connecti
   assert.equal(connectionDisplayName(connection), "Company");
   assert.equal(connectionDisplayName({...connection, display_name:"Research service"}), "Research service");
   assert.equal(connection.id, "stable-alias");
+});
+
+test("library attention clears only after the affected stage succeeds", () => {
+  const item = { path: "/library/file.pdf", display: "file.pdf" };
+  const failed = { created_at: "2026-11-01T00:00:00Z", status: "done",
+    items: [{ ...item, status: "partial", steps: { extraction: "done", synthesizer: "error" } }] };
+  const reading = { created_at: "2026-11-02T00:00:00Z", status: "done",
+    items: [{ ...item, status: "done", steps: { extraction: "reused" } }] };
+  const summary = { ...reading, created_at: "2026-11-03T00:00:00Z",
+    items: [{ ...item, status: "done", steps: { synthesizer: "done" } }] };
+  assert.deepEqual(filesNeedingAttention([reading, failed]).map(file => file.path), [item.path]);
+  assert.deepEqual(filesNeedingAttention([summary, reading, failed]), []);
+  assert.deepEqual(runFilesForNewQueue(failed).map(file => file.path), [item.path]);
+});
+
+test("a run that fails while preparing intake exposes unfinished originals", () => {
+  const item = { path: "/library/file.pdf", display: "file.pdf", status: "pending" };
+  const run = { created_at: "2026-11-01T00:00:00Z", status: "error",
+    error_phase: "save intake manifest", items: [item] };
+  assert.deepEqual(filesNeedingAttention([run]), [item]);
+  assert.deepEqual(runFilesForNewQueue(run), [item]);
 });

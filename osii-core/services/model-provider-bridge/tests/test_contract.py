@@ -177,7 +177,7 @@ def test_synthesis_passes_wiki_guidance_and_output_limit_to_ollama(monkeypatch, 
     def fake_request(method, path, **kwargs):
         assert path == "/api/chat"
         seen.update(kwargs["payload"])
-        return {"message": {"content": "# Demonstration Wiki\n\nGrounded fact [doc-1]."}}
+        return {"message": {"content": "# Demonstration Wiki\n\nGrounded fact [Source 1]."}}
 
     monkeypatch.setattr(CLIENTS["ollama"], "request", fake_request)
     response = TestClient(app).post(
@@ -201,7 +201,7 @@ def test_synthesis_passes_wiki_guidance_and_output_limit_to_ollama(monkeypatch, 
     assert response.status_code == 200
     assert "Create a grounded wiki." in seen["messages"][0]["content"]
     assert "Focus on experimental results." in seen["messages"][0]["content"]
-    assert "SOURCE doc-1" in seen["messages"][0]["content"]
+    assert "[Source 1] (report.txt)" in seen["messages"][0]["content"]
     assert seen["options"]["num_predict"] == 1800
 
 
@@ -724,29 +724,3 @@ def test_ollama_discards_suspected_clipped_success(monkeypatch, route):
     assert "appears to have truncated the input" in result.text
     assert "Tail only" not in result.text
     assert len(calls) == 1
-
-
-def test_ollama_keeps_summary_when_metadata_cannot_fit(monkeypatch):
-    monkeypatch.setenv("OLLAMA_BASE_URL", "http://ollama.test")
-
-    def reply(method, url, *, json, **kwargs):
-        response = requests.Response()
-        if "format" in json:
-            response.status_code = 400
-            response._content = b'{"error":"request (70000 tokens) exceeds the available context size (4096 tokens)"}'
-        else:
-            response.status_code = 200
-            response.json = lambda: {"message": {"content": "# Saved summary\n\nCalibration results."}}
-        return response
-
-    monkeypatch.setattr(requests, "request", reply)
-    result = TestClient(app).post("/ollama/synthesizer/v1/synthesize", json={
-        "request_id": "metadata-overflow",
-        "config": {"model": "actual"},
-        "scope": {"scope_type": "object", "scope_id": "source", "documents": [
-            {"file_id": "source", "filename": "report.pdf", "text": "Calibration results."},
-        ]},
-    })
-    assert result.status_code == 200, result.text
-    assert result.json()["markdown"].startswith("# Saved summary")
-    assert any("70,000 input tokens" in warning for warning in result.json()["warnings"])

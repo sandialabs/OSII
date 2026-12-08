@@ -19,7 +19,7 @@ import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { createSearchParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import type { ScopeDescribeRequest, SearchMode } from "../../../api/types";
 import { useCollections } from "../../../hooks/useCollections";
@@ -85,6 +85,7 @@ export function SearchPage() {
     () => (data?.results ?? []).map(toSearchResultModel),
     [data?.results],
   );
+  const resultFileIds = [...new Set(results.map(result => result.fileId))];
 
   const runSearch = (
     text: string,
@@ -189,9 +190,20 @@ export function SearchPage() {
 
       {hasSearched && !isLoading && !isError && data && (
         <Stack spacing={0.25}>
-          <Typography component="h2" variant="body2" color="text.secondary">
-            {results.length} {results.length === 1 ? "match" : "matches"} for “{query}”
-          </Typography>
+          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" justifyContent="space-between">
+            <Typography component="h2" variant="body2" color="text.secondary">
+              {results.length} {results.length === 1 ? "match" : "matches"} for “{query}”
+            </Typography>
+            {resultFileIds.length > 0 && (
+              <Button
+                component={Link}
+                to={{ pathname: "/tools/collections", search: createSearchParams({ file_id: resultFileIds }).toString() }}
+                size="small"
+              >
+                Open in Collection Builder
+              </Button>
+            )}
+          </Stack>
           {data.retrieval_mode_used !== data.mode && <Typography variant="caption" color="warning.main">
             Requested {data.mode}. Showing {data.retrieval_mode_used} results.
           </Typography>}

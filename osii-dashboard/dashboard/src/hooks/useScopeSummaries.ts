@@ -34,5 +34,5 @@ export function useScopeSummaries(
     void summaries.refetch();
   }, [enabled, progressKey, summaries.refetch]);
 
-  return summaries;
+  return { ...summaries, processingRuns };
 }

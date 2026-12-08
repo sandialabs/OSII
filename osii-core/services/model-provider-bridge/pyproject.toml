@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "osii-model-provider-bridge"
-version = "0.1.5"
+version = "0.1.6"
 description = "HTTP-only Ollama and OpenAI-compatible Processor API adapters for OSII."
 requires-python = ">=3.11,<3.14"
 dependencies = ["osii", "requests>=2.32,<3", "uvicorn[standard]>=0.35,<1"]

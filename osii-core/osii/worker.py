@@ -118,9 +118,14 @@ def _process_with_intake_embeddings(job, root, run):
     append_log(run_id, "Embeddings saved." if receipt["completed"] else "No selected files had text to embed.")
 
 
-def execute_job(job: dict) -> None:
+def execute_job(job: dict, *, library_root: Path | None = None) -> None:
     payload = job["payload"]
-    osii_root = Path(payload["osii_store"]).resolve()
+    osii_root = (library_root or Path(payload["osii_store"])).resolve()
+    if library_root is not None:
+        # The jobs database and artifacts may have moved together. The worker
+        # that owns this queue supplies its current library path.
+        payload = {**payload, "osii_store": str(osii_root)}
+        job = {**job, "payload": payload}
     configure_job_store(osii_root)
 
     if payload.get("job_kind") == "tool":
@@ -313,7 +318,7 @@ def main() -> None:
             heartbeat = threading.Thread(target=keep_job_alive, daemon=True)
             heartbeat.start()
             try:
-                execute_job(job)
+                execute_job(job, library_root=osii_root)
                 honor_run_control(job["run_id"])
                 run = get_run(job["run_id"])
                 if run and run.get("control_state") == "cancel_requested":

@@ -239,7 +239,7 @@ def test_sidecar_interrupted_receipt_and_partial_products_resume(tmp_path, monke
         with pytest.raises(OSError):
             writer.commit(command)
     writer.commit(command)
-    history = products.read_product(root / "objects" / FILE_ID / "enrichments/table--test.enricher.json")
+    history = products.read_product(root, root / "objects" / FILE_ID / "enrichments/table--test.enricher.json")
     assert len(history["revisions"]) == 1
     assert history["revisions"][0]["provenance"]["input_text_sha256"] == text_digest(TEXT)
 
@@ -272,7 +272,7 @@ def test_new_generated_commit_preserves_a_human_product_revision(tmp_path):
     human = {"artifact_type": "text", "title": "Summary", "text": "A human correction."}
     publish_product(root, path, human, origin="human")
     writer.commit(derived(reader, operation="regenerate"))
-    result = read_product(path)
+    result = read_product(root, path)
     assert result["data"] == human
     assert len(result["revisions"]) == 3
 
@@ -346,7 +346,7 @@ def scope_history(backend, command):
             directory = _scope_enrichment_dir(reader.root, scope)[1]
             paths = list(directory.glob("*.json"))
             paths = [path for path in paths if not path.name.endswith(".meta.json")]
-        return [dict(read_product(path), filename=path.name) for path in paths if path.is_file()]
+        return [dict(read_product(reader.root, path), filename=path.name) for path in paths if path.is_file()]
     from sqlalchemy import text
     with reader.engine.connect() as conn:
         products = conn.execute(text("SELECT * FROM scope_products WHERE scope_type=:kind AND scope_id=:id ORDER BY filename"),

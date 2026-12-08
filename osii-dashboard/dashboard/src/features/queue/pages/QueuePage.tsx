@@ -13,15 +13,9 @@ import { FileSelectionPanel } from "../components/FileSelectionPanel";
 import { ProcessingFlowSelect, useProcessingFlows } from "../components/ProcessingFlowSelect";
 import { getQuickStart, QuickStartModels, type QuickStart } from "../components/QuickStartModels";
 
-const selectionKey = "osii:intake-files";
-const quickStartKey = ["quick-intake"];
+import { restoreIntakeFiles, restoreIntakeFolder, saveIntakeFiles, saveIntakeFolder } from "../intakeSelection";
 
-function restoreFiles(): PickedFile[] {
-  try {
-    const files = JSON.parse(localStorage.getItem(selectionKey) || "[]");
-    return Array.isArray(files) ? files.filter(file => typeof file?.path === "string" && typeof file?.name === "string").slice(0, 10000) : [];
-  } catch { return []; }
-}
+const quickStartKey = ["quick-intake"];
 
 function AdvancedMenu() {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -47,7 +41,8 @@ export function QueuePage({ advanced = false }: { advanced?: boolean }) {
 function IntakePage({ advanced }: { advanced: boolean }) {
   const client = useQueryClient();
   const navigate = useNavigate();
-  const [files, setFiles] = useState<PickedFile[]>(restoreFiles);
+  const [files, setFiles] = useState<PickedFile[]>(restoreIntakeFiles);
+  const [folder, setFolder] = useState(restoreIntakeFolder);
   const [chosenFlow, setChosenFlow] = useState(() => sessionStorage.getItem("osii:intake-flow") || "");
   const [starting, setStarting] = useState(false);
   const [notice, setNotice] = useState<{ severity: "error" | "success"; text: string } | null>(null);
@@ -58,19 +53,23 @@ function IntakePage({ advanced }: { advanced: boolean }) {
   const canSelect = advanced || Boolean(setup.data?.ready && !setup.isError);
   const runs = useQuery({ queryKey: ["processing-runs"], queryFn: listProcessingRuns,
     refetchInterval: query => queuePollInterval(query.state.data?.runs) });
-  const paths = files.map(file => file.path);
+  const paths = folder ? [folder.path] : files.map(file => file.path);
   const preview = useQuery({
-    queryKey: ["intake", "selected-files", paths],
-    queryFn: ({ signal }) => resolveIntake({ queue_paths: paths, include_subfolders: false, run_extraction: true, metadata_only: true }, signal),
-    enabled: Boolean(files.length) && canSelect,
+    queryKey: ["intake", "selected-files", paths, Boolean(folder)],
+    queryFn: ({ signal }) => resolveIntake({
+      queue_paths: paths, include_subfolders: Boolean(folder), run_extraction: true, metadata_only: true,
+      ...(folder ? { source_tree: folder.path, max_files: 10_000, max_total_size_mb: 1024 } : {}),
+    }, signal),
+    enabled: Boolean(paths.length) && canSelect,
     retry: false, staleTime: Infinity, refetchOnWindowFocus: false,
   });
   const count = preview.data?.preview.matched_count ?? 0;
+  const stopped = folder && preview.data?.preview.stopped_reason;
 
   useEffect(() => {
-    try { localStorage.setItem(selectionKey, JSON.stringify(files)); }
+    try { saveIntakeFiles(files); saveIntakeFolder(folder); }
     catch { setNotice({ severity: "error", text: "Browser storage is full. Keep this Intake tab open to retain the selection." }); }
-  }, [files]);
+  }, [files, folder]);
 
   const onFlowChange = (id: string) => {
     setChosenFlow(id);
@@ -84,12 +83,23 @@ function IntakePage({ advanced }: { advanced: boolean }) {
   };
 
   const queue = async () => {
+    if (!preview.data || stopped) return;
     setStarting(true);
     setNotice(null);
     try {
-      const run = await createProcessingRun({ queue_paths: paths, include_subfolders: false, workflow: "intake",
-        processing_flow_id: advanced ? selectedFlow : "quick-start", extract_mode: "missing" });
+      const name = folder?.collectionName.trim();
+      const run = await createProcessingRun({
+        queue_paths: preview.data.resolved_files.map(file => file.path),
+        include_subfolders: false, workflow: "intake",
+        processing_flow_id: advanced ? selectedFlow : "quick-start", extract_mode: "missing",
+        ...(folder ? { source_tree: folder.path } : {}),
+        ...(name ? { collection: { name } } : {}),
+      });
       void client.invalidateQueries({ queryKey: ["processing-runs"] });
+      if (folder) {
+        setFolder(null);
+        try { saveIntakeFolder(null); } catch { /* The run is already queued. */ }
+      }
       if (advanced) {
         navigate(QUEUE_ACTIVITY_PATH);
       } else {
@@ -119,7 +129,10 @@ function IntakePage({ advanced }: { advanced: boolean }) {
       {!advanced && <QuickStartModels data={setup.data} loading={setup.isPending} error={setup.error}
         onUpdate={onModelsUpdated} onRefresh={() => void setup.refetch()} />}
       {canSelect && <>
-        <FileSelectionPanel files={files} onFiles={setFiles} title={advanced ? "1. Select files" : "2. Add documents"} />
+        <FileSelectionPanel files={files} folder={folder}
+          onFiles={selected => {setFiles(selected); setFolder(null);}}
+          onFolder={selected => {setFolder(selected); if (selected) setFiles([]);}}
+          title={advanced ? "1. Add documents" : "2. Add documents"} />
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Stack spacing={1.5}>
             {advanced && <>
@@ -139,8 +152,10 @@ function IntakePage({ advanced }: { advanced: boolean }) {
             </>}
             {preview.isFetching && <Typography role="status" variant="body2">Checking access to selected files…</Typography>}
             {preview.isError && <Alert severity="error" action={<Button onClick={() => void preview.refetch()}>Retry file check</Button>}>{preview.error.message}</Alert>}
+            {stopped && <Alert severity="warning">This tree exceeds 10,000 files or 1 GiB. Choose a smaller folder or select files.</Alert>}
+            {folder && preview.isSuccess && !count && <Alert severity="info">No files found in this folder tree.</Alert>}
             {runs.data?.worker?.available === false && <Alert severity="warning">Worker unavailable. Queued files will wait.</Alert>}
-            <Button variant="contained" disabled={!count || preview.isFetching || starting || (advanced && !flows.isSuccess)}
+            <Button variant="contained" disabled={!count || Boolean(stopped) || preview.isError || preview.isFetching || starting || (advanced && !flows.isSuccess)}
               onClick={() => void queue()}>
               {starting ? "Queueing…" : advanced ? `Queue ${count} ${count === 1 ? "file" : "files"}` : count ? `Process ${count} ${count === 1 ? "file" : "files"}` : "Process files"}
             </Button>

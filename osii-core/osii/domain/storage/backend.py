@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 import os
 from typing import Mapping
@@ -63,7 +64,7 @@ class LibraryBackend:
             from .sidecar_jobs import SidecarJobStore
             from osii.domain.artifacts.products import read_product
 
-            self.reader = SidecarLibraryReader(self.root, product_reader=read_product)
+            self.reader = SidecarLibraryReader(self.root, product_reader=partial(read_product, self.root))
             self.committer = SidecarProcessingCommitter(self.root)
             self.products = SidecarProductAuthoring(self.root)
             self.collections = SidecarCollectionStore(self.root)

@@ -9,14 +9,14 @@ from pydantic import BaseModel, Field
 from .jobs import RETRY_STAGES, can_resume_embeddings, matches_retry_stage
 
 ScopeKind = Literal["all", "object", "folder", "collection", "root"]
-Disposition = Literal["all", "active", "failed", "completed", "cancelled"]
+Disposition = Literal["all", "active", "paused", "failed", "completed", "cancelled"]
 QueueSort = Literal["priority", "target", "tool", "status", "updated", "extraction", "synthesis", "enrichment", "embedding"]
 ACTIVE = {"staged", "pending", "queued", "running", "pausing", "paused", "cancelling"}
 BUSY = ACTIVE - {"staged", "paused"}
 PROBLEMS = {"error", "partial", "blocked"}
 ORDER = ("running", "pausing", "cancelling", "queued", "pending", "staged", "paused",
          "error", "partial", "blocked", "done", "reused", "metadata_only", "skipped", "cancelled")
-STAGE_KEYS = {"extraction": "extraction", "synthesis": "synthesizer", "enrichment": "enricher", "embedding": "embedding"}
+STAGE_LABELS = {"extraction": "Read text", "synthesis": "Summarize", "enrichment": "Enrich", "embedding": "Build embeddings"}
 
 
 class QueueQuery(BaseModel):
@@ -81,18 +81,34 @@ def _pending_status(status):
     return "blocked" if status in {"error", "partial"} else "pending"
 
 
-def _file_stages(run, item, index):
+def _requested_stages(run):
     operations = run.get("operations") or {}
     options = run.get("options") or {}
-    steps = item.get("steps") or {}
-    status = item.get("status")
-    file_id = item.get("file_id")
-    configured = {
+    return {
         "extraction": operations.get("extract", options.get("run_extraction")),
         "synthesis": operations.get("synthesize") or options.get("synthesizer_name"),
         "enrichment": operations.get("enrich") or options.get("enricher_name"),
         "embedding": operations.get("embed") or options.get("build_embeddings"),
     }
+
+
+def _process_name(run, requested, recorded=None):
+    name = (run.get("processing_flow") or {}).get("name") or run.get("tool_label") or run.get("tool_id")
+    if name:
+        return name
+    return " + ".join(
+        label for stage, label in STAGE_LABELS.items()
+        if requested.get(stage) or (recorded or {}).get(stage, {}).get("status") not in {None, "skipped"}
+    ) or (
+        "Intake" if run.get("workflow") == "intake" else "Run"
+    )
+
+
+def _file_stages(run, item, index, configured):
+    options = run.get("options") or {}
+    steps = item.get("steps") or {}
+    status = item.get("status")
+    file_id = item.get("file_id")
     target = run.get("embedding_target") or {}
     processors = {
         "extraction": "Core file reader" if steps.get("source") == "error" else item.get("extractor"),
@@ -118,7 +134,7 @@ def _file_stages(run, item, index):
         reports["embedding"] = (
             "done" if run.get("indexing_status") == "done" else _pending_status(run["status"])
         )
-    for stage in STAGE_KEYS:
+    for stage in STAGE_LABELS:
         if reports[stage] or not configured[stage]:
             continue
         if status == "metadata_only" or (stage == "embedding" and run.get("indexing_status") == "skipped"):
@@ -134,6 +150,8 @@ def _file_stages(run, item, index):
 def _file_status(run, item, stages):
     status = item.get("status") or run["status"]
     states = {stage["status"] for stage in stages.values()}
+    if run["status"] == "paused" and (status in ACTIVE or status == "done" and states & ACTIVE):
+        return "paused"
     if status in {"pending", "queued", "running"} and run["status"] != "running":
         return "blocked" if run["status"] == "error" and "error" not in states else run["status"]
     if status != "error" and "error" in states:
@@ -174,7 +192,6 @@ def _rows(run, durable, lookup, *, stage_retries):
     common = {
         "run_id": run["id"], "run_status": run_status, "created_at": run["created_at"],
         "tool_id": run.get("tool_id"), "controls": actions,
-        "tool": (run.get("processing_flow") or {}).get("name") or run.get("tool_label") or "File processing",
     }
     items = run.get("items") or []
     scope = run.get("scope")
@@ -183,7 +200,7 @@ def _rows(run, durable, lookup, *, stage_retries):
         name, path = lookup(scope)
         synthesis = run.get("processor_kind") in {"synthesis", "synthesizer"} or any(item.get("synthesis") for item in items)
         stage = "synthesis" if synthesis else "enrichment"
-        yield {**common, "id": run["id"], "scope": scope, "kind": scope["scope_type"],
+        yield {**common, "id": run["id"], "scope": scope, "kind": scope["scope_type"], "tool": _process_name(run, {stage: True}),
                "target": name, "location": path, "path": None,
                "status": run_status, "updated_at": run.get("finished_at") or run.get("started_at") or run["created_at"],
                "stages": {stage: {"status": run_status, "processor": run.get("tool_id")}} if run.get("tool_id") else {}}
@@ -199,14 +216,15 @@ def _rows(run, durable, lookup, *, stage_retries):
     collection_id = run.get("collection_id") or (run.get("options") or {}).get("collection_id")
     group_scope = ({"scope_type": "collection", "collection_id": collection_id} if collection_id
                    else {"scope_type": "root"} if full_index else None)
-    combined = {stage: set() for stage in STAGE_KEYS} if source_tree or group_scope else None
+    configured = _requested_stages(run)
+    combined = {stage: set() for stage in STAGE_LABELS} if source_tree or group_scope else None
     has_issues = False
     for ordinal, item in enumerate(items):
         path = item.get("path") if not synthetic else None
         location = item.get("source_relpath") or path
         scope = {"scope_type": "object", "file_id": item["file_id"]} if item.get("file_id") else None
         label = location or item.get("display") or "File"
-        stages = _file_stages(run, item, index)
+        stages = _file_stages(run, item, index, configured)
         disposition = _file_status(run, item, stages)
         if combined is not None:
             for stage, data in stages.items():
@@ -214,14 +232,15 @@ def _rows(run, durable, lookup, *, stage_retries):
             has_issues |= disposition in PROBLEMS
         yield {**common, "id": f"{run['id']}:{ordinal}", "kind": "object", "scope": scope,
                "target": label.replace("\\", "/").rsplit("/", 1)[-1], "location": location, "path": path,
-               "status": disposition,
+               "status": disposition, "tool": _process_name(run, configured, stages),
                "updated_at": item.get("finished_at") or run.get("finished_at") or item.get("started_at") or run.get("started_at") or run["created_at"],
                "stages": stages}
     if combined is not None:
+        stages = _combined_stages(combined)
         aggregate = {
             **common, "path": None, "status": "partial" if run_status == "done" and has_issues else run_status,
             "updated_at": run.get("finished_at") or run.get("started_at") or run["created_at"],
-            "stages": _combined_stages(combined),
+            "stages": stages, "tool": _process_name(run, configured, stages),
         }
         if group_scope:
             name, path = lookup(group_scope)
@@ -255,10 +274,12 @@ def queue_page(
                 status = row["status"]
                 bucket = ("active" if status in ACTIVE else "failed" if status in PROBLEMS
                           else "cancelled" if status == "cancelled" else "completed")
-                if kind != "all" and row["kind"] != kind or disposition != "all" and bucket != disposition:
+                if kind != "all" and row["kind"] != kind:
+                    continue
+                if disposition != "all" and disposition != bucket and not (disposition == "paused" and status == "paused"):
                     continue
                 if needle and not any(needle in str(value or "").casefold() for value in (
-                    row["target"], row["location"], row["tool"], row["tool_id"], row["run_id"],
+                    row["target"], row["location"], row["tool"], row["tool_id"], row["run_id"], status,
                     *(stage["processor"] for stage in row["stages"].values()),
                 )):
                     continue
@@ -268,7 +289,7 @@ def queue_page(
     def key(row):
         if sort in {"status", "priority"}:
             value = ranks.get(row["status"], len(ORDER))
-        elif sort in STAGE_KEYS:
+        elif sort in STAGE_LABELS:
             value = ranks.get(row["stages"].get(sort, {}).get("status"), len(ORDER))
         else:
             value = row["updated_at" if sort == "updated" else sort].casefold()

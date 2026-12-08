@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Box,
   CircularProgress,
@@ -8,7 +9,7 @@ import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 
 import { usePdfThumbnail } from "../../../hooks/usePdfThumbnail";
-import { getObjectSourceUrl } from "../../../api/source";
+import { getObjectSourceUrl, getOfficeThumbnailUrl } from "../../../api/source";
 
 type DocumentThumbnailProps = {
   fileId: string;
@@ -29,7 +30,11 @@ export function DocumentThumbnail({
 
   const { thumbnailUrl, isLoading } = usePdfThumbnail(sourceUrl, shouldGenerate);
 
-  if (thumbnailUrl) {
+  const [failedPreview, setFailedPreview] = useState<string | null>(null);
+  const imageUrl = thumbnailUrl ?? (mime.startsWith("image/")
+    ? getObjectSourceUrl(fileId) : getOfficeThumbnailUrl(fileId, filename));
+
+  if (imageUrl && imageUrl !== failedPreview) {
     return (
       <Box
         sx={{
@@ -43,12 +48,14 @@ export function DocumentThumbnail({
         }}
       >
         <img
-          src={thumbnailUrl}
+          src={imageUrl}
+          loading="lazy"
+          onError={() => setFailedPreview(imageUrl)}
           alt={`${filename} thumbnail`}
           style={{
             width: "100%",
             height: "100%",
-            objectFit: "cover",
+            objectFit: "contain",
             display: "block",
           }}
         />

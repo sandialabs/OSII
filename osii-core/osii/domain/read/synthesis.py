@@ -8,7 +8,7 @@ from osii.domain.storage.store import object_dir, object_synth_path, object_synt
 def get_synth_text(osii_store: Path, file_id: str) -> str | None:
     path = object_synth_path(osii_store, file_id)
     from osii.domain.artifacts.products import read_product
-    data = read_product(path)["data"]
+    data = read_product(osii_store, path)["data"]
     return data["text"] if data is not None else None
 
 

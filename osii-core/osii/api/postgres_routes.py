@@ -42,6 +42,7 @@ def source_file(request, file_id):
     uploads = request.app.state.upload_originals_root.resolve()
     from osii.domain.artifacts.source_files import _resolve_from_root
     from osii.domain.storage.ids import compute_file_id
+    from osii.domain.storage.filesystem import filesystem_path
 
     target = _resolve_from_root(shared, doc.source_relpath) or _resolve_from_root(
         uploads, doc.source_relpath
@@ -54,7 +55,7 @@ def source_file(request, file_id):
         and hint
         and getattr(request.app.state, "filesystem_mode", "local") == "local"
     ):
-        candidate = Path(hint).resolve()
+        candidate = filesystem_path(Path(hint)).resolve()
         if candidate.is_file():
             target = candidate
     if target is None or not target.is_file():
@@ -276,6 +277,17 @@ def document(request: Request, file_id: str):
 @router.get("/api/objects/{file_id}/source")
 def source(request: Request, file_id: str):
     return FileResponse(source_file(request, file_id))
+
+
+@router.get("/api/objects/{file_id}/thumbnail")
+def thumbnail(request: Request, file_id: str):
+    from osii.domain.artifacts.office_thumbnails import office_thumbnail
+
+    preview = office_thumbnail(source_file(request, file_id))
+    if preview is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    image, media_type = preview
+    return Response(image, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/api/objects/{file_id}/manifest")
@@ -1189,7 +1201,7 @@ def browse(
 
 @router.post("/api/resolve")
 def resolve(request: Request, payload: dict):
-    from osii.api.intake_routes import resolve_requested_path
+    from osii.api.intake_routes import folder_tree, resolve_requested_path
     from osii.domain.processing.intake import (
         expand_queue_to_files,
         parse_patterns,
@@ -1206,10 +1218,15 @@ def resolve(request: Request, payload: dict):
             store=request.app.state.inventory_store,
         )
         return selection_preview(bundle, payload.get("extractor_overrides"), payload)
-    shared = request.app.state.shared_volume_root.resolve()
-    uploads = request.app.state.upload_originals_root.resolve()
+    shared = request.app.state.shared_volume_root
+    uploads = request.app.state.upload_originals_root
     queue = []
-    paths = [resolve_requested_path(request, p) for p in payload.get("queue_paths", [])]
+    skipped_roots = ()
+    if payload.get("source_tree") is not None:
+        tree, skipped_roots = folder_tree(request, payload["source_tree"])
+        paths = [tree]
+    else:
+        paths = [resolve_requested_path(request, p) for p in payload.get("queue_paths", [])]
     for path in paths:
         queue.append(
             {
@@ -1226,7 +1243,7 @@ def resolve(request: Request, payload: dict):
 
     found, preview = expand_queue_to_files(
         queue_items=queue,
-        include_subfolders=bool(payload.get("include_subfolders", True)),
+        include_subfolders=bool(skipped_roots) or bool(payload.get("include_subfolders", True)),
         include_patterns=patterns("include_patterns"),
         exclude_patterns=patterns("exclude_patterns"),
         show_hidden=bool(payload.get("show_hidden", False)),
@@ -1237,6 +1254,8 @@ def resolve(request: Request, payload: dict):
         shared_root=shared,
         upload_root=uploads,
         excluded_paths=payload.get("excluded_paths", []),
+        follow_file_links=not skipped_roots,
+        skipped_roots=skipped_roots,
     )
     if getattr(request.app.state, "filesystem_mode", "local") == "mounted":
         for path in found:
@@ -1275,7 +1294,7 @@ def start_run(request: Request, payload: dict):
         payload = {**payload, **flow_payload(selected), "routes_snapshot": selected["routes"]}
     else:
         payload = {key: value for key, value in payload.items() if key not in {"routes_snapshot", "processing_flow"}}
-    selection = resolve(request, payload)
+    selection = resolve(request, {key: value for key, value in payload.items() if key != "source_tree"})
     flow = workflow(request)
     options = dict(payload)
     options["context"] = payload.get("expert_context", payload.get("context"))
@@ -1311,7 +1330,19 @@ def start_run(request: Request, payload: dict):
         paths = [member_path(member) for member in staging["members"]]
     if not paths:
         raise ValueError("Choose at least one file to process")
-    if payload.get("create_collection") and not payload.get("collection_id"):
+    if payload.get("source_tree") is not None:
+        from osii.api.intake_routes import folder_tree
+        tree, managed = folder_tree(request, payload["source_tree"])
+        if staging or any(not Path(path).is_relative_to(tree) or any(Path(path).is_relative_to(root) for root in managed) for path in paths):
+            raise HTTPException(422, "The selected files must be inside the chosen folder.")
+        options["source_tree"] = str(tree)
+    collection_request = payload.get("collection")
+    if collection_request is not None and not payload.get("collection_id"):
+        if not isinstance(collection_request, dict) or not isinstance(collection_request.get("name"), str):
+            raise HTTPException(422, "collection must be an object with a name and optional description")
+        created = create_collection(request, {**collection_request, "kind": "intake"})
+        options["collection_id"] = created["collection"]["id"]
+    elif payload.get("create_collection") and not payload.get("collection_id"):
         created = create_collection(
             request,
             {
