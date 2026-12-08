@@ -96,10 +96,15 @@ def tool_catalog(root: Path) -> dict:
         )
     from osii.extraction.registry import get_extractors
     from osii.synthesis.registry import get_synthesizers
+    from osii.synthesis.collection.firstn import CollectionFirstNSynthesizer
     from osii.processors.remote import discover_remote_processors
 
     descriptors = [("extractor", item.describe()) for item in get_extractors()]
     descriptors += [("synthesizer", item.describe()) for item in get_synthesizers()]
+    descriptors.append(("synthesizer", {
+        **CollectionFirstNSynthesizer().describe(),
+        "capabilities": {"scope_types": ["collection"]},
+    }))
     descriptors += [
         (item["kind"], item)
         for item in discover_remote_processors()

@@ -65,9 +65,15 @@ def retry_file_access(operation, *, on_retry=None):
         try:
             return operation()
         except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            # Windows CRT reads can report a sharing conflict as bare EACCES.
+            windows_read_conflict = (
+                os.name == "nt" and winerror is None
+                and exc.errno == errno.EACCES and exc.filename is None
+            )
             transient = isinstance(exc, TimeoutError) or exc.errno in {
                 errno.ETIMEDOUT, errno.ECONNRESET, errno.EAGAIN, getattr(errno, "ESTALE", 116),
-            } or getattr(exc, "winerror", None) in {64, 121, 1231, 1232}
+            } or winerror in {32, 33, 64, 121, 1231, 1232} or windows_read_conflict
             if not transient or attempt == 2:
                 raise
             if on_retry:

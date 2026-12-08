@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { RuntimeClient, validRuntimeSession } = require('./runtime-client.cjs');
+const { startUpdates } = require('./updates.cjs');
 
 const welcomeUrl = pathToFileURL(path.join(__dirname, 'welcome.html')).href;
 let window;
@@ -14,6 +15,28 @@ let active;
 let stopping = false;
 let allowExit = false;
 let dataDirectory;
+let updates;
+
+async function stopRuntime() {
+  stopping = true;
+  if (window && !window.isDestroyed()) window.setTitle('OSII — stopping safely…');
+  await runtime?.shutdown();
+}
+
+function updateInstallFailed() {
+  dialog.showErrorBox('OSII could not install the update', 'Reopen OSII to continue, or install the new version manually.');
+  app.exit(1);
+}
+
+async function restartForUpdate(install) {
+  try {
+    await stopRuntime();
+    allowExit = true;
+    install();
+  } catch {
+    updateInstallFailed();
+  }
+}
 
 app.setName('OSII Standalone');
 if (process.platform === 'win32') app.setAppUserModelId('org.osii.standalone');
@@ -26,9 +49,8 @@ if (!app.requestSingleInstanceLock()) {
     if (allowExit) return;
     event.preventDefault();
     if (stopping) return;
-    stopping = true;
-    if (window && !window.isDestroyed()) window.setTitle('OSII — stopping safely…');
-    Promise.resolve(runtime?.shutdown()).finally(() => { allowExit = true; app.exit(0); });
+    const exit = () => { allowExit = true; app.exit(0); };
+    void stopRuntime().then(exit, exit);
   });
   app.whenReady().then(start).catch(error => {
     dialog.showErrorBox('OSII could not start', error.message);
@@ -80,21 +102,39 @@ async function showChooser() {
   await window.loadURL(welcomeUrl);
 }
 
+const chooseLibraryItem = { label: 'Choose library…', click: () => showChooser().catch(showError) };
+
+function helpItems() {
+  const setupGuide = app.isPackaged ? path.join(process.resourcesPath, 'OSII-Setup-and-Updates.txt') :
+    path.join(__dirname, '..', 'docs', 'operations', 'standalone-updates.md');
+  return [
+    ...(updates ? [{ label: 'Check for updates', click: () => void updates.check(true) }] : []),
+    { label: 'Update and corporate setup', click: async () => {
+      try {
+        const error = await shell.openPath(setupGuide);
+        if (error) showError(new Error(error));
+      } catch (error) { showError(error); }
+    } },
+    { label: 'Export diagnostics…', click: () => exportDiagnostics().catch(showError) },
+    { label: 'Open logs folder', click: () => shell.openPath(path.join(dataDirectory, 'logs')) },
+    { label: 'About OSII', click: () => dialog.showMessageBox(window, { type: 'info', title: 'OSII Standalone',
+      message: `OSII Standalone ${app.getVersion()}`, detail: updates
+        ? 'Use Check for updates to download the next signed beta.'
+        : 'Install updates using a new OSII installer.' }) },
+  ];
+}
+
 function installMenu() {
+  if (process.platform === 'win32') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Library', submenu: [
-      { label: 'Choose library…', click: () => showChooser().catch(showError) },
-      { type: 'separator' }, { role: 'quit' },
-    ] },
+    { label: 'Library', submenu: [chooseLibraryItem, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' },
       { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
-    { label: 'Help', submenu: [
-      { label: 'Export diagnostics…', click: () => exportDiagnostics().catch(showError) },
-      { label: 'Open logs folder', click: () => shell.openPath(path.join(dataDirectory, 'logs')) },
-      { label: 'About OSII', click: () => dialog.showMessageBox(window, { type: 'info', title: 'OSII Standalone',
-        message: `OSII Standalone ${app.getVersion()}`, detail: 'Common document extraction, full-page OCR and keyword search work offline. AI uses an optional model connection. Updates are installed using a new OSII installer.' }) },
-    ] },
+    { label: 'Help', submenu: helpItems() },
   ]));
 }
 
@@ -111,8 +151,13 @@ async function start() {
   await fs.mkdir(dataDirectory, { recursive: true });
   const browserSession = session.fromPartition('osii-' + crypto.randomUUID());
   await browserSession.setProxy({ mode: 'direct' }); // This session accesses only bundled/local content.
-  browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  browserSession.setPermissionCheckHandler(() => false);
+  const allowsClipboardWrite = (contents, permission, url, isMainFrame) =>
+    permission === 'clipboard-sanitized-write' && isMainFrame &&
+    contents === window?.webContents && Boolean(active && url && URL.parse(url)?.origin === active.url);
+  browserSession.setPermissionRequestHandler((contents, permission, callback, details) =>
+    callback(allowsClipboardWrite(contents, permission, details.requestingUrl, details.isMainFrame)));
+  browserSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+    allowsClipboardWrite(contents, permission, origin, details.isMainFrame));
   browserSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     const target = new URL(details.url);
     const allowedFile = ['welcome.html', 'welcome.css', 'welcome.js'].some(name => details.url === pathToFileURL(path.join(__dirname, name)).href);
@@ -137,6 +182,20 @@ async function start() {
     try { if (['https:', 'http:'].includes(new URL(url).protocol)) shell.openExternal(url).catch(showError); } catch { /* Reject other protocols. */ }
     return { action: 'deny' };
   });
+  updates = startUpdates({
+    packaged: app.isPackaged,
+    isStopping: () => stopping,
+    install: restartForUpdate,
+    installFailed: updateInstallFailed,
+    reportProgress: value => { if (!window.isDestroyed()) window.setProgressBar(value); },
+    ask: async (message, buttons, detail) => {
+      if (stopping || window.isDestroyed()) return false;
+      const cancelId = buttons.length - 1;
+      const result = await dialog.showMessageBox(window, { title: 'OSII updates', message, buttons, detail,
+        defaultId: cancelId, cancelId, noLink: true });
+      return result.response === 0;
+    },
+  });
   installMenu();
 
   let executable, args;
@@ -148,7 +207,10 @@ async function start() {
     executable = process.env.OSII_DESKTOP_PYTHON || path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
     args = [path.join(root, 'scripts', 'standalone_runtime.py'), 'supervisor', '--data-dir', dataDirectory];
   }
-  const child = spawn(executable, args, { cwd: dataDirectory, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const runtimeEnvironment = { ...process.env };
+  delete runtimeEnvironment.OSII_UPDATE_GITLAB_TOKEN;
+  const child = spawn(executable, args, { cwd: dataDirectory, env: runtimeEnvironment,
+    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   // Consume startup stderr without recording potentially sensitive exception text.
   child.stderr.resume();
   runtime = new RuntimeClient(child);
@@ -167,6 +229,19 @@ async function start() {
 }
 
 function registerCommands() {
+  if (process.platform === 'win32') {
+    ipcMain.handle('desktop:show-options', event => {
+      const frame = event.senderFrame;
+      if (event.sender !== window?.webContents || frame !== event.sender.mainFrame
+          || (frame.url !== welcomeUrl && (!active || new URL(frame.url).origin !== active.url))) {
+        throw new Error('Desktop options are available only in the OSII window.');
+      }
+      Menu.buildFromTemplate([
+        ...(active ? [chooseLibraryItem, { type: 'separator' }] : []), ...helpItems(),
+      ]).popup({ window });
+    });
+  }
+
   ipcMain.handle('desktop:profiles', async event => { verifyWelcome(event); return runtime.request('profiles'); });
   ipcMain.handle('desktop:choose-folder', async event => {
     verifyWelcome(event);

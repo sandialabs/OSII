@@ -1,3 +1,4 @@
+import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import { ToolContext } from "../../components/workbench/ToolContext";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -24,10 +25,14 @@ function readDraft(key: string): SavedDraft | null {
   } catch { return null; }
 }
 
-function download(content: string, extension: string) {
+function downloadReport(report: ReportDraft, extension: "md" | "mmd") {
+  const content = exportReport(report, window.location.origin);
+  const title = report.markdown.match(/^#\s+(.+)$/m)?.[1] ?? "";
+  const name = title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  const filename = name ? `report-${name}.${extension}` : `research-report.${extension}`;
   const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
   const link = document.createElement("a");
-  link.href = url; link.download = `research-report.${extension}`; link.click();
+  link.href = url; link.download = filename; link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -113,7 +118,11 @@ export function ResearchPage({ draftKey = "local" }: { draftKey?: string }) {
 
   return <Stack spacing={2.5} sx={{ maxWidth: 1500, mx: "auto" }}>
     <Stack spacing={0.5}>
-      <Typography variant="h4" fontWeight={750}>Research reports</Typography>
+      <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
+        <Typography variant="h4" fontWeight={750}>Research reports</Typography>
+        {report && <Button variant="contained" startIcon={<DownloadOutlined />}
+          onClick={() => downloadReport(report, report.format === "mathpix" ? "mmd" : "md")}>Download report</Button>}
+      </Stack>
       <ToolContext id="research" />
     </Stack>
     <Card variant="outlined"><CardContent><Stack spacing={2}>
@@ -134,10 +143,10 @@ export function ResearchPage({ draftKey = "local" }: { draftKey?: string }) {
           <Button variant={format === "markdown" ? "contained" : "outlined"} onClick={() => setFormat("markdown")}>Simple Markdown</Button>
           <Button variant={format === "mathpix" ? "contained" : "outlined"} onClick={() => setFormat("mathpix")}>LaTeX / Mathpix</Button>
         </ButtonGroup>
-        <Typography variant="caption" color="text.secondary">Draft kept in this browser tab. Export to keep a copy.</Typography>
+        <Typography variant="caption" color="text.secondary">Draft saved in this tab.</Typography>
       </Stack>
     </Stack></CardContent></Card>
-    {storageError && <Alert severity="warning">This browser could not save the draft. Export a copy before leaving.</Alert>}
+    {storageError && <Alert severity="warning">This browser could not save the draft. Download a copy before leaving.</Alert>}
     {error && <Alert severity="error" onClose={() => setError("")}>{error}</Alert>}
     {notice && <Alert severity="info" onClose={() => setNotice("")}>{notice}</Alert>}
     {busy && <Stack direction="row" spacing={1.5} alignItems="center" role="status"><CircularProgress size={20} /><Typography>Reading the selected evidence and writing your draft…</Typography></Stack>}
@@ -146,8 +155,9 @@ export function ResearchPage({ draftKey = "local" }: { draftKey?: string }) {
       <Stack spacing={2} sx={{ minWidth: 0 }}>
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
           <ButtonGroup size="small" disabled={busy || Boolean(proposal)}><Button variant={!editing ? "contained" : "outlined"} onClick={() => setEditing(false)}>Read</Button><Button variant={editing ? "contained" : "outlined"} onClick={() => setEditing(true)}>Edit text</Button></ButtonGroup>
-          <Button size="small" onClick={() => download(exportReport(report, window.location.origin), "md")}>Export Markdown</Button>
-          <Button size="small" onClick={() => download(exportReport(report, window.location.origin), "mmd")}>Export LaTeX / Mathpix</Button>
+          {report.format === "mathpix"
+            ? <Button size="small" onClick={() => downloadReport(report, "md")}>Download Markdown</Button>
+            : <Button size="small" onClick={() => downloadReport(report, "mmd")}>Download Mathpix</Button>}
           {previous && <Button size="small" disabled={busy || Boolean(proposal)} onClick={() => { const current = report; setReport(previous); setPrevious(current); setSelectedSource(null); }}>Undo / restore</Button>}
         </Stack>
         <Typography variant="caption" color="text.secondary">{report.model ?? "Extractive draft"} · {report.documents_sampled} / {report.documents_in_scope} documents sampled · {citedSources.length} passage links</Typography>

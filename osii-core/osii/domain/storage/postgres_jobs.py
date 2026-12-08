@@ -41,6 +41,19 @@ class PostgresJobStore:
             return tuple(self._record(row) for row in self._sql(conn,
                 'SELECT * FROM jobs ORDER BY created_at DESC,id LIMIT :limit', limit=bounded_job_list(limit)).mappings())
 
+    def iter_queue_runs(self):
+        with self.engine.connect().execution_options(yield_per=40) as conn:
+            rows = self._sql(conn, """
+                SELECT id,status,created_at,
+                       payload - ARRAY['logs','batches','tasks','source_documents','source_inputs'] AS payload
+                FROM jobs
+            """).mappings()
+            for row in rows:
+                yield {
+                    **row["payload"], "id": row["id"], "status": row["status"],
+                    "created_at": row["created_at"].isoformat(),
+                }, row["status"]
+
     def submit(self, kind, payload):
         validate_submission(kind, payload)
         identity = str(uuid.uuid4())

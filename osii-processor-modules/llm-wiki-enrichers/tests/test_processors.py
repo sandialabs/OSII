@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 from fastapi.testclient import TestClient
 
 from osii.processor_sdk import (
     DocumentInput,
     EnrichmentRequest,
+    ModelContext,
     ScopeInput,
 )
 from wiki_enrichers.main import concept_entity_app, readable_app
@@ -16,17 +19,19 @@ from wiki_enrichers.processors import ConceptEntityWikiEnricher, ReadableWikiEnr
 
 
 class FakeClient:
-    def __init__(self, markdown: str) -> None:
+    def __init__(self, markdown: str, *, finish_reason: str = "stop") -> None:
         self.markdown = markdown
+        self.finish_reason = finish_reason
         self.requests = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, **kwargs):
         self.requests.append(kwargs)
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=self.markdown))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=self.markdown), finish_reason=self.finish_reason)],
             model="actual-test-model",
             model_extra={"osii": {"connection": "top", "provider_type": "test"}},
+            usage=SimpleNamespace(prompt_tokens=35, completion_tokens=18, total_tokens=53),
         )
 
 
@@ -64,7 +69,34 @@ def test_readable_wiki_returns_one_standard_markdown_artifact() -> None:
     assert result.metadata["model_connection"] == "top"
     assert result.metadata["model"] == "actual-test-model"
     assert fake.requests[0]["model"] == "top"
+    assert "response_format" not in fake.requests[0]
     assert "Treat Atlas" in fake.requests[0]["messages"][1]["content"]
+
+
+def test_readable_wiki_reports_ollama_context_failure_without_an_artifact(monkeypatch):
+    source = request()
+    source.scope.metadata["scope_batch"] = {"phase": "map", "id": "map-2"}
+    source.model_context = ModelContext(
+        gateway_url="http://gateway.test/v1", token="test-token", bindings={"chat": "top"}
+    )
+    gateway_detail = {
+        "code": "ollama_context_overflow",
+        "error": "Ollama needs to read 7,000 input tokens. Use a smaller wiki input batch.",
+    }
+
+    def reject(_request):
+        return httpx.Response(422, json={"detail": gateway_detail})
+
+    with httpx.Client(transport=httpx.MockTransport(reject)) as http:
+        client = openai.OpenAI(
+            base_url=source.model_context.gateway_url, api_key="test-token", http_client=http,
+        )
+        monkeypatch.setattr("openai.OpenAI", lambda **kwargs: client)
+        result = TestClient(readable_app).post("/v1/enrich", json=source.model_dump(mode="json"))
+
+    assert result.status_code == 422
+    assert result.json()["detail"] == gateway_detail["error"] + " (connection top, batch map-2)"
+    assert "artifacts" not in result.json()
 
 
 def test_reduction_publishes_article_without_instructions_or_draft_sources():
@@ -133,6 +165,10 @@ def test_concept_entity_wiki_returns_three_generic_standard_artifacts() -> None:
     fake = FakeClient(f"```json\n{json.dumps(generated)}\n```")
     result = ConceptEntityWikiEnricher().enrich(request(), client=fake, model="mid")
 
+    response_format = fake.requests[0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["schema"]["properties"]["concepts"]["type"] == "array"
     assert [item.standard_data.artifact_type for item in result.artifacts] == [
         "wiki_markdown",
         "entity_list",
@@ -143,6 +179,36 @@ def test_concept_entity_wiki_returns_three_generic_standard_artifacts() -> None:
     assert result.artifacts[1].standard_data.entities[0].name == "Project Atlas"
     assert result.artifacts[2].standard_data.rows[0]["name"] == "Thermal drift"
     assert any("Invented concept" in warning for warning in result.warnings)
+    assert result.metadata["finish_reason"] == "stop"
+    assert result.metadata["usage"]["completion_tokens"] == 18
+
+
+@pytest.mark.parametrize(("reply", "reason", "error"), [
+    ('{"overview":', "length", "output token limit"),
+    ("private source fragment", "stop", "invalid JSON"),
+    ('{"overview":"private source fragment","concepts":{}}', "stop", "required schema"),
+    ("", "content_filter", "declined"),
+])
+def test_structured_failure_reports_model_batch_and_reason_without_reply(monkeypatch, reply, reason, error):
+    source = request()
+    source.scope.metadata["scope_batch"] = {"phase": "map", "id": "map-2"}
+    source.model_context = ModelContext(
+        gateway_url="http://gateway.test/v1", token="test-token", bindings={"chat": "top"}
+    )
+    fake = FakeClient(reply, finish_reason=reason)
+    monkeypatch.setattr("openai.OpenAI", lambda **kwargs: fake)
+
+    result = TestClient(concept_entity_app).post("/v1/enrich", json=source.model_dump(mode="json"))
+
+    assert result.status_code == 422
+    detail = result.json()["detail"]
+    assert "actual-test-model" in detail
+    assert "batch map-2" in detail
+    assert f"stop reason {reason}" in detail
+    assert "18 output tokens" in detail
+    assert error in detail
+    assert "private source fragment" not in result.text
+    assert len(fake.requests) == 1
 
 
 def test_each_processor_has_independent_live_api_docs() -> None:

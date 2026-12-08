@@ -505,7 +505,7 @@ export function ProcessorsPage() {
     </Stack>
 
     <Stack spacing={1.25}>
-      <ProcessingFlows readers={data?.readiness.extractors ?? []} synthesizers={data?.readiness.synthesizers ?? []} enrichers={data?.readiness.enrichers ?? []} />
+      <ProcessingFlows />
     </Stack>
 
 

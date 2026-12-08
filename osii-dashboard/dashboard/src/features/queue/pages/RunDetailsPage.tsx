@@ -9,13 +9,14 @@ import { ApiError } from "../../../api/client";
 import { controlProcessingRun, getProcessingRun } from "../../../api/queue";
 import type { ProcessingRun } from "../../../api/types";
 import { PageBreadcrumbs } from "../../../components/workbench/PageBreadcrumbs";
-import { failedRunFiles, processingStatus, recordedFileStages, runHasFailures, runReport, runStatusLabel, runTitle } from "../../../domain/processingRun";
+import { failedRunFiles, intakeStageCounts, processingStatus, recordedFileStages, runFilesForNewQueue, runHasFailures, runReport, runStatusLabel, runTitle } from "../../../domain/processingRun";
 import { flowTestError } from "../../../domain/processingFlowTests";
 import { isActiveRun } from "../../../domain/workflow";
 import { QUEUE_ACTIVITY_PATH, wikiRunRoute } from "../../../utils/routes";
 import { RunFiles } from "../components/RunFiles";
+import { ReviewRunFiles } from "../components/ReviewRunFiles";
 
-const parents = [{ label: "Queue & activity", to: QUEUE_ACTIVITY_PATH }];
+const parents = [{ label: "Queue", to: QUEUE_ACTIVITY_PATH }];
 const diagnosticText = (error: string) => flowTestError({ ok: false, detail: error }, "Copy run report");
 
 function RunIssues({ run }: { run: ProcessingRun }) {
@@ -36,7 +37,7 @@ function RunIssues({ run }: { run: ProcessingRun }) {
     const processor = typeof last?.processor === "string" ? last.processor : undefined;
     return {
       label: item.display, path: item.source_relpath ?? item.path,
-      problems: problems.length ? problems : [{ processor, error: item.error ?? "No error message was recorded." }],
+      problems: problems.length ? problems : [{ processor: last?.phase ? [last.phase, processor].filter(Boolean).join(" · ") : processor, error: item.error ?? "No error message was recorded." }],
     };
   });
   const recorded = new Map((run.items ?? []).filter(item => item.file_id).map(item => [item.file_id, item]));
@@ -51,7 +52,7 @@ function RunIssues({ run }: { run: ProcessingRun }) {
     <Paper component="section" variant="outlined" aria-labelledby="run-failures" sx={{ p: 2, borderColor: "error.main" }}>
       <Stack spacing={1.25}>
         <Typography id="run-failures" component="h2" variant="h6">Failures</Typography>
-        {messages.map(message => <Alert key={message} severity="error" sx={{ overflowWrap: "anywhere" }}>{diagnosticText(message)}</Alert>)}
+        {messages.map(message => <Alert key={message} severity="error" sx={{ overflowWrap: "anywhere" }}>{message === run.error && run.error_phase && <strong>{run.error_phase} · </strong>}{diagnosticText(message)}</Alert>)}
         {entries.slice(0, limit).map(({ label, path, problems }, index) => (
           <Box key={index} sx={{ overflowWrap: "anywhere" }}>
             <Typography variant="body2" fontWeight={700}>{label}</Typography>
@@ -99,9 +100,18 @@ function RunDetails({ run, refresh }: { run: ProcessingRun; refresh: () => Promi
   if (run.workflow && run.status === "paused") actions.push({ action: "resume", label: "Resume" });
   if (run.workflow && ["staged", "pending", "queued", "running", "pausing", "paused"].includes(run.status)) actions.push({ action: "cancel", label: "Cancel" });
   if (run.workflow && (run.status === "error" || run.status === "done" && hasFailures)) {
-    const label = run.error_phase === "embedding" || run.indexing_status === "error" ? "Retry embeddings"
-      : failedRunFiles(run).length && run.workflow !== "tool" ? "Retry failed files" : "Retry run";
-    actions.push({ action: "retry", label });
+    const failures = failedRunFiles(run);
+    const before = actions.length;
+    if (run.error_phase === "embedding" || run.indexing_status === "error") actions.push({ action: "retry-embeddings", label: "Retry embeddings" });
+    if (run.workflow === "intake" || run.workflow === "library") {
+      if (failures.some(item => item.steps?.source === "error" || item.steps?.extraction === "error" || item.extract_error)) actions.push({ action: "retry-reading", label: "Retry reading" });
+      if (failures.some(item => item.steps?.synthesizer === "error")) actions.push({ action: "retry-synthesis", label: "Retry summaries" });
+      if (failures.some(item => item.steps?.enricher === "error")) actions.push({ action: "retry-enrichment", label: "Retry enrichment" });
+    }
+    if (actions.length === before) actions.push({ action: "retry", label: failures.length && run.workflow !== "tool" ? "Retry failed files" : "Retry run" });
+  }
+  if (run.can_resume_embeddings && !actions.some(({ label }) => label === "Retry embeddings")) {
+    actions.push({ action: "retry-embeddings", label: "Build embeddings from saved text" });
   }
   const models = Object.entries(run.model_targets ?? {});
   const indexed = new Set(run.indexing_file_ids);
@@ -134,9 +144,12 @@ function RunDetails({ run, refresh }: { run: ProcessingRun; refresh: () => Promi
         </Stack>
       </Stack>
       {hasFailures && <RunIssues run={run} />}
+      {intakeStageCounts(run).length > 0 && <Stack direction="row" gap={1} flexWrap="wrap" aria-label="Stage progress">
+        {intakeStageCounts(run).map(({ label, completed, total }) => <Chip key={label} size="small" variant="outlined" label={`${label} ${completed}/${total}`} />)}
+      </Stack>}
       {report && <TextField label="Run report" multiline rows={8} value={report} inputProps={{ readOnly: true, style: { fontFamily: "monospace" } }} />}
       {control.isError && <Alert severity="error">{control.error.message}</Alert>}
-      {(actions.length > 0 || active) && (
+      {(actions.length > 0 || active || hasFailures) && (
         <Stack spacing={1}>
           {active && <LinearProgress aria-label="Run progress" variant={run.total ? "determinate" : "indeterminate"}
             value={Math.min(100, (run.completed ?? 0) / Math.max(1, run.total ?? 0) * 100)} />}
@@ -145,10 +158,11 @@ function RunDetails({ run, refresh }: { run: ProcessingRun; refresh: () => Promi
               <Button key={action} variant="outlined" color={action === "cancel" ? "error" : "primary"}
                 disabled={control.isPending} onClick={() => control.mutate(action)}>{label}</Button>
             ))}
+            {hasFailures && !active && <ReviewRunFiles items={runFilesForNewQueue(run)} />}
           </Stack>
         </Stack>
       )}
-      {(processors.length > 0 || models.length > 0 || run.indexing_status) && (
+      {(processors.length > 0 || models.length > 0 || run.indexing_status || run.operations?.embed) && (
         <Paper component="section" variant="outlined" aria-labelledby="run-processors" sx={{ p: 2 }}>
           <Stack spacing={0.75}>
             <Typography id="run-processors" component="h2" variant="h6">Processors and models</Typography>
@@ -156,8 +170,8 @@ function RunDetails({ run, refresh }: { run: ProcessingRun; refresh: () => Promi
             {models.map(([kind, target]) => <Typography key={kind} variant="body2" sx={{ overflowWrap: "anywhere" }}>
               {kind === "embedder" ? "Embedding" : kind === "synthesizer" ? "Synthesis" : kind} · {target.model || target.alias}{target.endpoint ? ` · ${target.endpoint}` : ""}
             </Typography>)}
-            {run.indexing_status && <Typography variant="body2">
-              Embeddings · {processingStatus(run.indexing_status)}
+            {(run.indexing_status || run.operations?.embed) && <Typography variant="body2">
+              Embeddings · {run.indexing_status ? processingStatus(run.indexing_status) : "Not started"}
               {run.indexing_progress ? ` · ${run.indexing_progress.completed_documents}/${run.indexing_progress.total_documents} documents` : ""}
             </Typography>}
           </Stack>
@@ -187,7 +201,10 @@ export function RunDetailsPage() {
   });
   return (
     <Stack spacing={2} sx={{ maxWidth: 1120, mx: "auto" }}>
-      <PageBreadcrumbs parents={parents} current={`Run ${runId.slice(0, 8)}`} />
+      <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+        <PageBreadcrumbs parents={parents} current={`Run ${runId.slice(0, 8)}`} />
+        <Button component={Link} to={QUEUE_ACTIVITY_PATH}>Back to queue</Button>
+      </Stack>
       {run.isPending && <LinearProgress aria-label="Loading run" />}
       {run.isError && <Alert severity="error" action={<Button onClick={() => void run.refetch()}>Retry</Button>}>{run.error.message}</Alert>}
       {run.data && <RunDetails key={runId} run={run.data} refresh={run.refetch} />}

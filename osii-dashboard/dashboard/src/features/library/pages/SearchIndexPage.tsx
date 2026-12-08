@@ -4,10 +4,10 @@ import { Link, useNavigate } from "react-router-dom";
 import { getIntakeReadiness, listProcessingRuns, queueSearchIndex } from "../../../api/queue";
 import { getScopeOverview } from "../../../api/scopes";
 import { queuePollInterval } from "../../../domain/workflow";
+import { QUEUE_ACTIVITY_PATH } from "../../../utils/routes";
 import { useProcessingFlows } from "../../queue/components/ProcessingFlowSelect";
 
 const library = { scope_type: "root" as const };
-const activityPath = "/intake?tab=activity";
 const unfinished = ["pending", "queued", "running", "pausing", "paused", "cancelling"];
 
 export function SearchIndexPage() {
@@ -22,7 +22,7 @@ export function SearchIndexPage() {
     mutationFn: queueSearchIndex,
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["processing-runs"] });
-      navigate(activityPath);
+      navigate(QUEUE_ACTIVITY_PATH);
     },
   });
 
@@ -71,7 +71,7 @@ export function SearchIndexPage() {
               onClick={() => defaults && queue.mutate({ chunk_size: defaults.chunk_size, chunk_overlap: defaults.chunk_overlap })}>
               {queue.isPending ? "Queueing…" : indexExists ? "Rebuild index" : "Build index"}
             </Button>
-            <Button component={Link} to={activityPath}>View queue</Button>
+            <Button component={Link} to={QUEUE_ACTIVITY_PATH}>View queue</Button>
           </Stack>
         </Stack>
       </Paper>

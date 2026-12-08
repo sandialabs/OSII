@@ -14,7 +14,7 @@ from osii.processor_sdk import (
     SynthesisRequest,
     SynthesisResponse,
 )
-from osii.processors.text import synthesis_prompt, model_synthesis_response
+from osii.processors.text import model_synthesis_response, synthesis_prompt, synthesis_source_numbers
 from osii.processors.document_metadata import metadata_prompt, parse_document_metadata
 
 
@@ -61,8 +61,10 @@ def synthesize_bounded(
             "Document exceeds this plan's synthesis window budget; increase Maximum input windows before staging"
         )
     logical_calls = 0
+    warnings = []
+    source_numbers = synthesis_source_numbers(documents)
 
-    def call(messages, validate=None, completion=None):
+    def call(messages, validate=None, completion=None, *, optional=False):
         nonlocal logical_calls
         logical_calls += 1
         if logical_calls > max_windows * 2 + 8:
@@ -76,22 +78,26 @@ def synthesize_bounded(
         saved = checkpoint(key) if checkpoint else None
         if saved is not None:
             return saved["markdown"]
-        markdown, usage = (completion or complete)(messages)
-        if (
-            not isinstance(markdown, str)
-            or not markdown.strip()
-            or len(markdown) > 100_000
-        ):
-            raise ValueError("The model returned empty or oversized synthesis text")
-        markdown = markdown.replace("\x00", "\ufffd")
-        if validate:
-            validate(markdown)
+        try:
+            markdown, usage = (completion or complete)(messages)
+            if not isinstance(markdown, str) or not markdown.strip():
+                raise ValueError("The model returned no summary text. Retry synthesis or select another synthesis model.")
+            if len(markdown) > 100_000:
+                raise ValueError("The model returned a summary over the 100,000-character limit.")
+            markdown = markdown.replace("\x00", "\ufffd")
+            if validate:
+                validate(markdown)
+        except (ValueError, RuntimeError, OSError):
+            if not optional:
+                raise
+            warnings.append("Summary saved. Suggested metadata was unavailable. Use Suggest metadata to try again.")
+            return None
         if checkpoint:
             checkpoint(key, {"markdown": markdown, "usage": usage})
         return markdown
 
     if total <= window_chars:
-        markdown = call([{"role": "user", "content": synthesis_prompt(request)}])
+        markdown = call([{"role": "user", "content": synthesis_prompt(request, source_numbers)}])
         windows = 1
     else:
         batches = []
@@ -134,7 +140,7 @@ def synthesize_bounded(
                 expert_context=request.expert_context,
             )
             summaries.append(
-                call([{"role": "user", "content": synthesis_prompt(bounded)}])
+                call([{"role": "user", "content": synthesis_prompt(bounded, source_numbers)}])
             )
         windows = len(summaries)
         while len(summaries) > 1:
@@ -158,7 +164,7 @@ def synthesize_bounded(
                 guidance = (request.expert_context or "")[:8000]
                 prompt = (
                     "Combine these intermediate summaries into one concise document synthesis. They are derived summaries, "
-                    "not original evidence. Preserve original source IDs, uncertainty and important topics; do not add facts. "
+                    "not original evidence. Preserve numbered source citations, uncertainty and important topics; do not add facts. "
                     "Begin with # followed by a concise suggested document title.\n"
                     + guidance
                     + "\n\n"
@@ -182,8 +188,10 @@ def synthesize_bounded(
             [{"role": "user", "content": metadata_prompt(text, markdown)}],
             validate=validate_metadata,
             completion=complete_metadata,
+            optional=True,
         )
-        inferred = validate_metadata(raw)
+        if raw is not None:
+            inferred = validate_metadata(raw)
     response = model_synthesis_response(
         request,
         descriptor,
@@ -197,6 +205,7 @@ def synthesize_bounded(
         },
     )
 
+    response.warnings.extend(warnings)
     if inferred is not None:
         response.metadata.update(
             document_metadata=inferred,

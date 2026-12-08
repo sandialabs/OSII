@@ -17,6 +17,7 @@ import type {
   QueueBrowseResponse,
   SourceRescanResponse,
   UploadResponse,
+  ScopeDescribeRequest,
 } from "./types";
 
 export async function browseIntake(
@@ -49,6 +50,12 @@ export async function createProcessingRun(payload: Record<string, unknown>): Pro
 
 export function queueSearchIndex(options: { chunk_size: number; chunk_overlap: number }) {
   return apiJson<{ run_id: string }>("/api/embeddings/build", { method: "POST", json: options });
+}
+
+export function queueSavedFileEmbeddings(fileIds?: string[]) {
+  return apiJson<{ run_id: string }>("/api/embeddings/build", {
+    method: "POST", json: fileIds ? { file_ids: fileIds } : {},
+  });
 }
 
 export async function resolveIntake(payload: Record<string, unknown>, signal?: AbortSignal): Promise<IntakeResolveResponse> {
@@ -95,6 +102,43 @@ export async function listProcessingRuns(): Promise<ProcessingRunsResponse> {
   return apiJson("/api/runs");
 }
 
+export const queueStages = ["extraction", "synthesis", "enrichment", "embedding"] as const;
+export type QueueStage = typeof queueStages[number];
+export type QueueControl = Parameters<typeof controlProcessingRun>[1];
+export type QueueRow = {
+  id: string;
+  run_id: string;
+  run_status: string;
+  kind: ScopeDescribeRequest["scope_type"];
+  scope: ScopeDescribeRequest | null;
+  target: string;
+  location: string | null;
+  path: string | null;
+  tool: string;
+  tool_id: string | null;
+  status: string;
+  updated_at: string;
+  stages: Partial<Record<QueueStage, { status: string; processor: string | null }>>;
+  controls: QueueControl[];
+};
+
+export type QueueFilters = {
+  query: string;
+  kind: "all" | QueueRow["kind"];
+  disposition: "all" | "active" | "paused" | "failed" | "completed" | "cancelled";
+  sort: QueueStage | "priority" | "target" | "tool" | "status" | "updated";
+  descending: boolean;
+  offset: number;
+  limit: number;
+};
+
+export function listQueueRows(filters: QueueFilters, signal?: AbortSignal) {
+  const params = new URLSearchParams(Object.entries(filters).map(([key, value]) => [key, String(value)]));
+  return apiJson<{ rows: QueueRow[]; total: number; active_runs: number; busy_runs: number; worker: ProcessingRunsResponse["worker"] }>(
+    `/api/queue?${params}`, { signal },
+  );
+}
+
 export async function recoverProcessingQueue(): Promise<{
   recovered_run_ids: string[];
   recovered_count: number;
@@ -119,7 +163,7 @@ export function getRunSources(runId: string, cursor: number, signal?: AbortSigna
 
 export async function controlProcessingRun(
   runId: string,
-  action: "pause" | "resume" | "cancel" | "retry",
+  action: "pause" | "resume" | "cancel" | "retry" | "retry-embeddings" | "retry-reading" | "retry-synthesis" | "retry-enrichment",
 ): Promise<{ run_id: string; status: string; queue_status: string }> {
   return apiJson(`/api/runs/${encodeURIComponent(runId)}/${action}`, {
     method: "POST",

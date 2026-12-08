@@ -88,11 +88,13 @@ export function WorkbenchLayout({
   children,
   actions,
   footer,
+  fitViewport = false,
 }: {
   navigation: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
   footer?: ReactNode;
+  fitViewport?: boolean;
 }) {
   const desktop = useMediaQuery("(min-width:900px)");
   const [open, setOpen] = useState(false);
@@ -120,12 +122,17 @@ export function WorkbenchLayout({
     display: "flex",
     borderRight: "1px solid",
     borderColor: "divider",
+    ...(fitViewport && {
+      "& .MuiList-root": { py: 0.25 },
+      "& .MuiListItemButton-root": { py: 0.125, minHeight: 27 },
+      "& .MuiListSubheader-root": { lineHeight: "26px" },
+    }),
   };
   return (
     <Box
       sx={{
         display: "flex",
-        minHeight: "100vh",
+        ...(fitViewport ? { height: "100dvh" } : { minHeight: "100vh" }),
         backgroundColor: "background.default",
       }}
     >
@@ -156,12 +163,17 @@ export function WorkbenchLayout({
           {content}
         </Drawer>
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <HeaderBar actions={actions} onOpenNavigation={toggleNavigation} navigationExpanded={desktop ? !collapsed : open} />
+      <Box sx={{ flex: 1, minWidth: 0, ...(fitViewport && { display: "flex", flexDirection: "column" }) }}>
+        <HeaderBar actions={actions} onOpenNavigation={toggleNavigation}
+          navigationExpanded={desktop ? !collapsed : open} compact={fitViewport} />
         <Box
           component="main"
           id="workbench-content"
-          sx={{ px: { xs: 2, md: 3 }, py: 2.5, maxWidth: "100%" }}
+          sx={{
+            px: fitViewport ? { xs: 1, md: 1.5 } : { xs: 2, md: 3 },
+            py: fitViewport ? 0.75 : 2.5, maxWidth: "100%",
+            ...(fitViewport && { flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column" }),
+          }}
         >
           {children}
         </Box>

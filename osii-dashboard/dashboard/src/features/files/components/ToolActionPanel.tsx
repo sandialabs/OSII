@@ -9,14 +9,15 @@ import { buildRunRoute, buildWikiRoute, READ_WIKIS_PATH, wikiRunRoute } from "..
 import { getToolCatalog } from "../../../api/tools";
 import { controlProcessingRun, getProcessingRun } from "../../../api/queue";
 import type { ScopeDescribeRequest } from "../../../api/types";
+import { flowTestError } from "../../../domain/processingFlowTests";
 import { useEnrichmentJob } from "../../../hooks/useEnrichmentJob";
 import { ProcessorConfigInput } from "../../queue/components/ProcessorConfigInput";
 
 const activeStatuses = ["pending", "queued", "running", "pausing", "cancelling"];
 
 /** One action surface for every registered scope tool, including new methods. */
-export function ToolActionPanel({ scope, action, title, methodId, compact = false }: {
-  scope: ScopeDescribeRequest; action?: string; title?: string; methodId?: string; compact?: boolean;
+export function ToolActionPanel({ scope, action, title, methodId, compact = false, onQueued }: {
+  scope: ScopeDescribeRequest; action?: string; title?: string; methodId?: string; compact?: boolean; onQueued?: (runId: string) => void;
 }) {
   const client = useQueryClient();
   const catalog = useQuery({ queryKey: ["tool-catalog"], queryFn: getToolCatalog, staleTime: 30_000 });
@@ -65,6 +66,7 @@ export function ToolActionPanel({ scope, action, title, methodId, compact = fals
       enricher_config: { ...(properties.title && title ? { title: `${title} Wiki` } : {}), ...config } });
     setRunId(result.run_id);
     localStorage.setItem(key, result.run_id);
+    onQueued?.(result.run_id);
   };
   if (catalog.isPending) return <CircularProgress size={22} />;
   if (catalog.isError) return <Alert severity="error">Tools could not be loaded. <Button onClick={() => void catalog.refetch()}>Retry</Button></Alert>;
@@ -104,7 +106,9 @@ export function ToolActionPanel({ scope, action, title, methodId, compact = fals
       </>}
     </Stack> : null}
     {!compact && active ? <Typography variant="caption" color="text.secondary">You can leave this page. Your last saved result stays available.</Typography> : null}
-    {run.data?.status === "error" ? <Alert severity="error">{run.data.error || "The tool failed. Its inputs are saved for retry."}</Alert> : null}
+    {run.data?.status === "error" ? <Alert severity="error">
+      {flowTestError({ ok: false, detail: run.data.error || "The tool failed. Its inputs are saved for retry." }, "View run")}
+    </Alert> : null}
     {run.isError ? <Button size="small" onClick={() => { setRunId(""); localStorage.removeItem(key); }}>Dismiss unavailable run</Button> : null}
     {error ? <Alert severity="error">{error instanceof Error ? error.message : "The request failed."}</Alert> : null}
   </Stack>;

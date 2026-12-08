@@ -20,7 +20,7 @@ class SidecarProductAuthoring:
 
     def history(self, product: ProductRef) -> ProductHistory:
         from osii.domain.artifacts.products import read_product
-        history = read_product(self._path(product))
+        history = read_product(self.root, self._path(product))
         if not history["revisions"]:
             raise KeyError("Product not found")
         return product_history(product, history["current"], history["revisions"])
@@ -29,7 +29,7 @@ class SidecarProductAuthoring:
         from osii.domain.artifacts.products import _load, _lock, _commit
         path = self._path(ref)
         with _lock(self.root):
-            manifest = _load(path)
+            manifest = _load(self.root, path)
             if not manifest["revisions"]:
                 raise KeyError("Product not found")
             if manifest["current"] != expected:
@@ -52,7 +52,7 @@ class SidecarProductAuthoring:
             manifest["revisions"].append(row)
             if activate:
                 manifest["current"] = row["id"]
-            _commit(path, manifest, write_compatibility=activate)
+            _commit(self.root, path, manifest, write_compatibility=activate)
         return product_history(ref, manifest["current"], [row]).revisions[0]
 
     def save(self, product: ProductRef, data: dict, *, expected_revision: str | None,

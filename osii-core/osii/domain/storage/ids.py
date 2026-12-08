@@ -2,10 +2,12 @@ import hashlib
 import uuid
 from pathlib import Path
 
+from .filesystem import filesystem_path
+
 
 def sha256_hex(path: Path) -> str:
     h = hashlib.sha256()
-    with path.open("rb") as f:
+    with filesystem_path(path).open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()

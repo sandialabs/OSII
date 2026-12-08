@@ -2,8 +2,13 @@ name: Standalone Windows
 on:
   push:
     branches: [osii-standalone, 'osii-standalone-sync/**']
-    tags: ['standalone-v*']
+    tags: ['standalone-v*', 'standalone-update-v*']
   workflow_dispatch:
+    inputs:
+      update_build:
+        description: Build a signed, updater-enabled beta
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -74,20 +79,35 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.OSII_WINDOWS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.OSII_WINDOWS_CERTIFICATE_PASSWORD }}
+          OSII_UPDATE_WINDOWS_PUBLISHER: ${{ vars.OSII_UPDATE_WINDOWS_PUBLISHER }}
+          OSII_DESKTOP_VERSION: ${{ steps.version.outputs.version }}
+          OSII_UPDATE_BUILD: ${{ inputs.update_build || startsWith(github.ref, 'refs/tags/standalone-update-v') }}
         run: |
-          if ($env:CSC_LINK) {
+          if ($env:OSII_UPDATE_BUILD -eq 'true') {
+            if (-not $env:CSC_LINK) { throw 'Configure OSII_WINDOWS_CERTIFICATE for signed beta packaging.' }
+            if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "standalone-update-v$env:OSII_DESKTOP_VERSION") {
+              throw 'The build tag must match the desktop package version.'
+            }
+            npm run package:updates
+            "signed=true" >> $env:GITHUB_OUTPUT
+            "updates=true" >> $env:GITHUB_OUTPUT
+          } elseif ($env:CSC_LINK) {
             npm run package:windows
             "signed=true" >> $env:GITHUB_OUTPUT
           } else {
+            Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
             npm run package:pilot
             "signed=false" >> $env:GITHUB_OUTPUT
           }
           if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
       - name: Install, verify offline semantic search, reinstall and uninstall
-        run: ./scripts/check_standalone_installer.ps1 -BlockExternalNetwork
+        env:
+          OSII_UPDATES_ENABLED: ${{ steps.installer.outputs.updates }}
+        run: ./scripts/check_standalone_installer.ps1 -BlockExternalNetwork -ExpectUpdates:($env:OSII_UPDATES_ENABLED -eq 'true')
       - name: Verify signatures and write release checksums
         env:
           OSII_SIGNED_BUILD: ${{ steps.installer.outputs.signed }}
+          OSII_UPDATES_ENABLED: ${{ steps.installer.outputs.updates }}
         run: |
           if ($env:OSII_SIGNED_BUILD -eq 'true') {
             foreach ($file in @('release/standalone/OSII-Standalone-Setup.exe', 'release/standalone/win-unpacked/OSII Standalone.exe', 'release/standalone/win-unpacked/resources/runtime/osii-runtime.exe')) {
@@ -96,7 +116,7 @@ jobs:
           }
           $hash = (Get-FileHash release/standalone/OSII-Standalone-Setup.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  OSII-Standalone-Setup.exe" | Set-Content release/standalone/SHA256SUMS.txt
-          @{ signed = ($env:OSII_SIGNED_BUILD -eq 'true'); cleanWindowsAcceptance = 'pending'; offlineSemanticSearch = 'passed'; commit = '${{ github.sha }}'; installerBytes = (Get-Item release/standalone/OSII-Standalone-Setup.exe).Length } | ConvertTo-Json | Set-Content release/standalone/validation.json
+          @{ signed = ($env:OSII_SIGNED_BUILD -eq 'true'); updatesEnabled = ($env:OSII_UPDATES_ENABLED -eq 'true'); cleanWindowsAcceptance = 'pending'; offlineSemanticSearch = 'passed'; commit = '${{ github.sha }}'; installerBytes = (Get-Item release/standalone/OSII-Standalone-Setup.exe).Length } | ConvertTo-Json | Set-Content release/standalone/validation.json
       - uses: actions/upload-artifact@v6
         with:
           name: osii-standalone-windows-${{ steps.version.outputs.version }}
@@ -104,6 +124,8 @@ jobs:
             release/standalone/OSII-Standalone-Setup.exe
             release/standalone/SHA256SUMS.txt
             release/standalone/validation.json
+            ${{ steps.installer.outputs.updates == 'true' && 'release/standalone/standalone-beta.yml' || '' }}
+            ${{ steps.installer.outputs.updates == 'true' && 'release/standalone/OSII-Standalone-Setup.exe.blockmap' || '' }}
           retention-days: 30
       - uses: actions/upload-artifact@v6
         if: always()

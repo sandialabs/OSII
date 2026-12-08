@@ -1,7 +1,7 @@
 """Versioned text products. Canonical evidence remains in text representations.
 
-The manifest is the commit point. JSON artifact paths remain compatibility views;
-all Core readers use the manifest once it exists. Revisions travel with sidecars.
+SQLite is the commit point. Existing product files are compatibility views;
+older history manifests remain readable until the product is next written.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+import base64
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ from pathlib import Path
 import uuid
 
 from osii.domain.storage.atomic import atomic_write_text
+from osii.domain.storage.filesystem import display_path, filesystem_path, path_length_help, resolve_path
+from osii.domain.storage import product_history
 
 _PROVENANCE = ContextVar("product_provenance", default={})
 
@@ -41,7 +44,7 @@ def artifact_metadata(metadata: dict | None) -> dict:
 
 @contextmanager
 def _lock(root: Path):
-    path = root / "state" / "products.lock"
+    path = filesystem_path(root / "state" / "products.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         if os.name == "nt":
@@ -119,7 +122,7 @@ def product_path(
             function = getattr(store, f"{kind}_syntheses_dir")
             directory = function(root) if kind == "root" else function(root, identity)
             path = directory / filename
-        if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+        if not resolve_path(path).is_relative_to(resolve_path(root)) or filesystem_path(path).is_symlink():
             raise ValueError("Product must remain inside the local store")
         return path
     if family != "enrichment":
@@ -137,19 +140,57 @@ def product_path(
     base = _scope_enrichment_dir(root, scope)[1]
     path = base / relative
     if (
-        not path.resolve().is_relative_to(base.resolve())
-        or not path.resolve().is_relative_to(root.resolve())
-        or path.is_symlink()
+        not resolve_path(path).is_relative_to(resolve_path(base))
+        or not resolve_path(path).is_relative_to(resolve_path(root))
+        or filesystem_path(path).is_symlink()
     ):
         raise ValueError("Product must remain inside this scope's local store")
     return path
 
 
+def _legacy_directories(path: Path) -> tuple[Path, Path]:
+    history = path.parent / ".history"
+    digest = hashlib.sha256(path.name.encode()).digest()
+    compact = base64.b32encode(digest).decode().rstrip("=").lower()
+    return history / digest.hex(), history / compact
+
+
 def _directory(path: Path) -> Path:
-    return path.parent / ".history" / hashlib.sha256(path.name.encode()).hexdigest()
+    legacy, compact = _legacy_directories(path)
+    return legacy if filesystem_path(legacy).is_dir() else compact
+
+
+def remove_legacy_history(path: Path) -> None:
+    for directory in _legacy_directories(path):
+        filesystem_path(directory / "manifest.json").unlink(missing_ok=True)
+
+
+def list_product_paths(root: Path, directory: Path, *, recursive: bool = False) -> list[Path]:
+    entries = product_history.directory_entries(root, directory, recursive=recursive)
+    pattern = "**/.history/*/manifest.json" if recursive else ".history/*/manifest.json"
+    for manifest_path in filesystem_path(directory).glob(pattern):
+        try:
+            manifest = _read(manifest_path)
+        except (OSError, ValueError):
+            continue  # A broken legacy product must not hide other products in the listing.
+        name = manifest.get("filename") if isinstance(manifest, dict) else None
+        if isinstance(name, str) and Path(name).name == name and "\\" not in name:
+            path = display_path(manifest_path.parents[2]) / name
+            entries.setdefault(path, bool(manifest.get("current")))
+    return [path for path, active in entries.items() if active]
+
+
+def portable_history_files(root: Path, directory: Path | None = None) -> dict[str, bytes]:
+    """Project database records into the existing portable archive format."""
+    return {
+        (_directory(path) / "manifest.json").relative_to(root).as_posix():
+        json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+        for path, manifest in product_history.export_manifests(root, directory).items()
+    }
 
 
 def _read(path: Path):
+    path = filesystem_path(path)
     if not path.is_file():
         return None
     if path.suffix == ".txt":
@@ -190,8 +231,10 @@ def _legacy(path: Path) -> dict:
     }
 
 
-def _load(path: Path) -> dict:
-    manifest = _read(_directory(path) / "manifest.json")
+def _load(root: Path, path: Path) -> dict:
+    manifest = product_history.load_manifest(root, path)
+    if manifest is None:
+        manifest = _read(_directory(path) / "manifest.json")
     if manifest is None:
         return _legacy(path)
     raw = _read(path)
@@ -232,8 +275,8 @@ def _load(path: Path) -> dict:
     return manifest
 
 
-def read_product(path: Path) -> dict:
-    manifest = _load(path)
+def read_product(root: Path, path: Path) -> dict:
+    manifest = _load(root, path)
     active = next(
         (r for r in manifest["revisions"] if r["id"] == manifest["current"]), None
     )
@@ -244,30 +287,32 @@ def read_product(path: Path) -> dict:
     }
 
 
-def _commit(path: Path, manifest: dict, *, write_compatibility: bool = True):
+def _commit(root: Path, path: Path, manifest: dict, *, write_compatibility: bool = True):
     manifest["filename"] = path.name
-    # A single atomic manifest contains complete immutable revisions, including
-    # legacy imports. A crash cannot publish a pointer to a missing revision.
-    atomic_write_text(
-        _directory(path) / "manifest.json", json.dumps(manifest, ensure_ascii=False)
-    )
+    product_history.save_manifest(root, path, manifest)
     if not write_compatibility:
         return
     current = next(
         (r for r in manifest["revisions"] if r["id"] == manifest["current"]), None
     )
-    if current:
-        data = current["data"]
-        content = (
-            data["text"]
-            if path.suffix == ".txt"
-            else data["markdown"]
-            if path.suffix == ".md"
-            else json.dumps(data, indent=2, ensure_ascii=False)
-        )
-        atomic_write_text(path, content)
-    else:
-        path.unlink(missing_ok=True)
+    try:
+        if current:
+            data = current["data"]
+            content = (
+                data["text"]
+                if path.suffix == ".txt"
+                else data["markdown"]
+                if path.suffix == ".md"
+                else json.dumps(data, indent=2, ensure_ascii=False)
+            )
+            atomic_write_text(path, content)
+        else:
+            filesystem_path(path).unlink(missing_ok=True)
+    except OSError as exc:
+        # The canonical revision is committed. A projection that exceeds a
+        # platform path limit can be omitted; Core still serves it from SQLite.
+        if not path_length_help(exc):
+            raise
 
 
 def publish_product(
@@ -281,7 +326,7 @@ def publish_product(
     generation_parents: dict[str, str | None] | None = None,
 ) -> dict:
     with _lock(root):
-        manifest = _load(path)
+        manifest = _load(root, path)
         current = next(
             (r for r in manifest["revisions"] if r["id"] == manifest["current"]), None
         )
@@ -315,7 +360,7 @@ def publish_product(
                 previous.get("provenance", {}).get("commit_fingerprint") != provenance.get("commit_fingerprint")):
                 from osii.domain.storage.commits import CommitConflict
                 raise CommitConflict("Processing commit already saved different product data")
-            _commit(path, manifest)  # Repair a lagging/missing compatibility view.
+            _commit(root, path, manifest)  # Repair a lagging/missing compatibility view.
             return previous
         revision = {
             "id": uuid.uuid4().hex,
@@ -333,7 +378,7 @@ def publish_product(
             (generation_parents is None or generation_parents.get(path.name) == manifest["current"])
         ):
             manifest["current"] = revision["id"]
-        _commit(path, manifest)
+        _commit(root, path, manifest)
         return revision
 
 
@@ -345,7 +390,7 @@ def edit_product(
     root: Path, scope: dict, filename: str, markdown: str, expected: str
 ) -> dict:
     path = product_path(root, scope, filename)
-    current = read_product(path)
+    current = read_product(root, path)
     if (
         not isinstance(current["data"], dict)
         or current["data"].get("artifact_type") != "wiki_markdown"
@@ -357,7 +402,7 @@ def edit_product(
     from osii.domain.storage.sidecar_authoring import SidecarProductAuthoring
     SidecarProductAuthoring(root).save(ProductRef.from_scope(scope, filename), data,
         expected_revision=expected, activate=True)
-    return read_product(path)
+    return read_product(root, path)
 
 
 def activate_product(
@@ -376,14 +421,14 @@ def activate_product(
             revision, expected_revision=expected)
     except KeyError as exc:
         raise ValueError("Revision not found") from exc
-    return read_product(path)
+    return read_product(root, path)
 
 
 def delete_product(root: Path, path: Path):
     with _lock(root):
-        manifest = _load(path)
+        manifest = _load(root, path)
         manifest["current"] = None
-        _commit(path, manifest)
+        _commit(root, path, manifest)
 
 
 def product_input_state(root: Path, scope: dict, history: dict) -> str:
@@ -434,7 +479,7 @@ def edit_product_data(
     family: str = "enrichment",
 ) -> dict:
     path = product_path(root, scope, filename, family)
-    history = read_product(path)
+    history = read_product(root, path)
     if history["data"] is None:
         raise ValueError("Product not found")
     if path.suffix == ".txt":
@@ -445,7 +490,7 @@ def edit_product_data(
     from osii.domain.storage.sidecar_authoring import SidecarProductAuthoring
     SidecarProductAuthoring(root).save(ProductRef.from_scope(scope, filename, family), data,
         expected_revision=expected, activate=True)
-    return read_product(path)
+    return read_product(root, path)
 
 
 def list_editable_products(root: Path, scope: dict) -> list[dict]:
@@ -473,7 +518,7 @@ def list_editable_products(root: Path, scope: dict) -> list[dict]:
         ):
             continue
         path = product_path(root, scope, name)
-        data = read_product(path)["data"]
+        data = read_product(root, path)["data"]
         if data is not None:
             products.append(
                 {
@@ -493,26 +538,17 @@ def list_editable_products(root: Path, scope: dict) -> list[dict]:
     )
     directory_fn = getattr(store, f"{kind}_syntheses_dir")
     directory = directory_fn(root) if kind == "root" else directory_fn(root, identity)
-    names = {path.name for path in directory.glob("*.txt")}
-    for manifest_path in (directory / ".history").glob("*/manifest.json"):
-        manifest = _read(manifest_path)
-        name = manifest.get("filename") if isinstance(manifest, dict) else None
-        if (
-            isinstance(name, str)
-            and name.endswith(".txt")
-            and Path(name).name == name
-            and manifest.get("current")
-        ):
-            names.add(name)
+    names = {path.name for path in filesystem_path(directory).glob("*.txt")}
+    names.update(path.name for path in list_product_paths(root, directory) if path.suffix == ".txt")
     names = sorted(
         name
         for name in names
-        if read_product(product_path(root, scope, name, "synthesis"))["data"]
+        if read_product(root, product_path(root, scope, name, "synthesis"))["data"]
         is not None
     )
     if kind != "collection":
         path = product_path(root, scope, "current", "synthesis")
-        if read_product(path)["data"] is not None:
+        if read_product(root, path)["data"] is not None:
             names.insert(0, "current")
     products.extend(
         {

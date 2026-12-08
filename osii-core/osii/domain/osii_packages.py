@@ -9,6 +9,9 @@ import shutil
 import tempfile
 import zipfile
 
+from osii.domain.artifacts.products import _load, _lock, portable_history_files
+from osii.domain.storage.filesystem import filesystem_path
+from osii.domain.storage.product_history import save_manifests
 from osii.domain.catalog_db import rebuild_catalog
 from osii.domain.governance import get_governance, merge_governance
 from osii.domain.scopes.collections import (
@@ -40,6 +43,7 @@ def _safe_member(name: str) -> str:
 
 def _directory_files(directory: Path, prefix: str) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
+    directory = filesystem_path(directory)
     if directory.exists():
         for path in sorted(directory.rglob("*")):
             if path.is_file():
@@ -53,9 +57,14 @@ def create_collection_package(osii_root: Path, collection_id: str) -> bytes:
     if collection is None:
         raise ValueError("unknown collection_id")
     file_ids = list_collection_documents(osii_root, collection_id)
-    files = _directory_files(osii_root / "collections" / collection_id, f"collections/{collection_id}")
+    osii_root = osii_root.resolve()
+    collection_dir = osii_root / "collections" / collection_id
+    files = _directory_files(collection_dir, f"collections/{collection_id}")
+    files.update(portable_history_files(osii_root, collection_dir))
     for file_id in file_ids:
-        files.update(_directory_files(osii_root / "objects" / file_id, f"objects/{file_id}"))
+        object_dir = osii_root / "objects" / file_id
+        files.update(_directory_files(object_dir, f"objects/{file_id}"))
+        files.update(portable_history_files(osii_root, object_dir))
 
     manifest = {
         "format": PACKAGE_FORMAT,
@@ -150,9 +159,37 @@ def _write_files(directory: Path, files: dict[str, bytes], prefix: str) -> None:
         if not archive_path.startswith(prefix_with_slash):
             continue
         relpath = archive_path[len(prefix_with_slash) :]
-        target = directory / relpath
+        target = filesystem_path(directory / relpath)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+
+
+def _split_product_histories(files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, dict]]:
+    ordinary, histories = {}, {}
+    for name, content in files.items():
+        path = PurePosixPath(name)
+        if len(path.parts) < 5 or path.parts[-3] != ".history" or path.name != "manifest.json":
+            ordinary[name] = content
+            continue
+        manifest = json.loads(content)
+        filename = manifest.get("filename") if isinstance(manifest, dict) else None
+        revisions = manifest.get("revisions") if isinstance(manifest, dict) else None
+        if (
+            not isinstance(filename, str)
+            or PurePosixPath(filename).name != filename
+            or Path(filename).name != filename
+            or not filename.endswith((".json", ".txt", ".md"))
+            or not isinstance(revisions, list)
+            or not all(isinstance(row, dict) and isinstance(row.get("id"), str) and "data" in row for row in revisions)
+            or "current" not in manifest
+            or manifest["current"] is not None and not any(row["id"] == manifest["current"] for row in revisions)
+        ):
+            raise ValueError("Package contains an invalid product history.")
+        key = (path.parents[2] / filename).as_posix()
+        if key in histories:
+            raise ValueError("Package contains duplicate product histories.")
+        histories[key] = manifest
+    return ordinary, histories
 
 
 def import_package(osii_root: Path, archive_bytes: bytes) -> dict:
@@ -195,6 +232,8 @@ def import_package(osii_root: Path, archive_bytes: bytes) -> dict:
     if any(not any(path.startswith(prefix) for prefix in allowed_prefixes) for path in files):
         raise ValueError("Package contains files outside its declared collection and objects.")
 
+    files, histories = _split_product_histories(files)
+
     imported: list[str] = []
     duplicates: list[str] = []
     merged_labels: list[str] = []
@@ -214,7 +253,12 @@ def import_package(osii_root: Path, archive_bytes: bytes) -> dict:
             staged = staging / file_id
             _write_files(staged, files, object_prefix)
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, target)
+            with _lock(osii_root):
+                save_manifests(osii_root, {
+                    osii_root / name: history for name, history in histories.items()
+                    if name.startswith(object_prefix + "/")
+                })
+                os.replace(filesystem_path(staged), filesystem_path(target))
             imported.append(file_id)
 
         member_path = f"{collection_prefix}/members.jsonl"
@@ -237,16 +281,24 @@ def import_package(osii_root: Path, archive_bytes: bytes) -> dict:
 
         # Preserve imported collection knowledge products without replacing local products.
         target_collection_dir = osii_root / "collections" / target_collection_id
-        for archive_path, content in files.items():
-            if not archive_path.startswith(f"{collection_prefix}/"):
-                continue
-            relpath = archive_path[len(collection_prefix) + 1 :]
-            if relpath in {"collection.toml", "members.jsonl"}:
-                continue
-            target = target_collection_dir / relpath
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(content)
+        with _lock(osii_root):
+            pending = {}
+            for name, history in histories.items():
+                if name.startswith(collection_prefix + "/"):
+                    target = target_collection_dir / name[len(collection_prefix) + 1 :]
+                    if not _load(osii_root, target)["revisions"]:
+                        pending[target] = history
+            save_manifests(osii_root, pending)
+            for archive_path, content in files.items():
+                if not archive_path.startswith(f"{collection_prefix}/"):
+                    continue
+                relpath = archive_path[len(collection_prefix) + 1 :]
+                if relpath in {"collection.toml", "members.jsonl"}:
+                    continue
+                target = filesystem_path(target_collection_dir / relpath)
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
 
     # Every corpus-wide index is derived. Removing it prevents stale results or mixed vector spaces.
     shutil.rmtree(osii_root / "embeddings", ignore_errors=True)

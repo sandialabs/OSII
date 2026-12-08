@@ -20,6 +20,11 @@ trap cleanup EXIT
 /usr/bin/ditto "$mountpoint/OSII Standalone.app" "$app"
 /usr/bin/hdiutil detach "$mountpoint"
 /usr/bin/codesign --verify --deep --strict "$app"
+if [ "${2:-}" = --updates ]; then
+    /usr/bin/xcrun stapler validate "$app"
+    /usr/sbin/spctl --assess --type execute "$app"
+    export OSII_SMOKE_EXPECT_UPDATES=1
+fi
 
 network_profile='(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))'
 /usr/bin/curl -fsS --max-time 15 https://github.com/robots.txt >/dev/null

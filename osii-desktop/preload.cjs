@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('osiiDesktop', Object.freeze({
   openProfile: identifier => ipcRenderer.invoke('desktop:open-profile', identifier),
   information: () => ipcRenderer.invoke('desktop:information'),
   diagnostics: () => ipcRenderer.invoke('desktop:diagnostics'),
+  ...(process.platform === 'win32' ? { showOptions: () => ipcRenderer.invoke('desktop:show-options') } : {}),
   onStatus: callback => {
     const listener = (_event, value) => callback(value);
     ipcRenderer.on('desktop:status', listener);

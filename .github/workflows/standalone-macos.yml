@@ -2,8 +2,13 @@ name: Standalone macOS
 on:
   push:
     branches: [osii-standalone, 'osii-standalone-sync/**']
-    tags: ['standalone-v*']
+    tags: ['standalone-v*', 'standalone-update-v*']
   workflow_dispatch:
+    inputs:
+      update_build:
+        description: Build a signed, updater-enabled beta
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -13,6 +18,8 @@ jobs:
   pilot:
     runs-on: macos-15
     timeout-minutes: 35
+    env:
+      OSII_UPDATE_BUILD: ${{ inputs.update_build || startsWith(github.ref, 'refs/tags/standalone-update-v') }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.1.0
@@ -25,14 +32,43 @@ jobs:
             osii-dashboard/dashboard/package-lock.json
       - name: Install the locked Python and processor dependencies
         run: uv sync --frozen --python 3.12 --package osii --extra standalone-build --extra dev --package osii-local-extractor --package osii-local-tesseract --package osii-local-synthesizer --package osii-local-embedder --package osii-local-enricher --package osii-model-provider-bridge
-      - name: Build and test the Apple Silicon pilot disk image
-        run: uv run --no-sync --with cmake==4.3.2 python scripts/build_standalone.py --pilot
+      - name: Build and test the Apple Silicon disk image
+        env:
+          CSC_LINK: ${{ env.OSII_UPDATE_BUILD == 'true' && secrets.OSII_MAC_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ env.OSII_UPDATE_BUILD == 'true' && secrets.OSII_MAC_CERTIFICATE_PASSWORD || '' }}
+          OSII_UPDATE_MAC_IDENTITY: ${{ vars.OSII_UPDATE_MAC_IDENTITY }}
+          OSII_MAC_NOTARY_KEY: ${{ env.OSII_UPDATE_BUILD == 'true' && secrets.OSII_MAC_NOTARY_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ env.OSII_UPDATE_BUILD == 'true' && secrets.OSII_MAC_NOTARY_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ env.OSII_UPDATE_BUILD == 'true' && secrets.OSII_MAC_NOTARY_ISSUER || '' }}
+        run: |
+          if [[ "$OSII_UPDATE_BUILD" != true ]]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+            uv run --no-sync --with cmake==4.3.2 python scripts/build_standalone.py --pilot
+            exit $?
+          fi
+          version=$(node -p "require('./osii-desktop/package.json').version")
+          if [[ "$GITHUB_REF_TYPE" = tag && "$GITHUB_REF_NAME" != "standalone-update-v$version" ]]; then
+            echo 'The build tag must match the desktop package version.' >&2
+            exit 1
+          fi
+          : "${CSC_LINK:?Configure OSII_MAC_CERTIFICATE for signed beta packaging.}"
+          : "${OSII_MAC_NOTARY_KEY:?Configure OSII_MAC_NOTARY_KEY for notarization.}"
+          : "${APPLE_API_KEY_ID:?Configure OSII_MAC_NOTARY_KEY_ID for notarization.}"
+          : "${APPLE_API_ISSUER:?Configure OSII_MAC_NOTARY_ISSUER for notarization.}"
+          key=$(mktemp "$RUNNER_TEMP/osii-notary.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$OSII_MAC_NOTARY_KEY" | base64 -D > "$key"
+          unset OSII_MAC_NOTARY_KEY
+          APPLE_API_KEY="$key" uv run --no-sync --with cmake==4.3.2 python scripts/build_standalone.py --updates
       - uses: actions/upload-artifact@v6
         with:
-          name: osii-standalone-macos-arm64-pilot
+          name: osii-standalone-macos-arm64-${{ env.OSII_UPDATE_BUILD == 'true' && 'beta' || 'pilot' }}
           path: |
             release/standalone/OSII-Standalone-macOS-arm64.dmg
             release/standalone/SHA256SUMS-macOS.txt
             release/standalone/validation-macOS.json
+            ${{ env.OSII_UPDATE_BUILD == 'true' && 'release/standalone/standalone-beta-mac.yml' || '' }}
+            ${{ env.OSII_UPDATE_BUILD == 'true' && 'release/standalone/OSII-Standalone-macOS-arm64.zip*' || '' }}
+            ${{ env.OSII_UPDATE_BUILD == 'true' && 'release/standalone/OSII-Standalone-macOS-arm64.dmg.blockmap' || '' }}
           if-no-files-found: error
           retention-days: 30

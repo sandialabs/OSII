@@ -12,6 +12,7 @@ import {
 } from "@mui/material";
 import { apiJson } from "../../../api/client";
 import type { ScopeDescribeRequest } from "../../../api/types";
+import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
 import { EnrichmentArtifactView } from "./EnrichmentArtifactView";
 
@@ -42,9 +43,11 @@ const asText = (data: unknown) =>
 function Editor({
   history,
   address,
+  summaryFileId,
 }: {
   history: History;
   address: Record<string, unknown>;
+  summaryFileId?: string;
 }) {
   const client = useQueryClient();
   const draftKey = `osii:product-draft:${history.library_id}:${JSON.stringify(address)}`;
@@ -116,12 +119,12 @@ function Editor({
       });
     setTab("edit");
   };
-  const render = (data: unknown) =>
-    asText(data) !== null ? (
-      <MathpixText text={asText(data)!} />
-    ) : (
-      <EnrichmentArtifactView data={data} />
-    );
+  const render = (data: unknown) => {
+    const plain = asText(data);
+    if (plain === null) return <EnrichmentArtifactView data={data} />;
+    if (address.family !== "synthesis") return <MathpixText text={plain} />;
+    return <MathpixText text={citationMarkdown(plain, summaryFileId ? [{ file_id: summaryFileId }] : [])} />;
+  };
   const candidate = history.revisions.find((item) => item.id === selected);
   const generatedCandidate = history.revisions.some(
     (item) =>
@@ -303,6 +306,7 @@ export function DerivedProductEditor({
       key={`${history.data.library_id}:${JSON.stringify(address)}`}
       history={history.data}
       address={address}
+      summaryFileId={scope.scope_type === "object" ? scope.file_id : undefined}
     />
   );
 }

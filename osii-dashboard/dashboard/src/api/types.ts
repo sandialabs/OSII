@@ -56,6 +56,8 @@ export type ScopeSummariesRequest = {
 
 export type FolderScopeListResponse = {
   scopes: FolderScopeDescriptor[];
+  /** Folder name of the configured source root; file relpaths start with it. */
+  source_namespace?: string;
 };
 
 export type CollectionScopeListResponse = {
@@ -752,7 +754,7 @@ export type IntakeResolveResponse = {
 
 export type ProcessingRun = {
   processing_flow?: {id: string; name: string; routes: Record<string, unknown>[]; fingerprint: string; test?: unknown} | null;
-  selection?: {inventory_selection_id?: number; paths: string[]; include_subfolders: boolean; include_patterns: string[]; exclude_patterns: string[]};
+  selection?: {inventory_selection_id?: number; source_tree?: string; paths: string[]; include_subfolders: boolean; include_patterns: string[]; exclude_patterns: string[]};
   diagnostics?: Array<Record<string, unknown>>;
   batch_progress?: BatchProgress;
   id: string;
@@ -785,6 +787,7 @@ export type ProcessingRun = {
   };
   embedding_model?: string;
   indexing_status?: string;
+  can_resume_embeddings?: boolean;
   indexing_file_ids?: string[];
   indexing_error?: string | null;
   error_phase?: string | null;
@@ -795,6 +798,8 @@ export type ProcessingRun = {
     embedded_chunks: number;
     reused_chunks: number;
     failures: Record<string, string>;
+    completed_file_ids?: string[];
+    running_file_ids?: string[];
   };
   items?: Array<{
     file_id?: string;
@@ -815,6 +820,7 @@ export type ProcessingRun = {
     enricher?: string | null;
     current_step?: string | null;
     steps?: Record<string, string>;
+    text_ready?: boolean;
     extractor?: string | null;
     extraction_variant_id?: string | null;
     started_at?: string | null;
@@ -861,6 +867,8 @@ export type ProcessorEndpoint = {
   capabilities?: {
     scope_types?: string[];
     input_media_types?: string[];
+    file_extensions?: string[];
+    media_types?: string[];
     output_kinds?: string[];
   };
 };

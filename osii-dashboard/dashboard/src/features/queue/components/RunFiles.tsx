@@ -34,6 +34,7 @@ export function RunFiles({ run }: { run: ProcessingRun }) {
   return (
     <Paper component="section" variant="outlined" aria-labelledby="run-files" sx={{ p: 2 }}>
       <Stack spacing={1}>
+        {run.selection?.source_tree && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>{run.selection.source_tree}</Typography>}
         <Typography id="run-files" component="h2" variant="h6">Files{total > 0 ? ` (${total.toLocaleString()})` : ""}</Typography>
         {batch && sources.isPending && <LinearProgress aria-label="Loading run files" />}
         {sources.isError && <Alert severity="warning" action={<Button onClick={() => void sources.refetch()}>Retry</Button>}>Could not load the saved file list.</Alert>}

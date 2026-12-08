@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "osii-local-embedder"
-version = "0.1.0"
+version = "0.1.7"
 description = "Zero-download hashing embedding service for OSII."
 requires-python = ">=3.11,<3.14"
 dependencies = ["osii", "uvicorn[standard]>=0.35,<1"]

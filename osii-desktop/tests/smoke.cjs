@@ -50,6 +50,30 @@ async function main() {
     const started = Date.now();
     application = await _electron.launch(options);
     let page = await application.firstWindow();
+    let helpItems;
+    if (process.platform === 'win32') {
+      assert.equal(await application.evaluate(({ Menu }) => Menu.getApplicationMenu() === null), true,
+        'Windows should have no native menu bar');
+      await application.evaluate(({ Menu }) => {
+        const originalPopup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          globalThis.osiiSmokeMenu = this.items.map(item => item.label);
+          Menu.prototype.popup = originalPopup;
+        };
+      });
+      await page.getByRole('button', { name: 'Desktop options', exact: true }).click();
+      helpItems = await application.evaluate(() => globalThis.osiiSmokeMenu);
+    } else {
+      helpItems = await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+        .find(item => item.label === 'Help').submenu.items.map(item => item.label));
+    }
+    if (process.env.OSII_DESKTOP_EXECUTABLE) {
+      assert.equal(helpItems.includes('Check for updates'), process.env.OSII_SMOKE_EXPECT_UPDATES === '1',
+        'Only updater-enabled builds offer updates');
+      assert.ok(helpItems.includes('Update and corporate setup'));
+      const resources = process.platform === 'darwin' ? '../Resources' : 'resources';
+      await fs.access(path.join(path.dirname(process.env.OSII_DESKTOP_EXECUTABLE), resources, 'OSII-Setup-and-Updates.txt'));
+    }
     page.on('pageerror', error => errors.push(error.message));
     if (saved) {
       await page.getByRole('button', { name: /Smoke library/ }).click({ timeout: 30_000 });
@@ -143,6 +167,12 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     assert.equal(finished.status, 'done', JSON.stringify(finished));
+    await page.goto(new URL('/intake/runs/' + identifier, page.url()).href);
+    if (process.platform === 'win32') await page.getByRole('button', { name: 'Desktop options', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Copy run report', exact: true }).click();
+    await page.getByText('Run report copied.', { exact: true }).waitFor({ timeout: 10_000 });
+    const clipboardReport = await application.evaluate(({ clipboard }) => clipboard.readText());
+    assert.equal(JSON.parse(clipboardReport).run_id, identifier, 'Copy run report writes to the OS clipboard');
     const home = await api('/api/workbench/home');
     assert.equal(home.tools.chat.enabled, true, 'Offline chat must be reachable in the dashboard');
     assert.equal(home.tools.research.enabled, false, 'Model-backed reports still require a model');
@@ -186,7 +216,7 @@ async function main() {
     assert.deepEqual(errors, []);
     await fs.writeFile(path.join(output, 'standalone-metrics.json'), JSON.stringify(metrics, null, 2) + '\n');
     console.log(JSON.stringify({ metrics }));
-    console.log(JSON.stringify({ status: 'ok', checks: ['first-run', 'private-session', 'offline-mathematics', 'simple-intake-model-gate', 'advanced-intake', 'preview', 'enrichment', 'keyword-search', 'offline-chat', 'spa-reload', 'ipc-boundary', 'restart',
+    console.log(JSON.stringify({ status: 'ok', checks: ['first-run', 'private-session', 'offline-mathematics', 'simple-intake-model-gate', 'advanced-intake', 'preview', 'enrichment', 'keyword-search', 'offline-chat', 'spa-reload', 'ipc-boundary', 'desktop-options', 'run-report-clipboard', 'restart',
       ...(useEmbeddingGemma ? ['bundled-cpu-semantic-search-after-restart'] : []),
       ...(process.env.OSII_SMOKE_BLOCK_EXTERNAL === '1' ? ['external-https-blocked'] : [])] }));
   } catch (error) {

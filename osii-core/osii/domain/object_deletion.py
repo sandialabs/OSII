@@ -9,6 +9,7 @@ import tomllib
 
 import tomli_w
 
+from osii.domain.artifacts.products import _directory, _lock, remove_legacy_history
 from osii.domain.artifacts.source_files import get_source_file_path
 from osii.domain.catalog_db import rebuild_catalog
 from osii.domain.processing.jobs import (
@@ -22,6 +23,8 @@ from osii.domain.scopes.collections import (
     remove_document_from_collection,
 )
 from osii.domain.storage.atomic import atomic_write_text
+from osii.domain.storage.filesystem import filesystem_path
+from osii.domain.storage.product_history import directory_entries, load_manifest, purge_histories
 
 
 VALID_MODES = {"sidecar_only", "source_and_sidecar"}
@@ -74,7 +77,13 @@ def _aggregate_paths(osii_root: Path, folders: list[dict], collections: list[dic
     for collection in collections:
         directory = osii_root / "collections" / collection["id"]
         candidates.extend([directory / "syntheses", directory / "enrichments"])
-    return [path for path in candidates if path.exists()]
+    return [
+        path for path in candidates
+        if filesystem_path(path).exists()
+        or (load_manifest(osii_root, path) is not None if path.suffix == ".txt"
+            else bool(directory_entries(osii_root, path, recursive=True)))
+        or path.suffix == ".txt" and filesystem_path(_directory(path) / "manifest.json").is_file()
+    ]
 
 
 def _path_size(path: Path) -> tuple[int, int]:
@@ -195,13 +204,19 @@ def delete_object(
         for collection in preview["collections"]:
             remove_document_from_collection(osii_root, collection["id"], file_id)
         _remove_folder_memberships(osii_root, file_id, preview["folders"])
-        for relpath in preview["aggregate_paths"]:
-            target = osii_root / relpath
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
-                target.unlink(missing_ok=True)
-        shutil.rmtree(osii_root / "objects" / file_id)
+        aggregates = [osii_root / relpath for relpath in preview["aggregate_paths"]]
+        object_dir = osii_root / "objects" / file_id
+        with _lock(osii_root):
+            for target in aggregates:
+                disk = filesystem_path(target)
+                if disk.is_dir():
+                    shutil.rmtree(disk)
+                else:
+                    disk.unlink(missing_ok=True)
+                    if target.suffix == ".txt":
+                        remove_legacy_history(target)
+            shutil.rmtree(filesystem_path(object_dir))
+            purge_histories(osii_root, [object_dir, *aggregates])
         shutil.rmtree(osii_root / "embeddings", ignore_errors=True)
         (osii_root / "embeddings").mkdir(parents=True, exist_ok=True)
         purge_job_history(preview["history_run_ids"])

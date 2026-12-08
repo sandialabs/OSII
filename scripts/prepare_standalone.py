@@ -233,10 +233,14 @@ def main() -> None:
     parser.add_argument("--dashboard", action="store_true", help="Include the already-built dashboard")
     args = parser.parse_args()
     PAYLOAD.mkdir(parents=True, exist_ok=True)
-    version = tomllib.loads((ROOT / "osii-core" / "pyproject.toml").read_text())["project"]["version"]
-    for filename in (ROOT / "osii-desktop" / "package.json", ROOT / "osii-dashboard" / "dashboard" / "package.json"):
-        if json.loads(filename.read_text())["version"] != version:
-            raise RuntimeError("Release version mismatch: " + str(filename))
+    core_version = tomllib.loads((ROOT / "osii-core" / "pyproject.toml").read_text())["project"]["version"]
+    desktop_manifest = ROOT / "osii-desktop" / "package.json"
+    dashboard_manifest = ROOT / "osii-dashboard" / "dashboard" / "package.json"
+    version = json.loads(desktop_manifest.read_text())["version"]
+    if version.replace("-standalone-beta.", "-beta.") != core_version:
+        raise RuntimeError("Release version mismatch: " + str(desktop_manifest))
+    if json.loads(dashboard_manifest.read_text())["version"] != version:
+        raise RuntimeError("Release version mismatch: " + str(dashboard_manifest))
     target = "macos-arm64" if MAC_ARM64 else "windows-x64"
     (PAYLOAD / "release.json").write_text(json.dumps({"version": version, "target": target, "storage": "sidecar"}) + "\n")
     notices = ["OSII bundled Python dependencies\nBuild tools may also appear in this inventory.\n"]

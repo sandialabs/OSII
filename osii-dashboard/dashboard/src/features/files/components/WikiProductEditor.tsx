@@ -5,6 +5,7 @@ import SaveOutlined from "@mui/icons-material/SaveOutlined";
 import { Link } from "react-router-dom";
 import { getProductHistory, saveProduct, type ProductHistory } from "../../../api/tools";
 import type { ScopeDescribeRequest } from "../../../api/types";
+import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
 import { buildFileRoute } from "../../../utils/routes";
 import { EnrichmentArtifactView } from "./EnrichmentArtifactView";
@@ -53,7 +54,7 @@ function Editor({ scope, filename, history, draftKey }: { scope: ScopeDescribeRe
     {tab === "read" && (history.reading_markdown === "" ? (
       <Alert severity="warning">This run saved generation notes without a readable article. Create a new wiki for this scope. The saved version is in History.</Alert>
     ) : <Box component="article" sx={{ overflowWrap: "anywhere", lineHeight: 1.65 }}>
-      <MathpixText text={reading} controls={false} />
+      <MathpixText text={citationMarkdown(reading, Array.isArray(history.data.citations) ? history.data.citations : [])} controls={false} />
     </Box>)}
     {tab === "read" && sources.length > 0 && <Box component="details">
       <Box component="summary" sx={{ cursor: "pointer", fontWeight: 650 }}>Source documents ({sources.length})</Box>

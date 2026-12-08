@@ -81,3 +81,9 @@ api.profiles().then(async () => {
   if (!String(error.message).includes('No handler registered')) feedback(error);
 });
 api.information().then(value => { byId('version').textContent = 'v' + value.version; }).catch(() => {});
+
+if (window.osiiDesktop.showOptions) {
+  const options = byId('desktop-options');
+  options.hidden = false;
+  options.addEventListener('click', () => void window.osiiDesktop.showOptions());
+}

@@ -283,17 +283,22 @@ citation spans still support every changed passage.
 
 ### Document metadata
 
-Model-backed synthesis returns `metadata.document_metadata` using the shared SDK
-`DocumentMetadata` schema version 1. It contains nullable suggestions for
+**Suggest metadata** is a standalone operation on one document. Its default
+processor, **Suggest document metadata** (`core.document-metadata`), is an
+Enricher in the Model Provider Bridge. It reads saved extracted text and uses
+the selected chat model through the Model Gateway. It saves metadata suggestions
+for review. Model-backed synthesis can also infer the same fields during intake
+or when a summary is generated, using its optional metadata step.
+
+Both producers use the shared SDK `DocumentMetadata` schema version 1. It
+contains nullable suggestions for
 `descriptive_title`, `title`, `author`, `date`, `agency`, and `document_type`.
 Each has `value`, optional `qualifier`, and optional exact-quote `evidence`.
-A descriptive title labels content; title records the printed/source title.
-Neither needs to equal the filename or each other. Blank means unknown.
-New fields are optional for older schema-1 clients. See the [synthesis
-spec](../processor-api/synthesis.md#suggested-document-metadata-and-long-inputs).
-**Suggest document metadata** (`core.document-metadata`) can also generate this
-record from saved text as an enricher. It is the default method for the Toolbox's
-**Suggest metadata** operation and uses the configured chat model.
+A descriptive title labels the content. The title field records the source
+title. Blank means unknown. Schema-1 clients can omit optional fields.
+The bridge and model-backed synthesizers share the
+prompt and evidence checks in `osii.processors.document_metadata`.
+See the [synthesis response contract](../processor-api/synthesis.md#suggested-document-metadata-and-long-inputs).
 
 `GET /api/objects/{file_id}/metadata` returns `{file_id, revision,
 document_metadata}`. Revision is null until a human overlay exists; the record

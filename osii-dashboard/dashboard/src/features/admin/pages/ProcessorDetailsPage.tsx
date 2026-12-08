@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
   Divider, IconButton, LinearProgress, MenuItem, Paper, Stack, TextField, Typography,
@@ -8,10 +8,13 @@ import {
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import {
   checkProcessorEndpoint, controlCapabilityService, deleteProcessorEndpoint,
-  getCapabilityServiceLogs, getProcessorSettings, getSetupSummary, listModelProviders,
+  getCapabilityServiceLogs, getProcessorSettings, getSetupSummary,
   listProcessorEndpoints, saveProcessorSettings, updateProcessorEndpoint,
 } from "../../../api/queue";
-import type { ModelProvider, ProcessorConfigProperty, ProcessorEndpoint } from "../../../api/types";
+import type { ProcessorConfigProperty, ProcessorEndpoint } from "../../../api/types";
+import { apiJson } from "../../../api/client";
+import { getToolCatalog, type ToolCatalog } from "../../../api/tools";
+import { flowTestError, type FlowTestAttempt } from "../../../domain/processingFlowTests";
 import { PageBreadcrumbs } from "../../../components/workbench/PageBreadcrumbs";
 import { ProcessorConfigInput } from "../../queue/components/ProcessorConfigInput";
 import { ProcessorStartupSettings } from "../components/ProcessorStartupSettings";
@@ -21,8 +24,8 @@ import { matchingEndpoint } from "../processorDetails";
 const SETUP_PATH = "/admin/processors";
 const emptySettings: Record<string, unknown> = {};
 const modelFields = [
-  { capability: "chat", field: "chat_model", label: "Writing model" },
-  { capability: "embedding", field: "embedding_model", label: "Embedding model" },
+  { capability: "chat", label: "Writing model" },
+  { capability: "embedding", label: "Embedding model" },
 ] as const;
 type RunAction = (action: () => Promise<string | void>) => Promise<void>;
 
@@ -34,7 +37,7 @@ function RuntimeSettings({ id, saved, properties, busy, run }: {
   run: RunAction;
 }) {
   const [draft, setDraft] = useState<Record<string, unknown>>({});
-  return <Paper variant="outlined" component="form" sx={{ p: 2 }} onSubmit={event => {
+  return <Paper variant="outlined" component="form" aria-labelledby="processing-settings-heading" sx={{ p: 2 }} onSubmit={event => {
     event.preventDefault();
     void run(async () => {
       await saveProcessorSettings(id, { ...saved, ...draft });
@@ -43,7 +46,7 @@ function RuntimeSettings({ id, saved, properties, busy, run }: {
     });
   }}>
     <Stack spacing={1.5}>
-      <Typography variant="h6" component="h2">Processing settings</Typography>
+      <Typography variant="h6" component="h2" id="processing-settings-heading">Processing settings</Typography>
       {Object.entries(properties).map(([name, property]) => <ProcessorConfigInput key={name} name={name} property={property}
         value={draft[name] ?? saved[name] ?? property.default} onChange={value => setDraft(current => ({ ...current, [name]: value }))} />)}
       <Button type="submit" variant="contained" disabled={busy || !Object.keys(draft).length} sx={{ alignSelf: "start" }}>Save settings</Button>
@@ -53,7 +56,7 @@ function RuntimeSettings({ id, saved, properties, busy, run }: {
 
 function EndpointSettings({ endpoint, providers, busy, run }: {
   endpoint: ProcessorEndpoint;
-  providers: ModelProvider[];
+  providers: ToolCatalog["models"];
   busy: boolean;
   run: RunAction;
 }) {
@@ -79,15 +82,15 @@ function EndpointSettings({ endpoint, providers, busy, run }: {
       {editable
         ? <TextField size="small" label="Processor address" type="url" required value={address} onChange={event => setAddress(event.target.value)} />
         : <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{endpoint.base_url}</Typography>}
-      {supportedModels.map(({capability, field, label}) => {
-        const options = providers.filter(provider => provider.enabled && provider[field]);
+      {supportedModels.map(({capability, label}) => {
+        const options = providers.filter(provider => provider.capabilities.includes(capability));
         const selected = bindings[capability] ?? "";
         const resolved = options.find(provider => provider.id === endpoint.resolved_models?.[capability]);
         return <TextField key={capability} select size="small" label={label} value={selected}
           onChange={event => setBindings(values => ({ ...values, [capability]: event.target.value }))}>
-          <MenuItem value="">Library default{resolved && !savedBindings[capability] ? " · " + resolved[field] : ""}</MenuItem>
+          <MenuItem value="">Library default{resolved && !savedBindings[capability] ? " · " + resolved.label : ""}</MenuItem>
           {selected && !options.some(provider => provider.id === selected) && <MenuItem value={selected}>{selected} · Unavailable</MenuItem>}
-          {options.map(provider => <MenuItem key={provider.id} value={provider.id}>{provider.display_name || provider.id} · {provider[field]}</MenuItem>)}
+          {options.map(provider => <MenuItem key={provider.id} value={provider.id}>{provider.label}</MenuItem>)}
         </TextField>;
       })}
       {endpoint.model_error && <Alert severity="warning">{endpoint.model_error}</Alert>}
@@ -100,10 +103,13 @@ export function ProcessorDetailsPage() {
   const { processorId, registrationId } = useParams();
   const client = useQueryClient();
   const navigate = useNavigate();
+  const [search] = useSearchParams();
+  const flowId = search.get("flow");
+  const back = flowId ? "/admin/processing-flows/" + encodeURIComponent(flowId) + (search.get("from") === "intake" ? "?from=intake" : "") : SETUP_PATH + "#processors-heading";
   const setup = useQuery({ queryKey: ["admin", "setup"], queryFn: getSetupSummary });
   const endpoints = useQuery({ queryKey: ["admin", "processors"], queryFn: listProcessorEndpoints });
   const settings = useQuery({ queryKey: ["admin", "processor-settings"], queryFn: getProcessorSettings });
-  const providers = useQuery({ queryKey: ["admin", "model-providers"], queryFn: listModelProviders });
+  const providers = useQuery({ queryKey: ["admin", "tool-catalog"], queryFn: getToolCatalog });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ severity: "error" | "success"; text: string } | null>(null);
   const [help, setHelp] = useState(false);
@@ -120,6 +126,7 @@ export function ProcessorDetailsPage() {
   const name = item?.display_name ?? endpoint?.display_name;
   const removalAction = endpoint?.built_in ? "Disable" : "Remove";
   const address = endpoint?.base_url ?? item?.base_url;
+  const capabilities = item?.descriptor?.capabilities ?? item?.capabilities ?? endpoint?.capabilities;
   const properties = item?.config_schema?.properties ?? item?.descriptor?.config_schema?.properties ?? endpoint?.config_schema?.properties ?? {};
   const service = address ? setup.data?.services.reduce<typeof setup.data.services[number] | undefined>((match, candidate) => {
     const url = candidate.url.replace(/\/$/, "");
@@ -144,17 +151,26 @@ export function ProcessorDetailsPage() {
       setBusy(false);
     }
   };
-  const check = (descriptor: boolean) => void run(async () => {
-    if (!endpoint) return;
-    const result = await checkProcessorEndpoint(endpoint.id, descriptor);
+  const check = () => void run(async () => {
+    const kind = endpoint?.kind ?? item?.kind;
+    if (kind) {
+      const result = await apiJson<{ results: FlowTestAttempt[] }>("/api/intake/preflight", {
+        method: "POST", json: { processors: [{ name: id, kind }] },
+      });
+      const test = result.results[0];
+      if (test?.ok !== true) throw new Error(test ? flowTestError(test) : "No test result was returned.");
+      return "Sample operation passed.";
+    }
+    if (!endpoint) throw new Error("This processor has no configured endpoint.");
+    const result = await checkProcessorEndpoint(endpoint.id, true);
     if (!result.ok) throw new Error(result.detail);
-    return descriptor ? "Processor descriptor verified." : "Processor is reachable.";
+    return "Processor is reachable.";
   });
 
   return <Stack spacing={2} sx={{ maxWidth: 780, mx: "auto" }}>
     <PageBreadcrumbs parents={[
       { label: "Setup", to: SETUP_PATH },
-      { label: "Processors", to: SETUP_PATH + "#processors-heading" },
+      { label: flowId ? "Processing flow" : "Processors", to: back },
     ]} current={name ?? processorId ?? registrationId ?? "Processor"} />
     {loading && !name && <LinearProgress aria-label="Loading processor" />}
     {!loading && !name && <Alert severity={loadError ? "error" : "warning"}>{loadError ?? "This processor is no longer listed in Setup."}</Alert>}
@@ -165,25 +181,26 @@ export function ProcessorDetailsPage() {
           <IconButton size="small" aria-label="About this processor" onClick={() => setHelp(true)}><HelpOutlineIcon fontSize="small" /></IconButton>
           {endpoint?.enabled === false ? <Chip label="Disabled" size="small" /> : item &&
             <Chip size="small" variant="outlined" color={item.available ? "success" : "default"} label={item.available ? "Available" : "Unavailable"} />}
+          {flowId && <Button component={Link} to={back} sx={{ ml: "auto" }}>Back to flow</Button>}
         </Stack>
         {(item?.description || endpoint?.description) && <Typography color="text.secondary">{item?.description ?? endpoint?.description}</Typography>}
+        {(item?.kind ?? endpoint?.kind) === "extractor" ? <Typography variant="body2">
+          <strong>Accepted files</strong> · {capabilities?.file_extensions?.join(", ") || capabilities?.media_types?.join(", ") || "Types unreported"}
+        </Typography> : <Typography variant="body2"><strong>Input</strong> · Saved document text</Typography>}
       </Stack>
       {notice && <Alert severity={notice.severity} onClose={() => setNotice(null)} sx={{ overflowWrap: "anywhere" }}>{notice.text}</Alert>}
       {settings.isError && <Alert severity="error">{settings.error.message}</Alert>}
       {Object.keys(properties).length > 0 && settings.data &&
-        <RuntimeSettings key={id} id={id} saved={settings.data.settings[id] ?? emptySettings} properties={properties} busy={busy} run={run} />}
+        <RuntimeSettings key={"runtime:" + id} id={id} saved={settings.data.settings[id] ?? emptySettings} properties={properties} busy={busy} run={run} />}
       {endpoint && <EndpointSettings key={JSON.stringify([endpoint.id, endpoint.base_url, endpoint.model_access?.bindings])} endpoint={endpoint}
-        providers={providers.data?.providers ?? []} busy={busy} run={run} />}
+        providers={providers.data?.models ?? []} busy={busy} run={run} />}
       {!endpoint && address && <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{address}</Typography>}
-      <ProcessorStartupSettings key={id} processorId={id} />
+      <ProcessorStartupSettings key={"startup:" + id} processorId={id} service={service} />
       <Paper component="section" variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1}>
           <Typography variant="h6" component="h2">Status</Typography>
           {item?.detail && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>{item.detail}</Typography>}
-          {endpoint?.enabled && <Stack direction="row" spacing={1}>
-            <Button disabled={busy} onClick={() => check(false)}>Check health</Button>
-            <Button disabled={busy} onClick={() => check(true)}>Check descriptor</Button>
-          </Stack>}
+          {(endpoint?.enabled ?? item?.available) && <Button disabled={busy} sx={{ alignSelf: "start" }} onClick={check}>Test</Button>}
           {service && <><Divider /><ServiceRow service={service} busy={busy}
             onAction={action => void run(async () => { await controlCapabilityService(service.id, action); })}
             onLogs={setup.data?.service_control_available ? () => void run(async () => {

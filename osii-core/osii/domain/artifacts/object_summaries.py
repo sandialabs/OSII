@@ -13,7 +13,7 @@ from osii.domain.scopes.collections import list_collections_for_file
 def _preferred_text_info(osii_root: Path, file_id: str) -> tuple[bool, str | None]:
     reps = list_text_representations(osii_root, file_id) or []
     for rep in reps:
-        if rep.get("preferred"):
+        if rep.get("preferred") and rep.get("exists"):
             return True, rep.get("kind")
     return False, None
 

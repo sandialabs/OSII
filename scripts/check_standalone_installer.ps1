@@ -1,6 +1,7 @@
 param(
     [string]$Installer = "$PSScriptRoot/../release/standalone/OSII-Standalone-Setup.exe",
     [switch]$RequireSignature,
+    [switch]$ExpectUpdates,
     [switch]$BlockExternalNetwork
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,7 @@ $previousPath = $env:PATH
 $previousExecutable = $env:OSII_DESKTOP_EXECUTABLE
 $previousWorkspace = $env:OSII_SMOKE_DIRECTORY
 $previousOffline = $env:OSII_SMOKE_BLOCK_EXTERNAL
+$previousUpdates = $env:OSII_SMOKE_EXPECT_UPDATES
 $firewallRules = [System.Collections.Generic.List[string]]::new()
 
 function Install-OSII {
@@ -51,6 +53,7 @@ try {
     }
     $env:OSII_DESKTOP_EXECUTABLE = Join-Path $installation 'OSII Standalone.exe'
     $env:OSII_SMOKE_DIRECTORY = $workspace
+    if ($ExpectUpdates) { $env:OSII_SMOKE_EXPECT_UPDATES = '1' }
     if ($BlockExternalNetwork) {
         # Program rules leave loopback and the Actions runner online.
         $programs = @($env:OSII_DESKTOP_EXECUTABLE,
@@ -90,6 +93,7 @@ try {
     $env:OSII_DESKTOP_EXECUTABLE = $previousExecutable
     $env:OSII_SMOKE_DIRECTORY = $previousWorkspace
     $env:OSII_SMOKE_BLOCK_EXTERNAL = $previousOffline
+    $env:OSII_SMOKE_EXPECT_UPDATES = $previousUpdates
     foreach ($ruleName in $firewallRules) {
         Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
     }

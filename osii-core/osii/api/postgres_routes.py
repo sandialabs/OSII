@@ -7,16 +7,19 @@ The normal local launcher binds the API to loopback for either backend.
 from __future__ import annotations
 
 import fnmatch
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
 import time
+from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from osii.domain.read.contracts import ReadScope, cursor_encode, cursor_decode
+from osii.domain.processing.queue_view import QueueQuery, queue_page, scope_label
 from osii.domain.storage.authoring import AuthoringConflict, ProductRef
 from osii.domain.storage.retrieval import RetrievalRequest
 
@@ -39,6 +42,7 @@ def source_file(request, file_id):
     uploads = request.app.state.upload_originals_root.resolve()
     from osii.domain.artifacts.source_files import _resolve_from_root
     from osii.domain.storage.ids import compute_file_id
+    from osii.domain.storage.filesystem import filesystem_path
 
     target = _resolve_from_root(shared, doc.source_relpath) or _resolve_from_root(
         uploads, doc.source_relpath
@@ -51,7 +55,7 @@ def source_file(request, file_id):
         and hint
         and getattr(request.app.state, "filesystem_mode", "local") == "local"
     ):
-        candidate = Path(hint).resolve()
+        candidate = filesystem_path(Path(hint)).resolve()
         if candidate.is_file():
             target = candidate
     if target is None or not target.is_file():
@@ -273,6 +277,17 @@ def document(request: Request, file_id: str):
 @router.get("/api/objects/{file_id}/source")
 def source(request: Request, file_id: str):
     return FileResponse(source_file(request, file_id))
+
+
+@router.get("/api/objects/{file_id}/thumbnail")
+def thumbnail(request: Request, file_id: str):
+    from osii.domain.artifacts.office_thumbnails import office_thumbnail
+
+    preview = office_thumbnail(source_file(request, file_id))
+    if preview is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    image, media_type = preview
+    return Response(image, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/api/objects/{file_id}/manifest")
@@ -903,6 +918,33 @@ def runs(request: Request):
     }
 
 
+@router.get("/api/queue")
+def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
+    lib = library(request)
+
+    @lru_cache(maxsize=4096)
+    def record(statement, key):
+        rows = lib.query(statement, key=key)
+        return rows[0] if rows else None
+
+    @lru_cache(maxsize=1)
+    def folders_by_id():
+        return {row["folder_id"]: row["path"] for row in lib.folders()}
+
+    def label(scope):
+        if scope["scope_type"] == "folder":
+            identifier = scope.get("folder_id")
+            path = folders_by_id().get(identifier, identifier) or "/"
+            return path.rsplit("/", 1)[-1] or "/", path
+        return scope_label(scope, record)
+
+    live = time.time() - lib.setting("local_worker", {}).get("heartbeat", 0) < 15
+    return {
+        **queue_page(workflow(request).queue.iter_queue_runs(), label, stage_retries=False, **filters.model_dump()),
+        "worker": {"available": live, "last_heartbeat": None},
+    }
+
+
 @router.get("/api/runs/{run_id}")
 def run(request: Request, run_id: str):
     row = workflow(request).queue.get(run_id)
@@ -1159,7 +1201,7 @@ def browse(
 
 @router.post("/api/resolve")
 def resolve(request: Request, payload: dict):
-    from osii.api.intake_routes import resolve_requested_path
+    from osii.api.intake_routes import folder_tree, resolve_requested_path
     from osii.domain.processing.intake import (
         expand_queue_to_files,
         parse_patterns,
@@ -1176,10 +1218,15 @@ def resolve(request: Request, payload: dict):
             store=request.app.state.inventory_store,
         )
         return selection_preview(bundle, payload.get("extractor_overrides"), payload)
-    shared = request.app.state.shared_volume_root.resolve()
-    uploads = request.app.state.upload_originals_root.resolve()
+    shared = request.app.state.shared_volume_root
+    uploads = request.app.state.upload_originals_root
     queue = []
-    paths = [resolve_requested_path(request, p) for p in payload.get("queue_paths", [])]
+    skipped_roots = ()
+    if payload.get("source_tree") is not None:
+        tree, skipped_roots = folder_tree(request, payload["source_tree"])
+        paths = [tree]
+    else:
+        paths = [resolve_requested_path(request, p) for p in payload.get("queue_paths", [])]
     for path in paths:
         queue.append(
             {
@@ -1196,7 +1243,7 @@ def resolve(request: Request, payload: dict):
 
     found, preview = expand_queue_to_files(
         queue_items=queue,
-        include_subfolders=bool(payload.get("include_subfolders", True)),
+        include_subfolders=bool(skipped_roots) or bool(payload.get("include_subfolders", True)),
         include_patterns=patterns("include_patterns"),
         exclude_patterns=patterns("exclude_patterns"),
         show_hidden=bool(payload.get("show_hidden", False)),
@@ -1207,6 +1254,8 @@ def resolve(request: Request, payload: dict):
         shared_root=shared,
         upload_root=uploads,
         excluded_paths=payload.get("excluded_paths", []),
+        follow_file_links=not skipped_roots,
+        skipped_roots=skipped_roots,
     )
     if getattr(request.app.state, "filesystem_mode", "local") == "mounted":
         for path in found:
@@ -1245,7 +1294,7 @@ def start_run(request: Request, payload: dict):
         payload = {**payload, **flow_payload(selected), "routes_snapshot": selected["routes"]}
     else:
         payload = {key: value for key, value in payload.items() if key not in {"routes_snapshot", "processing_flow"}}
-    selection = resolve(request, payload)
+    selection = resolve(request, {key: value for key, value in payload.items() if key != "source_tree"})
     flow = workflow(request)
     options = dict(payload)
     options["context"] = payload.get("expert_context", payload.get("context"))
@@ -1281,7 +1330,19 @@ def start_run(request: Request, payload: dict):
         paths = [member_path(member) for member in staging["members"]]
     if not paths:
         raise ValueError("Choose at least one file to process")
-    if payload.get("create_collection") and not payload.get("collection_id"):
+    if payload.get("source_tree") is not None:
+        from osii.api.intake_routes import folder_tree
+        tree, managed = folder_tree(request, payload["source_tree"])
+        if staging or any(not Path(path).is_relative_to(tree) or any(Path(path).is_relative_to(root) for root in managed) for path in paths):
+            raise HTTPException(422, "The selected files must be inside the chosen folder.")
+        options["source_tree"] = str(tree)
+    collection_request = payload.get("collection")
+    if collection_request is not None and not payload.get("collection_id"):
+        if not isinstance(collection_request, dict) or not isinstance(collection_request.get("name"), str):
+            raise HTTPException(422, "collection must be an object with a name and optional description")
+        created = create_collection(request, {**collection_request, "kind": "intake"})
+        options["collection_id"] = created["collection"]["id"]
+    elif payload.get("create_collection") and not payload.get("collection_id"):
         created = create_collection(
             request,
             {
@@ -1533,24 +1594,43 @@ def embedding_meta(request: Request):
 
 @router.post("/api/embeddings/build")
 def build_embeddings(request: Request, payload: dict):
+    from osii.api.embedding_routes import selected_file_ids
     lib = library(request)
     from osii.domain.model_provider_config import selected_processor
     from osii.domain.processing.postgres_workflow import configuration_stamp, processor
 
     flow = workflow(request)
+    try:
+        file_ids = selected_file_ids(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     name = selected_processor("embedder", osii_root=flow.root)
     processor(flow.root, name, "embedder")
-    items = [
-        {"file_id": d.file_id, "display": d.filename, "status": "done", "steps": {}}
-        for d in lib.documents()
-    ]
+    if file_ids is None:
+        items = [
+            {"file_id": d.file_id, "display": d.filename, "status": "done", "steps": {}}
+            for d in lib.documents()
+        ]
+    else:
+        rows = lib.query(
+            """SELECT file_id,filename,source_relpath FROM documents
+               WHERE active AND length(text)>0 AND file_id IN (
+                   SELECT jsonb_array_elements_text(CAST(:ids AS jsonb))
+               )""", ids=json.dumps(file_ids),
+        )
+        if len(rows) != len(file_ids):
+            raise HTTPException(422, "Every selected file must have saved text before building embeddings.")
+        items = [
+            {"file_id": d["file_id"], "display": d["filename"], "source_relpath": d["source_relpath"], "status": "done", "steps": {}}
+            for d in rows
+        ]
     if not items:
         raise HTTPException(422, "No saved documents to embed")
     options = {
         **payload,
         "build_embeddings": True,
         "embedder_name": name,
-        "rebuild_embeddings": True,
+        "rebuild_embeddings": file_ids is None,
     }
     job = flow.queue.submit(
         "local-intake",
@@ -1558,13 +1638,14 @@ def build_embeddings(request: Request, payload: dict):
             "workflow": "library",
             "options": options,
             "items": items,
-            "tool_label": "Full index rebuild",
+            "tool_label": "Full index rebuild" if file_ids is None else "Embed selected files",
             "configuration_stamp": configuration_stamp(flow.root),
         },
     )
-    lib.set_setting("embedding_build", job.job_id)
+    if file_ids is None:
+        lib.set_setting("embedding_build", job.job_id)
     return {
-        "job_id": "segments",
+        "job_id": "segments" if file_ids is None else job.job_id,
         "run_id": job.job_id,
         "status": "running",
         "queue_status": "queued",

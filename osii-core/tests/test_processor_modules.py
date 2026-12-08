@@ -110,6 +110,26 @@ def test_new_module_appears_in_setup_before_it_runs(tmp_path, monkeypatch, clien
     assert card['config_schema']['properties']['detail']['default'] == 'short'
 
 
+def test_module_credential_is_writable_but_never_returned(tmp_path, monkeypatch, client):
+    modules = tmp_path / "modules"
+    write_module(modules, credential_env="FIXTURE_CARD_API_KEY")
+    monkeypatch.setenv("OSII_PROCESSOR_MODULES_DIR", str(modules))
+    monkeypatch.setenv("OSII_ALLOW_LOCAL_CONFIG_WRITES", "true")
+    monkeypatch.setenv("OSII_ENV_FILE", str(tmp_path / "secrets.env"))
+    monkeypatch.delenv("FIXTURE_CARD_API_KEY", raising=False)
+
+    base = "/api/admin/processor-settings/startup"
+    key = "fixture-credential"
+    written = client.put(base + "/collection-data-card/credential", json={"api_key": key})
+    assert written.status_code == 200
+    assert written.json() == {"credential_present": True}
+    reply = client.get(base)
+    assert reply.json()["processors"][0]["credential"] == {"present": True, "writable": True}
+    assert key not in reply.text
+    assert key in (tmp_path / "secrets.env").read_text()
+    assert client.put(base + "/unknown/credential", json={"api_key": key}).status_code == 404
+
+
 def test_discovery_is_bounded_and_never_imports_modules(tmp_path):
     write_module(tmp_path)
     (tmp_path / 'ignored' / 'deep').mkdir(parents=True)

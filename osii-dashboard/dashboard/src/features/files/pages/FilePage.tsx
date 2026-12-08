@@ -95,6 +95,7 @@ function FileProducts({ fileId }: { fileId: string }) {
   const mode = readingMode(params.get("view")) ?? readingMode(legacyTab) ?? (
     textTarget ? detail.mime === "application/pdf" ? "split" : "text" : "source"
   );
+  const summaries = products.filter(product => product.family === "synthesis");
   const groups: DocumentProductGroup[] = [
     { label: "Source", entries: [{ id: "source", label: "Original file" }, { id: "details", label: "File details" }] },
     { label: libraryProducts.text, entries: [
@@ -107,7 +108,7 @@ function FileProducts({ fileId }: { fileId: string }) {
       ...(hasCitation ? [{ id: "citation", label: "Cited passage" }] : []),
     ] },
     { label: libraryProducts.metadata, entries: [{ id: "metadata", label: "Document metadata" }] },
-    { label: libraryProducts.summaries, entries: products.filter(product => product.family === "synthesis").map(product => ({ id: product.id, label: product.title })) },
+    { label: libraryProducts.summaries, entries: summaries.length ? summaries.map(product => ({ id: product.id, label: product.title })) : [{ id: "summary", label: "Summary" }] },
     { label: libraryProducts.artifacts, entries: [
       ...products.filter(product => product.family === "enrichment").map(product => isKeywordProduct(product)
         ? { id: product.id, label: "Keywords" }
@@ -121,7 +122,9 @@ function FileProducts({ fileId }: { fileId: string }) {
     : legacyTab === "enrichments" ? products.find(product => product.family === "enrichment")
     : undefined;
   const requested = params.get("product");
-  const selected = (requested === "text" && !extractionId ? primaryProduct : requested) || legacyProduct?.id || (
+  const requestedId = requested === "text" && !extractionId ? primaryProduct
+    : requested === "summary" && summaries.length ? summaries[0].id : requested;
+  const selected = requestedId || legacyProduct?.id || (legacyTab === "syntheses" ? "summary" : undefined) || (
     hasCitation ? "citation" : extractionId && extractionId !== "canonical" ? `extraction:${extractionId}`
       : legacyTab === "extractions" && variants.length ? `extraction:${variants[0].id}`
       : extractionId === "canonical" ? "text"
@@ -195,6 +198,8 @@ function FileProducts({ fileId }: { fileId: string }) {
           />
         )}
         {extractionArtifact && <ExtractionArtifacts fileId={fileId} variantId={extractionArtifact.versionId} artifactId={extractionArtifact.artifactId} />}
+        {selected === "summary" && (saved.isPending ? <LinearProgress aria-label="Loading summary" />
+          : !saved.isError && <Typography color="text.secondary">No summary saved.</Typography>)}
         {selected === "metadata" && <SuggestedMetadata fileId={fileId} />}
         {selected === "details" && <Stack spacing={2}><FileDetails file={detail} meta={object.data.meta} /><FileActionBar fileId={fileId} /></Stack>}
         {selected === "collections" && <Stack spacing={1} alignItems="flex-start">

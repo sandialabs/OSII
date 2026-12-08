@@ -120,7 +120,7 @@ def metadata_product_path(root: Path, file_id: str) -> Path:
 def read_manual_metadata_product(root: Path, file_id: str) -> tuple[str | None, dict | None]:
     from osii.domain.artifacts.products import read_product
 
-    history = read_product(metadata_product_path(root, file_id))
+    history = read_product(root, metadata_product_path(root, file_id))
     data = history["data"]
     return history["current"], data if isinstance(data, dict) else None
 

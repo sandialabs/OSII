@@ -46,6 +46,11 @@ choose its existing configuration directory to reuse model settings and
 imported. Existing library identities, provenance, collections, text edits and
 inventory evidence are preserved.
 
+New summary, wiki, and enrichment revisions go into `.osii/state/history.sqlite3`.
+OSII reads older history manifests and brings their revisions into SQLite when
+you next change the product. Include the database when backing up an existing
+library, and close OSII before copying it.
+
 The `.osii` directory and its SQLite files must be on local disk. Documents can
 remain on a share. Unsupported inventory or job schemas are rejected with a
 message; the app does not migrate or replace them. Use the matching source
@@ -95,8 +100,10 @@ platform and fixed lifecycle fields. Document text, model output, credentials,
 source paths and arbitrary child-process output are excluded. Failures must
 not require users to install developer tools or manually kill guessed processes.
 
-To update, close OSII and run the newer full installer. Uninstall removes the
-application and preserves library/configuration data. Keep backups and older
+Signed betas check their release feed and offer to install the next update.
+Manual pilots update by closing OSII and replacing the app with the newer
+full package. Uninstall preserves library and configuration data. See
+[beta updates and corporate setup](standalone-updates.md). Keep backups and older
 installers. Binary rollback is supported only while data formats remain
 compatible; it never reverses a migration.
 
@@ -189,4 +196,4 @@ cold/warm startup times and idle memory. Signing and this acceptance record are
 required before publishing a broad-release artifact. Pilots remain clearly
 labeled. Publish the full installer, `SHA256SUMS.txt` and `validation.json` as
 versioned GitHub Release assets; the identical files can be copied to an
-approved internal file share. No automatic updater or registry is involved.
+approved internal file share. See the [beta release instructions](standalone-updates.md#publish-a-beta-to-github-releases) for updater-enabled packages.
