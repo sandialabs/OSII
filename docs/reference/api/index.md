@@ -65,6 +65,11 @@ names and provenance to the version list without inline payloads. Versioned
 sidecar extraction artifacts include `relpath` for downloading via the existing
 artifact endpoint.
 
+`GET /api/objects/{file_id}/thumbnail` returns an embedded PNG, JPEG, or GIF
+preview from a modern Word, Excel, or PowerPoint package. It returns 404
+when a raster preview is unavailable. The dashboard can use saved text for
+those tiles.
+
 ### Scopes
 
 - `GET /api/scopes/root`
@@ -145,7 +150,7 @@ in the JSON response.
 `POST /api/runs` queues the selected paths with a lightweight preview instead
 of rereading every original to repeat that plan. The worker owns content hashes
 and extraction; slow source-folder access during queueing does not block API
-health or Queue & activity requests. Completed Intake/library runs with failed
+health or Queue requests. Completed Intake/library runs with failed
 or partially processed files also accept `retry`: successful files stay complete,
 failed files return to pending, and the same durable job is requeued. Successful
 extraction versions on partial files are retained when their content identity
@@ -153,6 +158,20 @@ still matches. Recovered files are included when embedding membership is rebuilt
 existing chunk/vector checkpoints are preserved. Retrying an
 embedding failure retains its existing embedding-only behavior. Fully successful
 and cancelled runs remain terminal.
+
+`GET /api/queue` returns a paged view of durable processing history. For intake
+and index runs, it returns one row per file, plus a rollup for a recorded folder
+tree, destination collection, or full index rebuild. A scoped tool produces one
+row for the target scope. `query`, `kind`, `disposition`, `sort`, and `descending`
+filter and sort before `offset` and `limit` are applied. Rows include stage
+status, recorded processors, a run ID, and permitted run controls. Diagnostics
+and logs are available on the existing run endpoint. Set `disposition=paused`
+to find rows waiting for a run to resume. Text search also matches row status.
+
+`POST /api/embeddings/build` optionally accepts 1–10,000 `file_ids` with saved
+text. It queues incremental embeddings for those files with the configured
+model and preserves other vectors. Omitting `file_ids` keeps the full rebuild
+behavior and the legacy polling alias.
 
 ### Bounded file discovery and selection
 
@@ -169,6 +188,16 @@ snapshots of a changing directory. `410` requests reopening an expired cursor;
 explicitly deleting its cursor stops its isolated reader. Eight browsers may be
 open at once; a new request is rejected rather than evicting another user's cursor.
 A kernel-blocked filesystem call can still need OS/mount recovery.
+
+Folder-tree intake previews a single folder with `POST /api/resolve` and
+`source_tree`. The dashboard uses `metadata_only: true` and bounds the preview
+by file count and total size. Discovery skips symbolic links and OSII's own
+artifact and configuration directories.
+It submits the reviewed file paths to `POST /api/runs` with the optional
+`source_tree` path. Core verifies every submitted file belongs to that tree.
+The sidecar run records `selection.source_tree` and retains the original folder
+paths. An optional `collection` object with a `name` groups the files from
+the run in Collections.
 
 `POST /api/volume/selections` retains filter-based selection and adds optional
 `entry_ids` (1–10,000 IDs). Explicit selection requires `filters.source_id`, cannot
@@ -270,7 +299,10 @@ Example response:
 GET /api/scopes/folders
 ```
 
-This returns a flat catalog of folder scope descriptors.
+This returns a flat catalog of folder scope descriptors. Folder paths are
+relative to the source root. `source_namespace` is the source root's folder name,
+the first segment of stored source relpaths; it is the name only, never the
+host path.
 
 Example response:
 
@@ -284,7 +316,8 @@ Example response:
       "path": "",
       "label": "root-folder"
     }
-  ]
+  ],
+  "source_namespace": "source"
 }
 ```
 
@@ -1115,8 +1148,8 @@ not create a job or change queued/running work.
 
 `GET /api/admin/processor-settings/startup` returns `path` and `processors`
 with service `id`, `processor_id`, `display_name`, manifest `schema`, saved
-`config`, and `environment_overrides` (names only). Modules without startup
-fields are omitted. `PUT /api/admin/processor-settings/startup/{service_id}`
+`config`, `environment_overrides` (names only), and optional `credential`
+with `present` and `writable` flags. `PUT /api/admin/processor-settings/startup/{service_id}`
 accepts `{"config": {...}}`, validates against the manifest, and saves under
 `[processor_startup.<service-id>]`. It returns `restart_required: true`; it does
 not restart or interrupt the service. Unsupported services return 404, invalid
@@ -1124,6 +1157,10 @@ settings return 422. The launcher rereads the file for each service start, with
 explicit environment overrides taking precedence. Existing
 `/api/admin/processor-settings/{processor_name}` remains the per-request settings
 API, independent of lifecycle settings.
+
+`PUT /api/admin/processor-settings/startup/{service_id}/credential` accepts an
+`api_key` for the credential declared by that module's manifest. It returns
+`credential_present` after saving to the writable local credential store.
 
 `processors.toml` replaces the old filename `tools.toml`. The first load copies
 valid legacy settings when the new file is absent, then removes the migrated file;
@@ -1179,7 +1216,7 @@ without renaming stable provider IDs, defaults, credentials, or processor bindin
 
 - `GET /api/processing-flows` lists built-in and saved named flows, routing order,
   method choices, fingerprint, and any matching sample-test report.
-- `PUT /api/processing-flows/{id}` saves `name`, ordered `routes`,
+- `PUT /api/processing-flows/{id}` saves `name`, `description`, ordered `routes`,
   `synthesizer_name`, `enricher_name`, `chunk_size`, and `chunk_overlap` in
   `processors.toml`. Route validation enforces declared input types. Tests are
   invalidated on edits. The bundled and advanced-OCR flows can be customized.
@@ -1197,6 +1234,11 @@ without renaming stable provider IDs, defaults, credentials, or processor bindin
   repeat model preflight while queueing. Older callers and explicit flags remain
   compatible when no flow ID is supplied. Runtime provider outages can still fail
   work; existing retries preserve completed phases and vectors.
+- Local intake updates per-file `steps` and `text_ready` after saving text.
+  During processing, `indexing_progress` can include `running_file_ids` and
+  `completed_file_ids` while other stages are still active. Use
+  `POST /api/runs/{id}/retry-reading`, `retry-synthesis`, `retry-enrichment`,
+  or `retry-embeddings` to resume a failed local stage.
 - `POST /api/resolve` accepts `metadata_only: true` for lightweight file previews
   without hashing originals, resolving processor rules, or invoking models.
 - `POST /api/collections/{id}/process` accepts `processing_flow_id` and `mode`

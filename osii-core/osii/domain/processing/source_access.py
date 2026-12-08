@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from pathlib import PureWindowsPath
 
+from osii.domain.storage.filesystem import filesystem_path, resolve_path
+
 from .pathing import path_within
 
 MOUNTED_FOLDER_HELP = (
@@ -22,7 +24,6 @@ def resolve_intake_path(
 ) -> Path:
     """Resolve only an explicitly requested location and report access failures."""
     cleaned = str(raw or "").strip().strip('"').strip("'")
-    source_root = source_root.resolve()
     path = Path(cleaned).expanduser() if cleaned else source_root
     if filesystem_mode == "mounted" and cleaned and host_root:
         # The dashboard shows host paths; the API and worker use the mounted path.
@@ -37,13 +38,15 @@ def resolve_intake_path(
                     raise PermissionError(MOUNTED_FOLDER_HELP)
     if not path.is_absolute():
         path = source_root / path
-    path = path.resolve()
+    path = resolve_path(path)
     if filesystem_mode == "mounted" and not any(
         path_within(root, path) for root in (source_root, upload_root)
     ):
         raise PermissionError(MOUNTED_FOLDER_HELP)
-    if not path.exists():
-        raise FileNotFoundError(f"Folder or file not found: {cleaned or path}")
+    try:
+        filesystem_path(path).stat()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Folder or file not found: {cleaned or path}") from exc
     return path
 
 

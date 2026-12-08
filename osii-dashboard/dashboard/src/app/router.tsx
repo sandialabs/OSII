@@ -16,6 +16,7 @@ const CollectionWikisPage = lazy(() => import("../features/collections/pages/Col
 const ProcessorDetailsPage = lazy(() => import("../features/admin/pages/ProcessorDetailsPage").then(m => ({ default: m.ProcessorDetailsPage })));
 const RunDetailsPage = lazy(() => import("../features/queue/pages/RunDetailsPage").then(m => ({ default: m.RunDetailsPage })));
 const AdvancedQueuePage = lazy(() => import("../features/queue/pages/QueuePage").then(m => ({ default: m.AdvancedQueuePage })));
+const ProcessingFlowPage = lazy(() => import("../features/admin/components/ProcessingFlows").then(m => ({ default: m.ProcessingFlowPage })));
 const FilePage = lazy(() => import("../features/files/pages/FilePage").then(m => ({ default: m.FilePage })));
 const ScopeProcessorPage = lazy(() => import("../features/files/pages/ProcessPages").then(m => ({ default: m.ScopeProcessorPage })));
 
@@ -49,8 +50,8 @@ export function AppRouter() {
         <Route path="/admin/processors/:processorId" element={<ToolBoundary key="processor"><ProcessorDetailsPage /></ToolBoundary>} />
         <Route path="/admin/processors/registered/:registrationId" element={<ToolBoundary key="processor-registration"><ProcessorDetailsPage /></ToolBoundary>} />
         <Route path="/intake/advanced" element={<ToolBoundary key="advanced-intake"><AdvancedQueuePage /></ToolBoundary>} />
+        <Route path="/admin/processing-flows/:flowId" element={<ToolBoundary key="processing-flow"><ProcessingFlowPage /></ToolBoundary>} />
         <Route path="/intake/runs/:runId" element={<ToolBoundary key="run"><RunDetailsPage /></ToolBoundary>} />
-        <Route path="/queue" element={<Navigate to="/intake" replace />} />
         <Route path="/home" element={<Navigate to="/" replace />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

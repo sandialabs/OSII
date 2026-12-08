@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Link, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Link, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import { Link as RouterLink } from "react-router-dom";
 import type { LibraryMetadataOverview, LibraryMetadataSource } from "../../api/types";
@@ -17,26 +17,27 @@ const processorNames: Record<string, string> = {
   "openai.synthesizer": "OpenAI-compatible synthesis",
   "ollama.synthesizer": "Ollama synthesis",
 };
+type MetadataRow = LibraryMetadataOverview["document_fields"][keyof typeof fieldNames]["rows"][number];
 
-function sourceLabel({kind, processor}: LibraryMetadataSource) {
+function sourceLabel({ kind, processor }: LibraryMetadataSource) {
   if (kind === "file") return "File metadata";
   if (kind === "edited") return "Edited";
-  if (kind === "ai") return "AI · " + processorLabel(processor);
+  if (kind === "ai") return "Inferred · " + (processor ? processorNames[processor] ?? processor : "Process unrecorded");
   return "Source unrecorded";
-}
-
-function processorLabel(processor: string | null) {
-  return processor ? processorNames[processor] ?? processor : "Process unrecorded";
 }
 
 export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadataOverview; fileCount: number }) {
   const [field, setField] = useState<keyof typeof fieldNames>("author");
   const [query, setQuery] = useState("");
-  const [help, setHelp] = useState(false);
+  const [dialog, setDialog] = useState<"help" | MetadataRow | null>(null);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [visibleLocations, setVisibleLocations] = useState(PAGE_SIZE);
   const facet = data.document_fields[field];
   const matching = facet.rows.filter(row => row.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const shown = matching.slice(0, visible);
+  const includesInferred = shown.some(row => row.sources?.some(source => source.kind === "ai"));
+  const selected = dialog === "help" ? null : dialog;
+  const sources = selected?.sources ?? (selected ? [{ kind: "unknown" as const, processor: null, count: selected.count }] : []);
   const rowStyle = { py: 0.65, borderBottom: 1, borderColor: "divider" };
 
   return (
@@ -67,9 +68,12 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
 
       <Paper component="section" variant="outlined" aria-labelledby="library-metadata-title" sx={{ p: 1.5, minWidth: 0 }}>
         <Stack spacing={1}>
-          <Stack direction="row" alignItems="center" spacing={0.5}>
-            <Typography id="library-metadata-title" component="h3" variant="subtitle1" fontWeight={700}>Document metadata</Typography>
-            <IconButton size="small" aria-label="About metadata sources" onClick={() => setHelp(true)}><HelpOutlineIcon fontSize="small" /></IconButton>
+          <Stack>
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <Typography id="library-metadata-title" component="h3" variant="subtitle1" fontWeight={700}>Document metadata</Typography>
+              <IconButton size="small" aria-label="About metadata sources" onClick={() => setDialog("help")}><HelpOutlineIcon fontSize="small" /></IconButton>
+            </Stack>
+            {includesInferred && <Typography variant="caption" color="text.secondary">Includes AI-inferred values</Typography>}
           </Stack>
           <Stack direction="row" alignItems="center" flexWrap="wrap" spacing={1} useFlexGap>
             <TextField select size="small" label="Group by" value={field}
@@ -82,22 +86,14 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
           <Typography variant="caption" role="status" color="text.secondary">
             {facet.recorded_count.toLocaleString()} of {fileCount.toLocaleString()} files with a value
           </Typography>
-          {matching.slice(0, visible).map(row => (
-            <Stack key={row.label} direction="row" spacing={1} justifyContent="space-between" sx={rowStyle}>
-              <Stack spacing={0.5} minWidth={0}>
-                <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{row.label}</Typography>
-                <Stack direction="row" flexWrap="wrap" spacing={0.5} useFlexGap>
-                  {(row.sources ?? [{ kind: "unknown", processor: null, count: row.count }] as LibraryMetadataSource[]).map(source => (
-                    <Chip key={JSON.stringify([source.kind, source.processor])}
-                      size="small" variant="outlined" color={source.kind === "ai" ? "info" : "default"}
-                      label={sourceLabel(source) + (source.count === row.count ? "" : " · " + source.count.toLocaleString())}
-                      title={source.processor ?? undefined}
-                      sx={{ maxWidth: "100%", height: "auto", "& .MuiChip-label": { whiteSpace: "normal", overflowWrap: "anywhere" } }} />
-                  ))}
-                </Stack>
-              </Stack>
+          {shown.map(row => (
+            <ButtonBase key={row.label} onClick={() => setDialog(row)} aria-haspopup="dialog"
+              aria-label={`${row.label}, ${row.count.toLocaleString()} ${row.count === 1 ? "file" : "files"}, view sources`}
+              sx={{ ...rowStyle, gap: 1, justifyContent: "space-between", textAlign: "left",
+                "&:hover, &.Mui-focusVisible": { bgcolor: "action.hover" } }}>
+              <Typography variant="body2" sx={{ overflowWrap: "anywhere", minWidth: 0 }}>{row.label}</Typography>
               <Typography variant="body2" color="text.secondary">{row.count.toLocaleString()}</Typography>
-            </Stack>
+            </ButtonBase>
           ))}
           {!matching.length && <Typography variant="body2" color="text.secondary">
             {query ? "No matching values." : "No values saved yet."}
@@ -108,16 +104,22 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
           </Typography>}
         </Stack>
       </Paper>
-      <Dialog open={help} onClose={() => setHelp(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Metadata sources</DialogTitle>
+      <Dialog open={dialog !== null} onClose={() => setDialog(null)} fullWidth maxWidth="xs" aria-labelledby="metadata-sources-title">
+        <DialogTitle id="metadata-sources-title">{selected ? `Sources for ${selected.label}` : "Metadata sources"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={1}>
-            <Typography><strong>Edited</strong> values come from a saved correction. <strong>File metadata</strong> comes from properties recorded during extraction.</Typography>
-            <Typography><strong>AI</strong> identifies a saved suggestion and names the process that produced it. For example, a model reads the extracted text to suggest an agency or a document type such as report, memo, or article.</Typography>
-            <Typography>Analyze Library reads the saved values. Document types that differ only by capitalization are counted together.</Typography>
-          </Stack>
+          {selected ? <Stack spacing={1}>
+            {sources.map(source => (
+              <Stack key={JSON.stringify([source.kind, source.processor])} direction="row" spacing={1} justifyContent="space-between">
+                <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{sourceLabel(source)}</Typography>
+                <Typography variant="body2" color="text.secondary">{source.count.toLocaleString()}</Typography>
+              </Stack>
+            ))}
+          </Stack> : <Stack spacing={1}>
+            <Typography variant="body2">Select a value to see how many files share it and which processes supplied it.</Typography>
+            <Typography variant="body2"><strong>Edited</strong> values come from saved corrections. <strong>File metadata</strong> comes from properties recorded during extraction. <strong>Inferred</strong> values are suggestions saved by Suggest metadata or AI synthesis.</Typography>
+          </Stack>}
         </DialogContent>
-        <DialogActions><Button onClick={() => setHelp(false)}>Close</Button></DialogActions>
+        <DialogActions><Button onClick={() => setDialog(null)}>Close</Button></DialogActions>
       </Dialog>
     </Box>
   );

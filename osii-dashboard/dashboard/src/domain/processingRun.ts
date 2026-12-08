@@ -30,6 +30,20 @@ export function runStatusLabel(run: ProcessingRun): string {
   return run.status === "done" && runHasFailures(run) ? "Completed with issues" : processingStatus(run.status);
 }
 
+export function intakeStageCounts(run: ProcessingRun) {
+  if (!["intake", "library"].includes(run.workflow ?? "") || !run.items?.length) return [];
+  const count = (stage: string) => run.items?.filter(item => ["done", "reused"].includes(item.steps?.[stage] ?? "")).length ?? 0;
+  const total = run.total ?? run.items.length;
+  const groups = [
+    { label: "Readable", completed: count("source") },
+    { label: "Text saved", completed: run.items.filter(item => item.text_ready ?? Boolean(item.extraction_variant_id)).length },
+  ];
+  if (run.operations?.synthesize) groups.push({ label: "Summarized", completed: count("synthesizer") });
+  if (run.operations?.enrich) groups.push({ label: "Enriched", completed: count("enricher") });
+  if (run.operations?.embed) groups.push({ label: "Embedded", completed: run.indexing_progress?.completed_documents ?? run.indexing_file_ids?.length ?? 0 });
+  return groups.map(group => ({ ...group, total }));
+}
+
 export function runReport(run: ProcessingRun, logs = run.logs) {
   return {
     run_id: run.id, queue_job_id: run.queue_job_id, status: run.status, control_state: run.control_state,
@@ -52,14 +66,65 @@ export function recordedFileStages(run: ProcessingRun, item: RunFile, indexingFi
     enricher: item.enrichment_error ? "error" : item.enrichment ? "done" : undefined,
   };
   const indexFailure = item.file_id ? run.indexing_progress?.failures?.[item.file_id] : undefined;
-  const embedding = indexFailure ? "error"
-    : run.indexing_status === "done" && item.file_id && indexingFiles.has(item.file_id) ? "done" : undefined;
+  const noText = item.status === "metadata_only" || (item.status === "error" && item.text_ready !== true && !item.extraction_variant_id);
+  const embedding = indexFailure ? "error" : item.file_id && (
+    run.indexing_progress?.running_file_ids?.includes(item.file_id) ? "running"
+      : run.indexing_progress?.completed_file_ids?.includes(item.file_id)
+        || (run.indexing_status === "done" && indexingFiles.has(item.file_id)) ? "done"
+        : item.text_ready && run.operations?.embed ? "queued" : undefined
+  );
   const stages = [
     { label: "Check source", processor: "Core file reader", status: steps.source === "error" ? "error" : undefined },
     { label: "Read text", processor: item.extractor, status: steps.extraction },
-    { label: "Summarize", processor: item.synthesizer, status: steps.synthesizer },
-    { label: "Enrich", processor: item.enricher, status: steps.enricher },
-    { label: "Embed", processor: item.embedder ?? run.embedding_target?.provider, status: steps.embedding ?? embedding },
+    { label: "Summarize", processor: item.synthesizer, status: steps.synthesizer ?? (noText && run.operations?.synthesize ? "skipped" : undefined) },
+    { label: "Enrich", processor: item.enricher, status: steps.enricher ?? (noText && run.operations?.enrich ? "skipped" : undefined) },
+    { label: "Embed", processor: item.embedder ?? run.embedding_target?.provider, status: steps.embedding ?? embedding ?? (noText && run.operations?.embed ? "skipped" : undefined) },
   ];
   return stages.flatMap(({ label, processor, status }) => status ? [{ label, processor, status }] : []);
+}
+
+export function filesNeedingAttention(runs: ProcessingRun[]): RunFile[] {
+  const ordered = [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const files = new Map<string, { item: RunFile; failures: Set<string> }>();
+  const pathsById = new Map<string, string>();
+  for (const run of ordered) {
+    for (const item of run.items ?? []) {
+      if (item.file_id && item.path) pathsById.set(item.file_id, item.path);
+    }
+  }
+  for (const run of ordered) {
+    const indexed = new Set(run.indexing_file_ids);
+    for (const item of run.items ?? []) {
+      const path = item.path || pathsById.get(item.file_id ?? "");
+      const key = path || item.file_id;
+      if (!key) continue;
+      const state = files.get(key) ?? { item: { ...item, path }, failures: new Set<string>() };
+      if (path) state.item = { ...item, path };
+      const stages = recordedFileStages(run, item, indexed);
+      for (const stage of stages) {
+        if (["error", "partial"].includes(stage.status)) state.failures.add(stage.label);
+        if (["done", "reused"].includes(stage.status)) state.failures.delete(stage.label);
+      }
+      if (stages.some(stage => ["error", "partial"].includes(stage.status))) {
+        state.failures.delete("File processing");
+      } else if (item.status === "done" || item.status === "metadata_only") {
+        state.failures.delete("File processing");
+      } else if (item.status === "error" || item.status === "partial"
+        || (run.status === "error" && ["pending", "queued", "running"].includes(item.status))) {
+        state.failures.add("File processing");
+      }
+      if (item.steps?.source === "done") state.failures.delete("Check source");
+      files.set(key, state);
+    }
+  }
+  return [...files.values()].filter(state => state.failures.size).map(state => state.item);
+}
+
+export function runFilesForNewQueue(run: ProcessingRun): RunFile[] {
+  const failed = new Set(failedRunFiles(run));
+  return (run.items ?? []).filter(item => item.path && (
+    failed.has(item)
+    || (item.file_id && run.indexing_progress?.failures[item.file_id])
+    || (run.status === "error" && ["pending", "queued", "running"].includes(item.status))
+  ));
 }

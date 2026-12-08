@@ -304,6 +304,7 @@ class PostgresWorkflow:
             "chunk_overlap",
             "context",
             "collection_id",
+            "source_tree",
             "expected_file_ids",
             "rebuild_embeddings",
         }

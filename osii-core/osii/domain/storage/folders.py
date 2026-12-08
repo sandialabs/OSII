@@ -41,8 +41,22 @@ def write_folder_manifest(
     subfolders: list[dict],
     stats: dict | None = None,
     entrypoints: dict | None = None,
+    *,
+    preserve_members: bool = False,
 ) -> Path:
     path = folder_manifest_path(osii_store, folder_id)
+    if preserve_members and path.is_file():
+        previous = tomllib.loads(path.read_text(encoding="utf-8"))
+        current_count = len(docs)
+        docs = list({item["source_relpath"]: item for item in [*previous.get("docs", []), *docs]}.values())
+        subfolders = list({item["folder_id"]: item for item in [*previous.get("subfolders", []), *subfolders]}.values())
+        if stats:
+            stats = {**stats, "file_count": len(docs), "subfolder_count": len(subfolders)}
+            if len(docs) > current_count:
+                stats.pop("total_bytes", None)
+                stats.pop("latest_mtime_utc", None)
+        if docs:
+            entrypoints = {"recommended_file_ids": [doc["file_id"] for doc in docs[:3]]}
 
     payload = {
         "node": {

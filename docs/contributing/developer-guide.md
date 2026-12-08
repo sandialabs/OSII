@@ -32,6 +32,8 @@ The main repository boundaries are:
 
 ## Common contribution paths
 
+For intake and worker changes, see [intake queue reliability](queue-reliability.md).
+
 ### Core extraction
 
 Read the [extraction architecture](../concepts/extraction.md), then inspect

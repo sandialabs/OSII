@@ -1,7 +1,7 @@
 {
   "name": "osii-standalone",
   "productName": "OSII Standalone",
-  "version": "0.1.0",
+  "version": "0.1.7",
   "description": "Local document intelligence with portable evidence and optional AI",
   "private": true,
   "main": "main.cjs",
@@ -12,9 +12,12 @@
     "smoke": "node tests/smoke.cjs",
     "package:windows": "electron-builder --win nsis --x64 --publish never",
     "package:pilot": "electron-builder --win nsis --x64 --publish never -c.win.forceCodeSigning=false",
-    "package:mac-pilot": "electron-builder --mac dmg --arm64 --publish never"
+    "package:mac-pilot": "electron-builder --mac dmg --arm64 --publish never",
+    "package:updates": "node package-updates.cjs"
   },
+  "dependencies": {"electron-updater": "6.8.12"},
   "devDependencies": {
+    "js-yaml": "4.3.2",
     "electron": "45.3.4",
     "electron-builder": "26.18.0",
     "playwright-core": "1.65.1"
@@ -23,9 +26,14 @@
     "appId": "org.osii.standalone",
     "productName": "OSII Standalone",
     "asar": true,
+    "publish": null,
     "beforePack": "./verify-package.cjs",
-    "files": ["main.cjs", "preload.cjs", "runtime-client.cjs", "welcome.html", "welcome.css", "welcome.js", "package.json"],
-    "extraResources": [{"from": "resources/runtime/osii-runtime", "to": "runtime"}],
+    "afterPack": "./sign-runtime.cjs",
+    "files": ["main.cjs", "preload.cjs", "runtime-client.cjs", "updates.cjs", "welcome.html", "welcome.css", "welcome.js", "package.json"],
+    "extraResources": [
+      {"from": "resources/runtime/osii-runtime", "to": "runtime"},
+      {"from": "../docs/operations/standalone-updates.md", "to": "OSII-Setup-and-Updates.txt"}
+    ],
     "directories": {"output": "../release/standalone"},
     "artifactName": "OSII-Standalone-Setup.${ext}",
     "win": {"target": [{"target": "nsis", "arch": ["x64"]}], "icon": "icon.ico", "forceCodeSigning": true, "signAndEditExecutable": true},

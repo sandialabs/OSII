@@ -4,7 +4,8 @@ import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
 import BuildOutlined from "@mui/icons-material/BuildOutlined";
 import AutoStoriesOutlined from "@mui/icons-material/AutoStoriesOutlined";
 import ManageSearchOutlined from "@mui/icons-material/ManageSearchOutlined";
-import { CREATE_WIKI_PATH, READ_FILES_PATH, SEARCH_INDEX_PATH, SUGGEST_METADATA_PATH, SUMMARIZE_FILE_PATH } from "../utils/routes";
+import ViewListOutlined from "@mui/icons-material/ViewListOutlined";
+import { CREATE_WIKI_PATH, QUEUE_ACTIVITY_PATH, READ_FILES_PATH, SEARCH_INDEX_PATH, SUGGEST_METADATA_PATH, SUMMARIZE_FILE_PATH } from "../utils/routes";
 import { sharedNavigation } from "./layout/workbenchNavigation";
 import type { NavigationItem } from "./layout/WorkbenchLayout";
 export type WorkbenchTool = NavigationItem & { path: string; Page: ComponentType; navigation?: boolean };
@@ -26,6 +27,8 @@ export const workbenchTools: readonly WorkbenchTool[] = [
   ...sharedNavigation.map(item => ({ ...item, Page: pages[item.id] })),
   { id: "intake", path: "/intake", label: "Intake & Setup", group: "start", icon: MoveToInboxOutlined,
     Page: lazy(() => import("../features/queue/pages/QueuePage").then(m => ({ default: m.QueuePage }))) },
+  { id: "queue", path: QUEUE_ACTIVITY_PATH, label: "Queue", group: "start", icon: ViewListOutlined,
+    Page: lazy(() => import("../features/queue/pages/QueueActivityPage").then(m => ({ default: m.QueueActivityPage }))) },
   { id: "setup", path: "/admin/processors", label: "Advanced setup", group: "setup", icon: SettingsOutlined, navigation: false,
     Page: lazy(() => import("../features/admin/pages/ProcessorsPage").then(m => ({ default: m.ProcessorsPage }))) },
   { id: "tools", path: "/tools", label: "Toolbox", group: "tools", icon: BuildOutlined,

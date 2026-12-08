@@ -2,6 +2,7 @@ import mimetypes
 from pathlib import Path
 from osii.domain.processing.pathing import source_relpath
 
+from osii.domain.storage.filesystem import display_path, filesystem_path
 from osii.domain.storage.ids import compute_file_id
 from osii.domain.storage.objects import (
     append_manifest_record,
@@ -20,7 +21,7 @@ def guess_mime(path: Path) -> str:
 
 
 def init_doc_context(source_path: Path, data_volume_root: Path, *, file_id: str | None = None) -> dict:
-    src = source_path.resolve()
+    src = filesystem_path(source_path).resolve()
     if not src.exists() or not src.is_file():
         raise FileNotFoundError(f"Source file not found: {src}")
 
@@ -56,7 +57,7 @@ def initialize_bundle(
         size_bytes=doc_ctx["size_bytes"],
         mtime_utc=doc_ctx["mtime_utc"],
         sha256_hex=doc_ctx["sha256_hex"],
-        extra_meta={"source_path": str(doc_ctx["src"])},
+        extra_meta={"source_path": str(display_path(doc_ctx["src"]))},
         birthtime_utc=doc_ctx.get("birthtime_utc"),
     )
 
@@ -188,7 +189,7 @@ def persist_artifact(
 
 def build_result_dict(doc_ctx: dict, error: str | None = None) -> dict:
     return {
-        "src": str(doc_ctx["src"]),
+        "src": str(display_path(doc_ctx["src"])),
         "file_id": doc_ctx["file_id"],
         "source_relpath": doc_ctx["source_relpath"],
         "osii_rel": str((Path("objects") / doc_ctx["file_id"]).as_posix()),

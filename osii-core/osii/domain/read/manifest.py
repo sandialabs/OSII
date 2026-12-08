@@ -1,11 +1,12 @@
 import json
 from pathlib import Path
 
+from osii.domain.storage.filesystem import filesystem_path
 from osii.domain.storage.store import manifest_jsonl_path, object_dir
 
 
 def list_manifest_records(osii_store: Path, file_id: str) -> list[dict]:
-    path = manifest_jsonl_path(osii_store, file_id)
+    path = filesystem_path(manifest_jsonl_path(osii_store, file_id))
     if not path.exists():
         return []
 

@@ -5,6 +5,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 
+from osii.domain.storage.filesystem import display_path, filesystem_path, path_length_help
+
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 
 from osii.domain.processing.intake import (
@@ -50,6 +52,9 @@ def update_intake_defaults(payload: dict):
 def _safe_upload_name(filename: str | None) -> str:
     name = Path(filename or "upload.bin").name
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
+    if len(safe) > 160:
+        suffix = Path(safe).suffix[:24]
+        safe = Path(safe).stem[:160 - len(suffix)] + suffix
     return safe or "upload.bin"
 
 
@@ -67,7 +72,19 @@ def resolve_requested_path(request: Request, raw: str | None) -> Path:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=f"Cannot open this location: {exc}") from exc
+        raise HTTPException(status_code=422, detail=f"Cannot open this location: {path_length_help(exc) or exc}") from exc
+
+
+def folder_tree(request: Request, raw: str) -> tuple[Path, tuple[Path, ...]]:
+    from osii.configuration import config_directory
+
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(422, "Choose a folder for this Intake run.")
+    path = resolve_requested_path(request, raw)
+    managed = (request.app.state.osii_root, config_directory())
+    if not filesystem_path(path).is_dir() or any(path.is_relative_to(root) for root in managed):
+        raise HTTPException(422, "Choose a document folder outside OSII's application data and settings.")
+    return path, managed
 
 
 @router.get("/intake/readiness")
@@ -203,12 +220,13 @@ def browse(
     data_volume_root = shared_root.parent.resolve()
 
     current = resolve_requested_path(request, path)
-    if not current.is_dir():
+    folder = filesystem_path(current)
+    if not folder.is_dir():
         raise HTTPException(status_code=422, detail=f"Choose a folder, not a file: {current}")
 
     entries = []
     try:
-        children = sorted(current.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+        children = sorted(folder.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
     except OSError as exc:
         raise HTTPException(status_code=403, detail=f"OSII cannot read this folder: {current}. {exc}") from exc
 
@@ -226,11 +244,12 @@ def browse(
         except Exception:
             continue
 
+        logical_path = display_path(child)
         if is_file:
-            if path_within(shared_root, child):
-                rel_match = child.relative_to(shared_root).as_posix()
-            elif path_within(upload_root, child):
-                rel_match = child.relative_to(upload_root).as_posix()
+            if path_within(shared_root, logical_path):
+                rel_match = logical_path.relative_to(shared_root).as_posix()
+            elif path_within(upload_root, logical_path):
+                rel_match = logical_path.relative_to(upload_root).as_posix()
             else:
                 rel_match = child.name
 
@@ -257,7 +276,7 @@ def browse(
             {
                 "name": child.name,
                 "display": display_rel(child, shared_root, upload_root),
-                "path": str(child),
+                "path": str(logical_path),
                 "type": "folder" if is_dir else "file",
                 "size_bytes": size,
                 "processed": (
@@ -302,11 +321,16 @@ def resolve_queue(request: Request, payload: dict):
             )
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    shared_root = request.app.state.shared_volume_root.resolve()
-    upload_root = request.app.state.upload_originals_root.resolve()
+    shared_root = request.app.state.shared_volume_root
+    upload_root = request.app.state.upload_originals_root
 
     queue_paths = payload.get("queue_paths", [])
     include_subfolders = bool(payload.get("include_subfolders", True))
+    skipped_roots = ()
+    if payload.get("source_tree") is not None:
+        tree, skipped_roots = folder_tree(request, payload["source_tree"])
+        queue_paths = [str(tree)]
+        include_subfolders = True
     show_hidden = bool(payload.get("show_hidden", False))
 
     raw_include = payload.get("include_patterns", "")
@@ -325,13 +349,13 @@ def resolve_queue(request: Request, payload: dict):
     queue_items = []
     for raw in queue_paths:
         p = resolve_requested_path(request, raw)
-        if p.exists():
+        if filesystem_path(p).exists():
             queue_items.append(
                 {
                     "path": str(p),
                     "display": display_rel(p, shared_root, upload_root),
-                    "kind": "folder" if p.is_dir() else "file",
-                    "source": "shared" if path_within(shared_root, p) else "upload",
+                    "kind": "folder" if filesystem_path(p).is_dir() else "file",
+                    "source": "upload" if p.is_relative_to(upload_root) else "shared",
                 }
             )
 
@@ -347,6 +371,8 @@ def resolve_queue(request: Request, payload: dict):
             shared_root=shared_root,
             upload_root=upload_root,
             excluded_paths=payload.get("excluded_paths", []),
+            follow_file_links=not skipped_roots,
+            skipped_roots=skipped_roots,
         )
     except OSError as exc:
         raise HTTPException(status_code=503, detail=(
@@ -393,15 +419,16 @@ async def upload_files(
     """Copy one-off files into the upload volume for normal queue processing."""
     upload_root = request.app.state.upload_originals_root.resolve()
     max_bytes = int(os.getenv("OSII_UPLOAD_MAX_BYTES", str(250 * 1024 * 1024)))
-    upload_root.mkdir(parents=True, exist_ok=True)
+    filesystem_path(upload_root).mkdir(parents=True, exist_ok=True)
     uploaded = []
 
     for upload in files:
         safe_name = _safe_upload_name(upload.filename)
         target = upload_root / f"{uuid.uuid4().hex[:12]}-{safe_name}"
+        destination_path = filesystem_path(target)
         written = 0
         try:
-            with target.open("wb") as destination:
+            with destination_path.open("wb") as destination:
                 while chunk := await upload.read(1024 * 1024):
                     written += len(chunk)
                     if written > max_bytes:
@@ -410,8 +437,14 @@ async def upload_files(
                             detail=f"{safe_name} exceeds the upload limit of {max_bytes} bytes",
                         )
                     destination.write(chunk)
+        except OSError as exc:
+            destination_path.unlink(missing_ok=True)
+            message = path_length_help(exc)
+            if message:
+                raise HTTPException(status_code=422, detail=message) from exc
+            raise
         except Exception:
-            target.unlink(missing_ok=True)
+            destination_path.unlink(missing_ok=True)
             raise
         finally:
             await upload.close()
@@ -434,24 +467,26 @@ def test_intake_processors(request: Request, payload: dict):
     """Explicit tiny operation tests; no corpus reads or canonical writes."""
     import base64
     import pymupdf
-    from osii.processor_sdk import ProcessorClient, ExtractionRequest, DocumentInput, SynthesisRequest, ScopeInput, EnrichmentRequest
+    from osii.processor_sdk import (
+        DocumentInput, EmbeddingInput, EmbeddingRequest, EnrichmentRequest,
+        ExtractionRequest, ProcessorClient, ScopeInput, SynthesisRequest,
+    )
     from osii.processor_sdk.diagnostics import failure
     from osii.processors.remote import resolve_remote_processor, _model_context, _revoke_model_context
     from osii.domain.processor_settings import merged_processor_settings
     from osii.domain.processing.capability_readiness import embedding_readiness
 
     targets = payload.get("processors", [])
+    supported_kinds = {"extractor", "synthesizer", "enricher", "embedder"}
     if not isinstance(targets, list) or len(targets) > 8:
         raise HTTPException(422, "Test up to eight selected processors at a time")
     if any(not isinstance(target, dict) or not isinstance(target.get("name"), str)
-           or not target["name"] or target.get("kind") not in {"extractor", "synthesizer", "enricher"} for target in targets):
-        raise HTTPException(422, "Specify a registered extractor, synthesizer, or enricher")
+           or not target["name"] or target.get("kind") not in supported_kinds for target in targets):
+        raise HTTPException(422, "Specify a registered extractor, synthesizer, enricher, or embedder")
     results = []
     root = request.app.state.osii_root.resolve()
     for target in targets:
         name, kind = str(target.get("name", "")), target.get("kind")
-        if kind not in {"extractor", "synthesizer", "enricher"}:
-            raise HTTPException(422, "Unsupported processor test kind")
         context = None
         endpoint = None
         remote_environment = None
@@ -468,7 +503,16 @@ def test_intake_processors(request: Request, payload: dict):
             config = merged_processor_settings(root, name, {})
             if kind == "extractor":
                 extensions = descriptor.get("capabilities", {}).get("file_extensions", [])
-                extension = next((ext for ext in (".pdf", ".txt", ".csv", ".png") if ext in extensions or "*" in extensions), None)
+                allowed = target.get("extensions") or ["*"]
+                if not isinstance(allowed, list) or not all(isinstance(ext, str) for ext in allowed):
+                    raise ValueError("Test extensions must be a list of file suffixes")
+                extension = next((ext for ext in (".pdf", ".txt", ".csv", ".png")
+                                  if (ext in extensions or "*" in extensions) and (ext in allowed or "*" in allowed)), None)
+                if extension is None:
+                    # The tiny operation can still verify the endpoint when a
+                    # route uses formats with no bundled fixture.
+                    extension = next((ext for ext in (".pdf", ".txt", ".csv", ".png")
+                                      if ext in extensions or "*" in extensions), None)
                 if extension is None:
                     results.append({"processor": name, "endpoint": endpoint, "ok": None, "detail": "No supported synthetic input for this extractor; no operation was tested", "runtime": remote_environment})
                     continue
@@ -498,6 +542,12 @@ def test_intake_processors(request: Request, payload: dict):
                     config=config, model_context=context))
                 if not response.segments:
                     raise ValueError("Extractor returned no text for the test document")
+            elif kind == "embedder":
+                response = client.embed(EmbeddingRequest(request_id=request_id,
+                    inputs=[EmbeddingInput(id="sample", text="OSII endpoint test document.")],
+                    config=config, model_context=context))
+                if not response.vectors:
+                    raise ValueError("Embedder returned no vector for the test document")
             else:
                 operation = client.synthesize if kind == "synthesizer" else client.enrich
                 model = SynthesisRequest if kind == "synthesizer" else EnrichmentRequest
@@ -541,6 +591,9 @@ def save_processing_flow(request: Request, flow_id: str, payload: dict):
     name = payload.get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise HTTPException(422, "Enter a flow name (up to 120 characters)")
+    description = payload.get("description", "")
+    if not isinstance(description, str) or len(description) > 400:
+        raise HTTPException(422, "Enter a flow description of up to 400 characters")
     if not isinstance(payload.get("routes"), list) or not payload["routes"] or len(payload["routes"]) > 32:
         raise HTTPException(422, "Choose 1 to 32 file-type rules")
     errors, warnings = validate_routes({"routes": payload.get("routes")})
@@ -561,7 +614,7 @@ def save_processing_flow(request: Request, flow_id: str, payload: dict):
             raise HTTPException(422, "Select a synthesizer and enricher for all processes")
     settings = load_tools_config()
     settings.setdefault("processing_flows", {})[flow_id] = {key: payload[key] for key in (
-        "name", "routes", "synthesizer_name", "enricher_name", "chunk_size", "chunk_overlap") if key in payload}
+        "name", "description", "routes", "synthesizer_name", "enricher_name", "chunk_size", "chunk_overlap") if key in payload}
     settings.get("processing_flow_tests", {}).pop(flow_id, None)
     save_tools_config(settings)
     return {"flow": get_flow(request.app.state.osii_root.resolve(), flow_id), "warnings": warnings}
@@ -581,7 +634,8 @@ def test_processing_flow(request: Request, flow_id: str):
     for route in flow["routes"]:
         attempts = []
         for name in [route["extractor"], *route.get("fallbacks", [])]:
-            report = test_intake_processors(request, {"processors": [{"name": name, "kind": "extractor"}], "sample": "nist-cloud-definition"})
+            report = test_intake_processors(request, {"processors": [{"name": name, "kind": "extractor",
+                                                                        "extensions": route["extensions"]}], "sample": "nist-cloud-definition"})
             attempts.extend(report["results"])
         results.append({"step": "extract", "route": route["name"], "extensions": route["extensions"],
                         "ok": any(item["ok"] is True for item in attempts), "attempts": attempts})

@@ -161,25 +161,36 @@ def embedding_binding(root: Path) -> dict:
 def validate_embedding_binding(root: Path, payload: dict):
     if embedding_binding(root) != payload["embedding_binding"]:
         raise ValueError(
-            "This run's embedding connection changed. Restore it before retrying, or start a new rebuild."
+            "This run's embedding connection changed. Restore it before retrying, or start a new run."
         )
 
 
-def submit_full_index(
+def submit_index(
     root: Path,
     *,
     batch_size: int,
     chunking_method: str,
     chunk_size: int,
     chunk_overlap: int,
+    file_ids: list[str] | None = None,
 ) -> dict:
     from osii.domain.processing.jobs import create_run_record, save_run, enqueue_run
     from osii.domain.read.catalog import load_files_catalog
     from osii.domain.read.sidecar import SidecarLibraryReader
 
     reader = SidecarLibraryReader(root)
-    documents = {item["file_id"]: item for item in load_files_catalog(root)
-                 if reader.representation_path(item["file_id"]).is_file()}
+    if file_ids is None:
+        documents = {item["file_id"]: item for item in load_files_catalog(root)
+                     if reader.representation_path(item["file_id"]).is_file()}
+    else:
+        from osii.domain.read.docs import get_doc_meta
+
+        documents = {}
+        for file_id in file_ids:
+            meta = get_doc_meta(root, file_id)
+            if not meta or not reader.representation_path(file_id).is_file():
+                raise ValueError("Every selected file must have saved text before building embeddings.")
+            documents[file_id] = meta["file"]
     members = sorted(documents)
     binding = embedding_binding(root)
     paths = [root / "objects" / file_id for file_id in members]
@@ -190,11 +201,13 @@ def submit_full_index(
     for item, file_id in zip(run["items"], members):
         item["file_id"] = file_id
         item["source_relpath"] = documents[file_id].get("source_relpath")
+        if file_ids is not None:
+            item["status"] = "done"
     run.update(
         status="queued",
         control_state="running",
         workflow="library",
-        tool_label="Full index rebuild",
+        tool_label="Full index rebuild" if file_ids is None else "Embed selected files",
         file_processing_status="done",
         indexing_status="queued",
         indexing_file_ids=members,
@@ -205,7 +218,7 @@ def submit_full_index(
     enqueue_run(
         run["id"],
         {
-            "job_kind": "full_index",
+            "job_kind": "full_index" if file_ids is None else "selected_index",
             "osii_store": str(root),
             "build_embeddings": True,
             "embedding_model": binding["model"],
@@ -216,6 +229,6 @@ def submit_full_index(
             "chunk_size": chunk_size,
             "chunk_overlap": chunk_overlap,
         },
-        alias="embeddings:segments",
+        alias="embeddings:segments" if file_ids is None else None,
     )
     return run

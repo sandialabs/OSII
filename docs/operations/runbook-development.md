@@ -119,6 +119,13 @@ Runtime data defaults to `osii-data/`, separately from original documents.
 Configuration is in `osii-data/config/`. Preserve these directories and your
 `.env` when updating the checkout.
 
+On Windows, OSII can open long local and UNC source paths. Individual file
+and folder names still need to fit the filesystem's limits. For the local
+library, use a short runtime path such as `OSII_RUNTIME_DIR=C:/osii-data`.
+If you need to move existing runtime data, stop OSII first and move the library
+and queue database together. Saved selections still reference their original
+file paths. If those paths also changed, select the moved files in a new run.
+
 Sidecars are the default library store. [Optional local PostgreSQL](../reference/local-storage.md)
 uses the same startup commands, but requires explicit schema initialization and
 an explicit, non-destructive import to carry over existing sidecar data.
@@ -241,23 +248,26 @@ changing environment settings. Paths are checkout-relative; values are literal,
 without shell variable interpolation. This selects a configuration file, not a
 user account. OSII-local has no login.
 
-Use **Setup → Processing flows** to configure named reader/fallback chains,
-synthesis, and enrichment. **Test sample** uses the definition page (physical
-page 6) of the bundled text-layer NIST cloud-computing PDF and tiny text/model
-requests. It records endpoint diagnostics and a configuration fingerprint. Results open immediately with numbered steps and
-visible failures. Use **View errors** beside a flow to reopen its saved report,
-even after refreshing, and **Copy report** for full diagnostics.
-Changing the flow, models, or processor settings
-invalidates its displayed test result; passing a sample is not a future
-availability guarantee. Model-backed tests may use provider credits.
+Open a flow from **Setup → Processing flows** or **Advanced intake → Edit
+selected flow**. **Basic** reads native document text. **Intermediate** uses
+page-by-page Tesseract for scans and images. **Advanced** tries Banyan for PDF
+and image OCR, with native or Tesseract backup readers where applicable. Add
+a compatible registered vision model reader to an image rule when available.
+
+The flowchart shows allowed file types, the ordered readers, and the stages
+that use saved text. The first matching file-type rule wins. Save the flow,
+then use **Test sample** to check its processors on bundled inputs. **Results**
+reopens the report, and **Copy report** includes full diagnostics. Changing the
+flow, models, or processor settings invalidates the saved test result.
 
 Under **Setup → Processors**, expand the capability and open a processor’s
 details page. The processor descriptor supplies the processing settings.
-Installed modules can also expose startup settings and restart controls.
-Registered services show their endpoint, health and descriptor checks, and a
-model selectors when the processor declares a model requirement. Use **?** for the
-implementation or module manifest path. Register external Processor API services
-from the same Processors section.
+Readers list accepted file types, and model-backed processors offer compatible
+connected models. **Test** sends a small sample through the selected processor.
+Installed modules can expose upstream settings. For Banyan, open its
+processor page to enter the Nemotron endpoint, model, and API key. The key is
+saved to the same private credentials file used by model connections. Use **?**
+for the implementation or module manifest path.
 
 In **Intake & Setup**, connect and test an embedding model and a language
 model first. **Add documents** appears after both checks pass. **Process files**
@@ -266,9 +276,17 @@ steps for the selected files and opens the run report. Refreshing the page reads
 saved verification results. A changed model or key requires a new check and
 the file selection remains saved in the browser.
 
-**Browse files** opens the last folder you used. Choose **Locations** for
-shortcuts or paste a path into **Folder path**. Select files in the list and
-choose **Use files** to return to Intake.
+Use **Add folder tree** to bring in a folder and its subfolders. Browse
+**Locations** or paste a path into **Folder path**, then choose **Use folder and
+subfolders**. Name the collection to keep that set together in **Collections**,
+or leave the name blank. Repeat from any accessible local folder or mounted
+share. Each run keeps the reviewed set of paths and can process up to 10,000
+files or 1 GiB. Hidden entries and symbolic links are skipped.
+
+Use **Browse files** when you only need a few documents. The picker remembers
+the last folder and recent folder trees. If the last folder is unavailable,
+choose another **Location** or paste a new path. Originals remain in place,
+and **Browse** shows ingested folders and paths from the saved catalog.
 
 The standard flow reads a PDF's embedded text first and tries Tesseract if
 the native reader cannot extract text. PNG, JPEG, and TIFF go directly to
@@ -286,7 +304,7 @@ The archived Tika adapter requires a Java runtime and its own validation.
 Use **Advanced → Advanced intake** to choose a saved processing flow.
 **Advanced setup** contains the readiness checklist, sample tests, processor
 settings, and service diagnostics. Both intake workflows share the file
-selection and **Queue & activity**. Legacy API clients retain explicit
+selection. Monitor both workflows in **Queue**. Legacy API clients retain explicit
 operation flags and saved preset compatibility.
 
 Open **Toolbox** for a single task. **Read files** extracts text, **Create a
@@ -298,13 +316,26 @@ shared task such as wiki creation.
 To build the semantic index for the existing library, select **Build index**
 in Setup’s readiness steps or open **Toolbox → Search index**. The page shows
 saved-text coverage and the selected embedding model. It queues a full index
-build from saved text using the bundled flow’s chunk sizes and opens **Queue &
-activity** for progress. Intake continues to embed only the files you queue there.
+build from saved text using the bundled flow’s chunk sizes and opens **Queue**
+for progress. Intake continues to embed only the files you queue there.
 
 Use a collection's **Processing status** panel to process existing text or reread
 originals while preserving extraction history. Current semantic vectors depend
 on the selected embedding model; this panel reports read, synthesis, enrichment,
-and embedding coverage. Open a run in **Queue & activity** for a bookmarkable
+and embedding coverage.
+
+**Queue** shows pending, active, and historical work. Each intake run has a row
+per file, with a rollup for a selected folder tree or destination collection.
+A scope tool has one result row for its file, folder, collection, or library.
+Filter to **Needs attention** or sort a stage column to find failures.
+Filter to **Paused** and use **Resume** beside the row's status to continue a run.
+Open a row's **Actions** to see compatible processing steps and run controls,
+including supported retries. To start a new run for several files, select them
+and choose **Requeue** with a processing flow. **Queue action** also lets you
+pick a saved file or scope. A file embedding action uses saved text and the
+configured embedding model.
+
+Open a row in **Queue** for a bookmarkable
 report with failures first, the recorded file and processor steps, and retry or
 pause controls. **Copy run report** includes diagnostics and saved log lines.
 Open **Run log** when you need the timeline. Read generated products from
@@ -397,10 +428,17 @@ offline. Go to **Intake & Setup** to find and add new files from the drive.
 **Analyze Library** shows the configured source folder and the recorded folders
 that contain library files. Open a location to browse its saved entries. Group
 saved metadata by author, agency, document type, date, or title, and filter the
-values by name. Counts show how many files have a value. Labels identify edited
-fields, file properties saved during extraction, and AI suggestions with their
-producer. Document type describes the genre. Model-backed synthesis and
-**Suggest metadata** can infer it, along with agencies, from extracted text.
+values by name. Counts show how many files have a value. A single note flags
+when the displayed group includes AI-inferred values. Select a value to see
+counts for edits, embedded file properties, and inferences, with the processor
+named when it was recorded.
+
+To infer metadata for one file, open **Toolbox → Suggest metadata**. The default
+**Suggest document metadata** processor (`core.document-metadata`) reads the
+file's saved text. Model-backed synthesis can also infer metadata while
+generating a summary. [Document metadata contract](../reference/api/resource-model.md#document-metadata)
+
+Document type describes the genre, such as a report, memo, or article.
 Document type counts ignore capitalization. Embedded title and author are
 recorded by the native reader for PDF and supported Office files on extraction.
 Previously extracted files can show these properties once a reader has saved

@@ -91,7 +91,13 @@ def test_previewed_sidecar_deletion_keeps_source_and_invalidates_derived_data(
     source.write_bytes(b"source")
     collection_id = client.post("/api/collections", json={"name": "sensitive"}).json()["collection"]["id"]
     client.post(f"/api/collections/{collection_id}/members", json={"file_ids": [file_id]})
-    (temp_osii_root / "root.synth.txt").write_text("derived excerpt", encoding="utf-8")
+    from osii.domain.artifacts.products import publish_product, read_product, write_text_product
+    from osii.domain.storage.product_history import load_manifest
+
+    aggregate = temp_osii_root / "root.synth.txt"
+    artifact = temp_osii_root / "objects" / file_id / "enrichments" / "private.json"
+    write_text_product(temp_osii_root, aggregate, "derived excerpt")
+    publish_product(temp_osii_root, artifact, {"title": "derived document data"})
     embeddings = temp_osii_root / "embeddings" / "providers" / "test"
     embeddings.mkdir(parents=True, exist_ok=True)
     (embeddings / "segments.faiss").write_bytes(b"index")
@@ -116,6 +122,9 @@ def test_previewed_sidecar_deletion_keeps_source_and_invalidates_derived_data(
         },
     )
     assert deleted.status_code == 200
+    assert load_manifest(temp_osii_root, artifact) is None
+    assert load_manifest(temp_osii_root, aggregate) is None
+    assert read_product(temp_osii_root, aggregate)["data"] is None
     assert source.exists()
     assert not (temp_osii_root / "objects" / file_id).exists()
     assert not (temp_osii_root / "root.synth.txt").exists()

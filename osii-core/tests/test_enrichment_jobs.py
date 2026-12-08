@@ -18,6 +18,6 @@ def test_enrichment_job_queues_then_saves(client, temp_osii_root, sample_osii_ob
     result = batch_result(temp_osii_root, run["id"], "map-0")["result"]
     assert any(artifact["data"].get("artifact_type") == "table" for artifact in result["artifacts"])
     scope = {"scope_type": "object", "file_id": sample_osii_object["file_id"]}
-    published = read_product(product_path(temp_osii_root, scope, "keywords--stats_keywords.json"))
+    published = read_product(temp_osii_root, product_path(temp_osii_root, scope, "keywords--stats_keywords.json"))
     assert published["data"]["artifact_type"] == "table"
     assert published["data"]["rows"]

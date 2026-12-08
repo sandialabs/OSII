@@ -1,5 +1,6 @@
 // src/features/chat/components/ChatPanel.tsx
 import { useEffect, useMemo, useRef, useState } from "react";
+import { sourceLabel } from "../../../domain/citations";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { compareRag, getRagProfiles } from "../../../api/chat";
 import { RagProfileControls, RagRunDetails, RagComparisonPanel } from "./RagExperiments";
@@ -23,7 +24,6 @@ import SendOutlinedIcon from "@mui/icons-material/SendOutlined";
 import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
-import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
 import { useNavigate } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -159,6 +159,11 @@ export function ChatPanel({ scope }: ChatPanelProps) {
 
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<DisplayChatMessage[]>([]);
+  const conversation = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const pane = conversation.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [history, chatMutation.isPending]);
 
   const collectionQuery = useCollection(
     scope.scope_type === "collection" ? scope.collection_id : "",
@@ -301,203 +306,170 @@ export function ChatPanel({ scope }: ChatPanelProps) {
         )}
       </Stack>
 
-      <Card
-        sx={{
-          background:
-            "linear-gradient(135deg, rgba(20,184,166,0.10), rgba(6,182,212,0.05) 55%, rgba(255,255,255,1) 100%)",
-          borderColor: "rgba(20,184,166,0.18)",
-        }}
-      >
-        <CardContent>
+      <Box component="details">
+        <Box component="summary" sx={{ cursor: "pointer", fontSize: "0.875rem", fontWeight: 650 }}>Chat options</Box>
+        <Stack spacing={1} sx={{ pt: 1, maxHeight: 320, overflow: "auto" }}>
+          {profilesQuery.data && <RagProfileControls catalog={profilesQuery.data} selected={profileId}
+            onSelect={value => { epoch.current += 1; setProfileId(value); setHistory([]); setComparison(null); setComparisonError(""); chatMutation.reset(); }}
+            comparison={comparisonIds} onComparison={setComparisonIds} busy={busy}
+            onCompare={() => void handleCompare()} canCompare={Boolean(input.trim())} />}
+          {profilesQuery.error && <Alert severity="info">RAG experiment controls are unavailable: {profilesQuery.error.message}</Alert>}
+          {comparisonMutation.isPending && <Typography>Comparing selected modes…</Typography>}
+          {comparisonError && <Alert severity="error">{comparisonError}</Alert>}
+          {comparison && profilesQuery.data && <RagComparisonPanel value={comparison} catalog={profilesQuery.data} onDownload={downloadComparison} />}
+          <ScopeSuggestions scope={scope} mode="questions" onSelect={setInput} />
+          <RecentActivity
+            kind="chat_prompt"
+            entries={recentPrompts.entries}
+            onSelect={(entry) => setInput(entry.text)}
+            onDelete={recentPrompts.remove}
+            onClear={recentPrompts.clear}
+          />
+        </Stack>
+      </Box>
+
+      <Box ref={conversation} role="log" aria-label="Conversation" tabIndex={0}
+        sx={{ minHeight: 120, maxHeight: "min(55dvh, 700px)", overflowY: "auto", overflowWrap: "anywhere" }}>
+        {history.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            Ask a question about these files.
+          </Typography>
+        ) : (
           <Stack spacing={1.5}>
-            <Stack spacing={0.5}>
-              <Typography variant="subtitle1" fontWeight={700}>
-                Ask a grounded question
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Answers are grounded in the current scope and linked back to source evidence.
-              </Typography>
-            </Stack>
+            {history.map((message, index) => (
+              <Card key={`${message.role}-${index}`} variant="outlined">
+                <CardContent sx={{ py: 1.25 }}>
+                  <Stack spacing={0.75}>
+                    <Typography variant="caption" color="text.secondary">
+                      {message.role === "user" ? "You" : `Assistant · ${message.provider ?? "unknown provider"}${message.fallbackUsed ? " (fallback)" : ""}`}
+                    </Typography>
 
-            {profilesQuery.data && <RagProfileControls catalog={profilesQuery.data} selected={profileId}
-              onSelect={value => { epoch.current += 1; setProfileId(value); setHistory([]); setComparison(null); setComparisonError(""); chatMutation.reset(); }}
-              comparison={comparisonIds} onComparison={setComparisonIds} busy={busy}
-              onCompare={() => void handleCompare()} canCompare={Boolean(input.trim())} />}
-            {profilesQuery.error && <Alert severity="info">RAG experiment controls are unavailable: {profilesQuery.error.message}</Alert>}
-
-            <TextField
-              fullWidth
-              multiline
-              minRows={3}
-              inputProps={{ maxLength: 4000 }}
-              label="Question"
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              placeholder="What does this scope say about calibration drift?"
-              sx={{
-                "& .MuiOutlinedInput-root": {
-                  backgroundColor: "rgba(255,255,255,0.85)",
-                },
-              }}
-            />
-
-            <Button
-              variant="contained"
-              endIcon={<SendOutlinedIcon />}
-              onClick={() => void handleSend()}
-              disabled={busy || !input.trim()}
-              sx={{ alignSelf: "flex-start" }}
-            >
-              Send
-            </Button>
-          </Stack>
-        </CardContent>
-      </Card>
-
-      {comparisonMutation.isPending && <Typography>Comparing selected modes…</Typography>}
-      {comparisonError && <Alert severity="error">{comparisonError}</Alert>}
-      {comparison && profilesQuery.data && <RagComparisonPanel value={comparison} catalog={profilesQuery.data} onDownload={downloadComparison} />}
-
-      <ScopeSuggestions scope={scope} mode="questions" onSelect={setInput} />
-
-      <RecentActivity
-        kind="chat_prompt"
-        entries={recentPrompts.entries}
-        onSelect={(entry) => setInput(entry.text)}
-        onDelete={recentPrompts.remove}
-        onClear={recentPrompts.clear}
-      />
-
-      {history.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
-          No answers yet. Choose a suggested question, reuse a recent prompt, or write your own.
-        </Typography>
-      ) : (
-        <Stack spacing={1.5}>
-          {history.map((message, index) => (
-            <Card key={`${message.role}-${index}`} variant="outlined">
-              <CardContent sx={{ py: 1.25 }}>
-                <Stack spacing={0.75}>
-                  <Typography variant="caption" color="text.secondary">
-                    {message.role === "user" ? "You" : `Assistant · ${message.provider ?? "unknown provider"}${message.fallbackUsed ? " (fallback)" : ""}`}
-                  </Typography>
-
-                  {message.experiment && <RagRunDetails trace={message.experiment} />}
-                  {message.role === "assistant" ? (
-                    <Box
-                      sx={{
-                        "& p": { mt: 0, mb: 1.1 },
-                        "& ul, & ol": { pl: 3, my: 1 },
-                        "& li": { mb: 0.5 },
-                        "& pre": {
-                          overflowX: "auto",
-                          p: 1,
-                          borderRadius: 1,
-                          backgroundColor: "rgba(15,23,42,0.04)",
-                        },
-                        "& code": {
-                          fontFamily: 'Consolas, "Courier New", monospace',
-                        },
-                        "& a": {
-                          color: "primary.main",
-                          fontWeight: 700,
-                          textDecoration: "none",
-                        },
-                      }}
-                    >
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm, remarkMath]}
-                        rehypePlugins={[rehypeKatex]}
-                        components={{
-                          a: (props) => {
-                            const href = String(props.href ?? "");
-
-                            if (href.startsWith("citation:")) {
-                              const marker = href.replace("citation:", "");
-                              const citation = getCitationForMarker(marker, message.citations);
-
-                              return (
-                                <Box
-                                  component="button"
-                                  type="button"
-                                  onClick={() => {
-                                    if (!citation) return;
-
-                                    navigate(
-                                      buildFileRoute({
-                                        fileId: citation.file_id,
-                                        charStart: citation.char_start,
-                                        charEnd: citation.char_end,
-                                        page: citation.page,
-                                        segmentId: citation.segment_id,
-                                      }),
-                                    );
-                                  }}
-                                  title={citation?.filename ?? `Citation ${marker}`}
-                                  sx={{
-                                    border: "1px solid rgba(20,184,166,0.35)",
-                                    backgroundColor: citation
-                                      ? "rgba(20,184,166,0.10)"
-                                      : "rgba(15,23,42,0.06)",
-                                    color: "primary.main",
-                                    borderRadius: 999,
-                                    px: 0.65,
-                                    py: 0.05,
-                                    mx: 0.15,
-                                    fontSize: "0.72rem",
-                                    fontWeight: 700,
-                                    cursor: citation ? "pointer" : "default",
-                                  }}
-                                >
-                                  {marker}
-                                </Box>
-                              );
-                            }
-
-                            return (
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                {props.children}
-                              </a>
-                            );
+                    {message.experiment && <RagRunDetails trace={message.experiment} />}
+                    {message.role === "assistant" ? (
+                      <Box
+                        sx={{
+                          "& p": { mt: 0, mb: 1.1 },
+                          "& ul, & ol": { pl: 3, my: 1 },
+                          "& li": { mb: 0.5 },
+                          "& pre": {
+                            overflowX: "auto",
+                            p: 1,
+                            borderRadius: 1,
+                            backgroundColor: "rgba(15,23,42,0.04)",
+                          },
+                          "& code": {
+                            fontFamily: 'Consolas, "Courier New", monospace',
+                          },
+                          "& a": {
+                            color: "primary.main",
+                            fontWeight: 700,
+                            textDecoration: "none",
                           },
                         }}
                       >
-                        {prepareAnswerMarkdown(message.content)}
-                      </ReactMarkdown>
-                    </Box>
-                  ) : (
-                    <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
-                      {message.content}
-                    </Typography>
-                  )}
-                </Stack>
-              </CardContent>
-            </Card>
-          ))}
-        </Stack>
-      )}
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm, remarkMath]}
+                          rehypePlugins={[rehypeKatex]}
+                          components={{
+                            a: (props) => {
+                              const href = String(props.href ?? "");
 
-      {chatMutation.isPending ? (
-        <Stack direction="row" spacing={1} alignItems="center">
-          <CircularProgress size={18} />
-          <Typography variant="body2">Generating answer…</Typography>
-        </Stack>
-      ) : null}
+                              if (href.startsWith("citation:")) {
+                                const marker = href.replace("citation:", "");
+                                const citation = getCitationForMarker(marker, message.citations);
+
+                                return (
+                                  <Box
+                                    component="button"
+                                    type="button"
+                                    onClick={() => {
+                                      if (!citation) return;
+
+                                      navigate(
+                                        buildFileRoute({
+                                          fileId: citation.file_id,
+                                          charStart: citation.char_start,
+                                          charEnd: citation.char_end,
+                                          page: citation.page,
+                                          segmentId: citation.segment_id,
+                                        }),
+                                      );
+                                    }}
+                                    title={sourceLabel(Number(marker), citation?.filename, citation?.source_relpath)}
+                                    sx={{
+                                      border: "1px solid rgba(20,184,166,0.35)",
+                                      backgroundColor: citation
+                                        ? "rgba(20,184,166,0.10)"
+                                        : "rgba(15,23,42,0.06)",
+                                      color: "primary.main",
+                                      borderRadius: 999,
+                                      px: 0.65,
+                                      py: 0.05,
+                                      mx: 0.15,
+                                      fontSize: "0.72rem",
+                                      fontWeight: 700,
+                                      cursor: citation ? "pointer" : "default",
+                                    }}
+                                  >
+                                    {marker}
+                                  </Box>
+                                );
+                              }
+
+                              return (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {props.children}
+                                </a>
+                              );
+                            },
+                          }}
+                        >
+                          {prepareAnswerMarkdown(message.content)}
+                        </ReactMarkdown>
+                      </Box>
+                    ) : (
+                      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
+                        {message.content}
+                      </Typography>
+                    )}
+                  </Stack>
+                </CardContent>
+              </Card>
+            ))}
+          </Stack>
+        )}
+
+        {chatMutation.isPending ? (
+          <Stack direction="row" spacing={1} alignItems="center">
+            <CircularProgress size={18} />
+            <Typography variant="body2">Generating answer…</Typography>
+          </Stack>
+        ) : null}
+
+      </Box>
+
+      <Stack component="form" direction="row" gap={1} alignItems="flex-end" onSubmit={event => {
+        event.preventDefault();
+        if (!busy) void handleSend();
+      }}>
+        <TextField fullWidth multiline minRows={1} maxRows={5} size="small"
+          inputProps={{ maxLength: 4000 }} label="Question" value={input}
+          onChange={event => setInput(event.target.value)} />
+        <Button type="submit" variant="contained" endIcon={<SendOutlinedIcon />} disabled={busy || !input.trim()}>
+          Send
+        </Button>
+      </Stack>
 
       {latestCitations.length > 0 ? (
-        <Stack spacing={1}>
-          <Stack direction="row" spacing={1} alignItems="center">
-            <AutoAwesomeOutlinedIcon color="primary" fontSize="small" />
-            <Typography variant="subtitle2" fontWeight={600}>
-              Sources
-            </Typography>
-          </Stack>
-
-          <Stack spacing={1.25}>
+        <Box component="details">
+          <Box component="summary" sx={{ cursor: "pointer", fontSize: "0.875rem", fontWeight: 650 }}>
+            Sources ({latestCitations.length})
+          </Box>
+          <Stack spacing={1.25} sx={{ mt: 1, maxHeight: "38dvh", overflow: "auto" }}>
             {latestCitations.map((citation, index) => (
               <Card key={`${citation.file_id}-${citation.chunk_id}-${index}`}>
                 <CardActionArea
@@ -517,7 +489,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                     <Stack direction="row" spacing={1.25} alignItems="flex-start">
                       <CitationThumbnail
                         fileId={citation.file_id}
-                        filename={citation.filename ?? citation.file_id}
+                        filename={sourceLabel(index + 1, citation.filename, citation.source_relpath)}
                       />
 
                       <Stack spacing={0.75} sx={{ minWidth: 0, flex: 1 }}>
@@ -529,7 +501,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                             variant="outlined"
                           />
                           <Typography variant="subtitle2" fontWeight={600}>
-                            {citation.filename ?? citation.file_id}
+                            {sourceLabel(index + 1, citation.filename, citation.source_relpath)}
                           </Typography>
                         </Stack>
 
@@ -588,7 +560,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
               </Card>
             ))}
           </Stack>
-        </Stack>
+        </Box>
       ) : null}
 
       {chatMutation.isError ? (

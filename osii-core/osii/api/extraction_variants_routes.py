@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from osii.domain.artifacts.extraction_variants import (
     list_extraction_artifacts,
     list_extraction_variants,
@@ -8,7 +9,8 @@ from osii.domain.artifacts.extraction_variants import (
     read_extraction_text,
 )
 from osii.domain.catalog_db import upsert_document
-from osii.domain.processing.pathing import path_within
+from osii.api.intake_routes import resolve_requested_path
+from osii.domain.artifacts.source_files import get_source_file_path
 from osii.domain.read.docs import get_doc_meta
 from osii.domain.read.sidecar import SidecarLibraryReader
 from osii.domain.storage.ids import compute_file_id
@@ -69,22 +71,15 @@ def _current_source_path(request: Request, file_id: str) -> Path:
             status_code=409, detail="object has no recorded source path"
         )
 
-    shared_root = request.app.state.shared_volume_root.resolve()
-    upload_root = request.app.state.upload_originals_root.resolve()
-    data_volume_root = shared_root.parent.resolve()
-    source_path = (data_volume_root / source_relpath).resolve()
-    if not (
-        path_within(shared_root, source_path) or path_within(upload_root, source_path)
-    ):
+    source_path = get_source_file_path(
+        osii_root, request.app.state.shared_volume_root, request.app.state.upload_originals_root, file_id,
+    )
+    if source_path is None:
         raise HTTPException(
             status_code=409,
-            detail="recorded source path is outside the configured source locations",
+            detail="The original is unavailable or has changed. Reconnect the source, rescan source paths, or add the current file through Intake.",
         )
-    if not source_path.is_file():
-        raise HTTPException(
-            status_code=409,
-            detail="original file is not at its recorded path; rescan source paths before re-extracting",
-        )
+    source_path = resolve_requested_path(request, str(source_path))
     if compute_file_id(source_path) != file_id:
         raise HTTPException(
             status_code=409,
@@ -106,7 +101,7 @@ async def queue_extraction(request: Request, file_id: str, payload: dict):
             detail="extraction_policy must be 'make_primary' or 'save_variant'",
         )
 
-    source_path = _current_source_path(request, file_id)
+    source_path = await run_in_threadpool(_current_source_path, request, file_id)
     extension = source_path.suffix.lower() or "(no extension)"
 
     # Reuse the durable run queue so OCR and other slow extractors never block
@@ -178,7 +173,7 @@ def copy_extraction_product(
         filename = f"extraction-copy--{suffix}.json"
         scope = {"scope_type": "object", "file_id": file_id}
         path = product_path(root, scope, filename)
-        if read_product(path)["data"] is None:
+        if read_product(root, path)["data"] is None:
             with product_provenance(
                 {
                     "input_extraction_id": variant_id,

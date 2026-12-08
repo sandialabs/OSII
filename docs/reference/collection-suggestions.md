@@ -7,13 +7,15 @@ in a collection.
 
 ## Using suggestions
 
-When **Collections** is empty, it shows starter suggestions with names, reasons,
-document counts, and expandable document previews. **Create collection** saves
-one immediately; **Create all suggestions** saves the remaining choices in
-sequence. The other suggestions stay visible after the first save for the rest
-of that visit. Returning to a populated Collections page shows saved collections.
+In OSII-local, open **Toolbox → Collection Builder → Suggested**. An empty
+**Collections** page also links directly to that tab. The hosted Collections
+page displays starter suggestions when empty.
 
-Suggestions remain available under **Toolbox → Create Collections → Suggested**.
+Each suggestion shows a name, a reason, a document count, and expandable document
+previews. **Create collection** saves one immediately. **Create all suggestions**
+saves the remaining choices in sequence. The other suggestions stay visible after
+the first save for the rest of that visit.
+
 Enter a goal in **Describe the collections you want**, then choose **Suggest with
 AI**. For example: “Separate practical gardening advice, urban forest management,
 and historical accounts; leave unrelated directories out.” This asks the

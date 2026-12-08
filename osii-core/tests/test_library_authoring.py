@@ -93,13 +93,12 @@ def test_authoring_failure_cannot_publish_half_a_revision(stores, monkeypatch):
     ref = seed_product(stores)
     previous = author.history(ref)
     if hasattr(reader, "root"):
-        from osii.domain.artifacts import products
-        original = products.atomic_write_text
-        def fail(path, content):
-            if path.name == "manifest.json":
-                raise OSError("Simulated failure before commit")
-            return original(path, content)
-        monkeypatch.setattr(products, "atomic_write_text", fail)
+        from osii.domain.storage import product_history
+
+        def fail(root, path, manifest):
+            raise OSError("Simulated failure before commit")
+
+        monkeypatch.setattr(product_history, "save_manifest", fail)
         error = OSError
     else:
         from sqlalchemy import text

@@ -46,7 +46,7 @@ export const documentTools = [
     scope: "Library, folder, collection, or file", input: "library", flow: { reads: ["text", "artifacts"], writes: ["artifacts"] } },
   { id: "overview", path: "/library-overview", label: "Analyze Library", illustration: "📊", icon: "insights", description: "Review what your library contains.",
     scope: "Library", input: "library", flow: { reads: ["metadata", "artifacts", "index"], writes: [] } },
-  { id: "create-collections", path: "/tools/collections", label: "Create Collections", illustration: "🗂️", icon: "collections", description: "Group documents by folder, selection, or topic.",
+  { id: "create-collections", path: "/tools/collections", label: "Collection Builder", illustration: "🗂️", icon: "collections", description: "Group documents by folder, selection, or topic.",
     scope: "Library", input: "library", flow: { reads: ["metadata", "index"], writes: ["collections"] } },
   { id: "topics", path: "/topics", label: "Explore Topics", illustration: "🗺️", icon: "topics", description: "Explore related documents on a topic map.",
     scope: "Library, folder, or collection", input: "library", flow: { reads: ["index", "metadata"], writes: ["collections"] } },

@@ -99,6 +99,7 @@ Processor fields:
 | `model_access` | `gateway` or `none`; inferred from model requirements if omitted |
 | `capabilities` | Optional offline metadata, including accepted `file_extensions` |
 | `startup_schema` | Optional closed object schema keyed by environment variable names, with scalar types and defaults; Setup saves lifecycle settings and the launcher passes them on service start |
+| `credential_env` | Optional module-specific API key variable. Setup writes to the private credential store and reads only whether a key is present. A module can use `osii.domain.env_credentials.resolve_env_value` to resolve it. |
 | `config_schema` | Optional offline settings schema; the live descriptor supplies processing configuration when available |
 | `health_path` | Adapter liveness path; defaults to `/health` |
 | `readiness_path` | Operational readiness path; defaults to `health_path` |

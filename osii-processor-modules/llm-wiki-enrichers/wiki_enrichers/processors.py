@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
+from pydantic import BaseModel, ConfigDict
 from osii.processor_sdk import (
     Artifact,
     Capability,
@@ -22,6 +21,11 @@ from osii.processor_sdk import (
     TableArtifactData,
     TableColumn,
     WikiMarkdownArtifactData,
+)
+from osii.processor_sdk.structured_output import (
+    chat_completion_metadata,
+    json_schema_format,
+    parse_structured_response,
 )
 from osii.processor_sdk.wiki import clean_wiki_markdown, has_wiki_body
 
@@ -82,6 +86,33 @@ instruments, and configurations explicitly present in a source. Put broad topics
 processes, and risks under concepts instead. Every entity needs source evidence. Keep
 concepts selective and useful; do not turn every entity into a concept. Do not add outside
 background knowledge."""
+
+
+class WikiModelOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Concept(WikiModelOutput):
+    name: str
+    summary: str
+    evidence: str
+    source_file_id: str
+
+
+class NamedEntity(Concept):
+    aliases: list[str]
+    entity_type: str
+    location: str
+    confidence: str
+
+
+class ConceptEntityOutput(WikiModelOutput):
+    overview: str
+    key_claims: list[str]
+    concepts: list[Concept]
+    entities: list[NamedEntity]
+    caveats: list[str]
+
 
 def _bounded_int(config: dict[str, Any], key: str, default: int, minimum: int, maximum: int) -> int:
     try:
@@ -163,7 +194,8 @@ def _call_model(
     config: dict[str, Any],
     client: OpenAI,
     model: str,
-) -> tuple[str, dict[str, Any], list[ProvenanceRef], str]:
+    response_format: dict[str, Any] | None = None,
+) -> tuple[Any, dict[str, Any], list[ProvenanceRef]]:
     derived = _is_reduction(request)
     label = "DRAFT" if derived else "SOURCE"
     source_blocks = []
@@ -187,31 +219,29 @@ def _call_model(
         "content": ("Combine these draft sections:" if derived else "Create the requested knowledge product from these sources:")
         + "\n\n" + "\n\n".join(source_blocks),
     })
-    response = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        max_tokens=_bounded_int(config, "max_tokens", 1800, 256, 16000),
-        temperature=_bounded_float(config, "temperature", 0.2, 0.0, 2.0),
-    )
-    if not response.choices or not response.choices[0].message.content:
-        raise ValueError("The selected language model returned no content.")
-    extra = getattr(response, "model_extra", None) or {}
-    gateway_metadata = extra.get("osii") if isinstance(extra, dict) else {}
-    metadata = {
-        "model_connection": model,
-        "model": str(getattr(response, "model", "") or model),
-        "prompt_version": PROMPT_VERSION,
-    }
-    if isinstance(gateway_metadata, dict):
-        metadata.update({
-            "provider_type": gateway_metadata.get("provider_type"),
-            "model_connection": gateway_metadata.get("connection") or model,
-        })
+    options = {"response_format": response_format} if response_format else {}
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            max_tokens=_bounded_int(config, "max_tokens", 1800, 256, 16000),
+            temperature=_bounded_float(config, "temperature", 0.2, 0.0, 2.0),
+            **options,
+        )
+    except APIStatusError as exc:
+        detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+        if isinstance(detail, dict) and (
+            detail.get("code") == "ollama_context_overflow"
+            or (response_format and detail.get("provider_status"))
+        ):
+            batch = request.scope.metadata.get("scope_batch", {}).get("id")
+            location = f" (connection {model}, batch {batch})" if batch is not None else f" (connection {model})"
+            raise ValueError(f"{detail['error']}{location}") from None
+        raise
     return (
-        str(response.choices[0].message.content),
-        metadata,
+        response,
+        {**chat_completion_metadata(response, model), "prompt_version": PROMPT_VERSION},
         [] if derived else _source_citations(documents),
-        str(metadata["model"]),
     )
 
 
@@ -290,7 +320,7 @@ class ReadableWikiEnricher(Enricher):
             else "Give the article a short, descriptive level-one title."
         )
         prompt = f"{instructions}\n\n{title_instruction}"
-        markdown, metadata, citations, actual_model = _call_model(
+        response, metadata, citations = _call_model(
             request,
             documents,
             instructions=prompt,
@@ -298,6 +328,9 @@ class ReadableWikiEnricher(Enricher):
             client=client,
             model=model,
         )
+        markdown = response.choices[0].message.content if response.choices else None
+        if not markdown:
+            raise ValueError("The selected language model returned no content.")
         markdown = clean_wiki_markdown(
             markdown,
             guidance=(
@@ -335,29 +368,12 @@ class ReadableWikiEnricher(Enricher):
                 )
             ],
             metadata={
-                "model": actual_model,
                 "input_document_count": len(documents),
                 "input_truncated": truncated,
                 **metadata,
             },
             warnings=["Source text was truncated to the configured input budget."] if truncated else [],
         )
-
-
-def _json_object(raw: str) -> dict[str, Any]:
-    value = raw.strip()
-    value = re.sub(r"^```(?:json)?\s*", "", value, flags=re.IGNORECASE)
-    value = re.sub(r"\s*```$", "", value)
-    start, end = value.find("{"), value.rfind("}")
-    if start < 0 or end < start:
-        raise ValueError("The synthesizer did not return the requested JSON object.")
-    try:
-        parsed = json.loads(value[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"The synthesizer returned invalid concept/entity JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("The synthesizer response must be a JSON object.")
-    return parsed
 
 
 def _clean(value: Any, limit: int = 4000) -> str:
@@ -382,9 +398,9 @@ def _grounded(evidence: str, documents_by_id: dict[str, DocumentInput], file_id:
     return normalized_evidence in normalized_source
 
 
-def _source_id(record: dict[str, Any], documents: list[DocumentInput]) -> str:
+def _source_id(source_file_id: str, documents: list[DocumentInput]) -> str:
     known = [str(document.file_id) for document in documents if document.file_id]
-    requested = _clean(record.get("source_file_id"), 256)
+    requested = _clean(source_file_id, 256)
     if requested in known:
         return requested
     return known[0] if len(known) == 1 else ""
@@ -449,26 +465,30 @@ class ConceptEntityWikiEnricher(Enricher):
         maximum = _bounded_int(config, "max_input_chars", 60000, 4000, 250000)
         documents, truncated = _bounded_documents(request.scope.documents, maximum, allow_truncation=not bool(request.scope.metadata.get("scope_batch")))
         instructions = str(config.get("instructions") or CONCEPT_ENTITY_PROMPT).strip()
-        raw, metadata, citations, actual_model = _call_model(
+        response, metadata, citations = _call_model(
             request,
             documents,
             instructions=instructions,
             config=config,
             client=client,
             model=model,
+            response_format=json_schema_format(ConceptEntityOutput),
         )
-        payload = _json_object(raw)
+        payload = parse_structured_response(
+            response,
+            ConceptEntityOutput,
+            model=model,
+            batch_id=request.scope.metadata.get("scope_batch", {}).get("id"),
+        )
         by_id = {str(document.file_id): document for document in documents if document.file_id}
         warnings: list[str] = []
 
         concepts: list[dict[str, str]] = []
         seen_concepts: set[tuple[str, str]] = set()
-        for raw_concept in payload.get("concepts") or []:
-            if not isinstance(raw_concept, dict):
-                continue
-            file_id = _source_id(raw_concept, documents)
-            name = _clean(raw_concept.get("name"), 240)
-            evidence = _clean(raw_concept.get("evidence"), 1000)
+        for raw_concept in payload.concepts:
+            file_id = _source_id(raw_concept.source_file_id, documents)
+            name = _clean(raw_concept.name, 240)
+            evidence = _clean(raw_concept.evidence, 1000)
             key = (file_id, name.casefold())
             if not file_id or not name or key in seen_concepts or not _grounded(evidence, by_id, file_id):
                 warnings.append(f"Rejected an ungrounded or incomplete concept: {name or 'unnamed'}")
@@ -476,41 +496,39 @@ class ConceptEntityWikiEnricher(Enricher):
             seen_concepts.add(key)
             concepts.append({
                 "name": name,
-                "summary": _clean(raw_concept.get("summary")),
+                "summary": _clean(raw_concept.summary),
                 "evidence": evidence,
                 "source_file_id": file_id,
             })
 
         entities: list[dict[str, Any]] = []
         seen_entities: set[tuple[str, str]] = set()
-        for raw_entity in payload.get("entities") or []:
-            if not isinstance(raw_entity, dict):
-                continue
-            file_id = _source_id(raw_entity, documents)
-            name = _clean(raw_entity.get("name"), 240)
-            evidence = _clean(raw_entity.get("evidence"), 1000)
+        for raw_entity in payload.entities:
+            file_id = _source_id(raw_entity.source_file_id, documents)
+            name = _clean(raw_entity.name, 240)
+            evidence = _clean(raw_entity.evidence, 1000)
             key = (file_id, name.casefold())
             if not file_id or not name or key in seen_entities or not _grounded(evidence, by_id, file_id):
                 warnings.append(f"Rejected an ungrounded or incomplete entity: {name or 'unnamed'}")
                 continue
             seen_entities.add(key)
-            confidence = _clean(raw_entity.get("confidence"), 16).lower()
+            confidence = _clean(raw_entity.confidence, 16).lower()
             entities.append({
                 "name": name,
-                "aliases": _strings(raw_entity.get("aliases"), limit=20),
-                "entity_type": _clean(raw_entity.get("entity_type"), 80) or "other",
-                "summary": _clean(raw_entity.get("summary")),
+                "aliases": _strings(raw_entity.aliases, limit=20),
+                "entity_type": _clean(raw_entity.entity_type, 80) or "other",
+                "summary": _clean(raw_entity.summary),
                 "evidence": evidence,
                 "source_file_id": file_id,
-                "location": _clean(raw_entity.get("location"), 500),
+                "location": _clean(raw_entity.location, 500),
                 "confidence": confidence if confidence in {"high", "medium", "low"} else "",
             })
 
         title = str(config.get("title") or f"{request.scope.scope_id} Concept and Entity Wiki").strip()
         show_sources = not _is_reduction(request)
-        overview = _clean(payload.get("overview"), 8000)
-        claims = _strings(payload.get("key_claims"), limit=30)
-        caveats = _strings(payload.get("caveats"), limit=30)
+        overview = _clean(payload.overview, 8000)
+        claims = _strings(payload.key_claims, limit=30)
+        caveats = _strings(payload.caveats, limit=30)
         index_markdown = [f"# {title}", "", "## Overview", "", overview or "_No overview returned._"]
         if claims:
             index_markdown.extend(["", "## Key claims", "", *[f"- {claim}" for claim in claims]])
@@ -585,7 +603,6 @@ class ConceptEntityWikiEnricher(Enricher):
                 ),
             ],
             metadata={
-                "model": actual_model,
                 "input_document_count": len(documents),
                 "input_truncated": truncated,
                 "concept_count": len(concepts),
