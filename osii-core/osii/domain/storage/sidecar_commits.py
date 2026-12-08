@@ -36,8 +36,9 @@ def _lock(root: Path, name: str = "processing-commits"):
     with path.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
-            handle.seek(0)
-            if not handle.read(1):
+            # Reading byte zero fails while another handle holds the Windows lock.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
                 handle.write(b"\0")
                 handle.flush()
             handle.seek(0)
