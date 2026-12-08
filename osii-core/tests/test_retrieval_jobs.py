@@ -164,7 +164,8 @@ def test_local_worker_uses_shared_claim_completion(tmp_path, monkeypatch, failed
     queue = module.SidecarJobStore(root)
     queued = submit(queue)
     monkeypatch.setenv('OSII_ROOT', str(root))
-    def execute(job):
+    def execute(job, *, library_root):
+        assert library_root == root
         if failed:
             raise ValueError('Test worker failure')
         run = jobs.get_run(job['run_id'])

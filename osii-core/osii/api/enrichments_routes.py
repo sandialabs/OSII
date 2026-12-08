@@ -77,6 +77,7 @@ def product_revisions(request: Request, payload: dict):
     try:
         root, scope = request.app.state.osii_root.resolve(), payload.get("scope") or {}
         history = read_product(
+            root,
             product_path(
                 root,
                 scope,

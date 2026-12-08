@@ -1,12 +1,19 @@
 import {useState, type ChangeEvent} from "react";
-import {Alert, Button, List, ListItem, ListItemText, Paper, Stack, Typography} from "@mui/material";
+import {Alert, Button, List, ListItem, ListItemText, Paper, Stack, TextField, Typography} from "@mui/material";
 import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
-import {LocationBrowser, type PickedFile} from "../../../components/discovery/LocationBrowser";
+import {LocationBrowser, rememberFolderTree, type PickedFile} from "../../../components/discovery/LocationBrowser";
 import {uploadQueueFiles} from "../../../api/queue";
+import type {IntakeFolder} from "../intakeSelection";
 
-export function FileSelectionPanel({files, onFiles, title = "Select files"}: {files: PickedFile[]; onFiles: (files: PickedFile[]) => void; title?: string}) {
-  const [open, setOpen] = useState(false);
+export function FileSelectionPanel({files, onFiles, folder, onFolder, title = "Select files"}: {
+  files: PickedFile[];
+  onFiles: (files: PickedFile[]) => void;
+  folder?: IntakeFolder | null;
+  onFolder?: (folder: IntakeFolder | null) => void;
+  title?: string;
+}) {
+  const [picker, setPicker] = useState<"files" | "folder" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const upload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -21,9 +28,27 @@ export function FileSelectionPanel({files, onFiles, title = "Select files"}: {fi
   };
   return <Paper variant="outlined" sx={{p: 2}}><Stack spacing={1.5}>
     <Typography variant="h6" fontWeight={700}>{title}</Typography>
-    <Stack direction="row" spacing={1}><Button variant="contained" startIcon={<FolderOutlinedIcon />} disabled={busy} onClick={() => setOpen(true)}>Browse files</Button><Button component="label" startIcon={<UploadFileOutlinedIcon />} disabled={busy}>Upload files<input hidden type="file" multiple onChange={event => void upload(event)} /></Button></Stack>
+    <Stack direction="row" gap={1} flexWrap="wrap">
+      {onFolder && <Button variant="contained" startIcon={<FolderOutlinedIcon />} disabled={busy} onClick={() => setPicker("folder")}>Add folder tree</Button>}
+      <Button variant={onFolder ? "text" : "contained"} disabled={busy} onClick={() => setPicker("files")}>Browse files</Button>
+      <Button component="label" startIcon={<UploadFileOutlinedIcon />} disabled={busy}>Upload files<input hidden type="file" multiple onChange={event => void upload(event)} /></Button>
+    </Stack>
     {error && <Alert severity="error">{error}</Alert>}
+    {folder && <Stack spacing={1}>
+      <ListItem component="div" disableGutters secondaryAction={<Button size="small" onClick={() => onFolder?.(null)}>Remove</Button>}>
+        <ListItemText primary={folder.path} secondary="Includes subfolders" sx={{overflowWrap: "anywhere", pr: 6}} />
+      </ListItem>
+      <TextField size="small" label="New collection name (optional)" value={folder.collectionName}
+        sx={{maxWidth: 360}} onChange={event => onFolder?.({...folder, collectionName: event.target.value})} />
+    </Stack>}
     {files.length > 0 && <><Typography fontWeight={600}>{files.length} selected {files.length === 1 ? "file" : "files"}</Typography><List dense sx={{maxHeight: 220, overflow: "auto"}}>{files.map(file => <ListItem key={file.path} secondaryAction={<Button size="small" onClick={() => onFiles(files.filter(item => item.path !== file.path))}>Remove</Button>}><ListItemText primary={file.name} secondary={file.path} sx={{overflowWrap: "anywhere", pr: 6}} /></ListItem>)}</List><Button sx={{alignSelf: "start"}} onClick={() => onFiles([])}>Clear selection</Button></>}
-    <LocationBrowser open={open} initialPath={localStorage.getItem("osii:last-folder") || undefined} selected={files} onClose={() => setOpen(false)} onFiles={selected => {onFiles(selected); setOpen(false);}} />
+    <LocationBrowser open={picker !== null} foldersOnly={picker === "folder"} folderTree={picker === "folder"} selected={files}
+      onClose={() => setPicker(null)}
+      onFolder={path => {
+        rememberFolderTree(path);
+        onFolder?.({path, collectionName: path.split(/[\\/]/).filter(Boolean).pop() || ""});
+        setPicker(null);
+      }}
+      onFiles={selected => {onFiles(selected); setPicker(null);}} />
   </Stack></Paper>;
 }

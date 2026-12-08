@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import tomllib
 import uuid
 
 from osii.domain.read.sidecar import SidecarLibraryReader
+from .filesystem import filesystem_path
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,8 @@ def plan_import(root: Path) -> ImportPlan:
         "keyword_sets.toml",
     }
     candidates = []
-    for child in sorted(root.iterdir()):
+    disk_root = filesystem_path(root)
+    for child in sorted(disk_root.iterdir()):
         if child.name not in directories | root_names:
             excluded.append(child.name + ("/" if child.is_dir() else ""))
             continue
@@ -81,7 +84,7 @@ def plan_import(root: Path) -> ImportPlan:
         if child.is_dir() and not child.is_symlink():
             candidates.extend(child.rglob("*"))
     for path in sorted(candidates):
-        relative = path.relative_to(root)
+        relative = path.relative_to(disk_root)
         if path.is_symlink():
             raise ValueError(f"Import refuses symlinks: {relative.as_posix()}")
         if not path.is_file():
@@ -102,6 +105,14 @@ def plan_import(root: Path) -> ImportPlan:
                 relative.as_posix(), hashlib.sha256(content).hexdigest(), content
             )
         )
+    from osii.domain.artifacts.products import portable_history_files
+
+    # Keep this format readable by the existing PostgreSQL importer and by
+    # exported packages without ever creating those history paths locally.
+    snapshot = {row.path: row for row in files}
+    for name, content in portable_history_files(root).items():
+        snapshot[name] = ImportFile(name, hashlib.sha256(content).hexdigest(), content)
+    files = [snapshot[name] for name in sorted(snapshot)]
     # Collections from older stores can be imported without opening SQLite in
     # writable mode or modifying the source into the newer portable layout.
     legacy = root / ".collections" / "collections.sqlite"
@@ -141,7 +152,7 @@ def apply_import(engine, plan: ImportPlan, *, merge: bool = False) -> dict:
     from osii.domain.storage.sidecar_authoring import SidecarCollectionStore
 
     validate(engine)
-    reader = SidecarLibraryReader(plan.root, product_reader=read_product)
+    reader = SidecarLibraryReader(plan.root, product_reader=partial(read_product, plan.root))
     files = {row.path: row for row in plan.files}
     document_ids = sorted(
         {
@@ -646,7 +657,7 @@ def apply_import(engine, plan: ImportPlan, *, merge: bool = False) -> dict:
                 path = Path(row.path).parents[2] / name
                 addresses.add((scope, sid, family, path.as_posix()))
         for scope, sid, family, path in sorted(addresses):
-            history = read_product(plan.root / path)
+            history = read_product(plan.root, plan.root / path)
             if not history["revisions"]:
                 continue
             filename = (

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import Response, FileResponse, JSONResponse
 
 from osii.domain.artifacts.artifact_staleness import (
     get_artifact_staleness,
@@ -158,18 +158,30 @@ async def get_object_summaries_route(request: Request, payload: dict):
     }
 
 
-@router.get("/{file_id}/source", responses={404: {"description": "Original file unavailable"}})
-async def get_object_source(request: Request, file_id: str):
-    osii_root = request.app.state.osii_root.resolve()
-    shared_root = request.app.state.shared_volume_root.resolve()
-    upload_root = request.app.state.upload_originals_root.resolve()
-
-    source_path = get_source_file_path(
-        osii_root,
-        shared_root,
-        upload_root,
+def _source_path(request: Request, file_id: str):
+    return get_source_file_path(
+        request.app.state.osii_root.resolve(),
+        request.app.state.shared_volume_root,
+        request.app.state.upload_originals_root,
         file_id,
     )
+
+
+@router.get("/{file_id}/thumbnail")
+def get_object_thumbnail(request: Request, file_id: str):
+    from osii.domain.artifacts.office_thumbnails import office_thumbnail
+
+    path = _source_path(request, file_id)
+    thumbnail = office_thumbnail(path) if path is not None else None
+    if thumbnail is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    image, media_type = thumbnail
+    return Response(image, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/{file_id}/source", responses={404: {"description": "Original file unavailable"}})
+def get_object_source(request: Request, file_id: str):
+    source_path = _source_path(request, file_id)
     if source_path is None:
         return JSONResponse(
             status_code=404,

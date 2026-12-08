@@ -26,9 +26,9 @@ def test_mixed_source_folders_and_uploads_have_distinct_bounded_folder_paths(
     for index, path in enumerate(files):
         path.write_text(f"document {index}", encoding="utf-8")
 
-    for _ in range(2):
+    for selected in (files, files[1:]):
         runs_routes.build_folder_artifacts(
-            file_ids={path.resolve(): compute_file_id(path) for path in files},
+            file_ids={path.resolve(): compute_file_id(path) for path in selected},
             data_volume_root=temp_data_root.parent,
             shared_root=temp_data_root,
             upload_root=temp_upload_root,

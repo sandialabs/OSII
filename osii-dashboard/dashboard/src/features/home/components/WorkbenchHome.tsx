@@ -1,7 +1,6 @@
 import { Alert, Box, Button, Card, CardActionArea, CardContent, LinearProgress, Stack, Typography } from "@mui/material";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LibraryFlow } from "../../../components/workbench/LibraryFlow";
 import { documentTools } from "../../../domain/workbench";
 import { useWorkbenchHome } from "../../../hooks/useWorkbenchHome";
 import { dismissHomeSetup } from "../../../api/workbench";
@@ -40,7 +39,6 @@ export function WorkbenchHome({ setupPath, toolsOnly = false }: { setupPath: str
                 <Typography variant="h6" fontWeight={700}>{tool.label}</Typography>
                 <Typography variant="body2">{tool.description}</Typography>
                 <Typography variant="caption" color="text.secondary">{tool.scope}</Typography>
-                <LibraryFlow {...tool.flow} />
                 {!enabled && <Typography id={`tool-${tool.id}-reason`} variant="caption" color="text.secondary">{reason}</Typography>}
               </Stack></CardContent>
             </CardActionArea>

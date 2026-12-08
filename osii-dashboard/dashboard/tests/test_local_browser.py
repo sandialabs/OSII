@@ -20,6 +20,8 @@ from playwright.sync_api import expect, sync_playwright
 from osii.domain.artifacts.products import product_path, publish_product
 from osii.domain.storage.objects import update_synthesis_provenance
 from osii.extraction.native_text_extractor import NativeTextExtractor
+from osii.indexing.chunking import write_chunk_manifest
+from osii.search.lexical import build_bm25_index
 
 
 DASHBOARD = Path(__file__).resolve().parents[1]
@@ -426,12 +428,15 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
         page.get_by_role("navigation", name="Main navigation").get_by_role("button", name="Toolbox", exact=True).click()
         expect(page).to_have_url(re.compile("/tools$"))
         expect(page.get_by_role("heading", name="Toolbox", exact=True)).to_be_visible()
+        expect(page.get_by_text(re.compile(r"^(Reads|Writes)\b"))).to_have_count(0)
 
         (root / "offline").rename(second.parent)
         shutil.copyfile(SAMPLE, second / "damaged.pdf")
         page.goto("/queue")
         failed_row.get_by_role("button", name="Actions for damaged.pdf").click()
-        page.get_by_role("menuitem", name="Retry reading in run").click()
+        actions = page.get_by_role("region", name="Actions for damaged.pdf")
+        expect(actions.get_by_role("button", name="Summarize", exact=True)).to_be_disabled()
+        actions.get_by_role("button", name="Retry reading in run").click()
         expect(page.get_by_role("alert").filter(has_text="Retry queued.")).to_be_visible()
         failed_row.get_by_role("link", name="damaged.pdf").click()
         expect(page.get_by_text("Completed", exact=True).first).to_be_visible(timeout=30_000)
@@ -441,21 +446,125 @@ def test_intake_from_two_locations_is_browsable_even_after_source_goes_offline(i
         kept = next(item for item in after_retry["items"] if item["file_id"] == good_item["file_id"])
         assert kept["finished_at"] == good_item["finished_at"]
         assert kept["extraction_variant_id"] == good_item["extraction_variant_id"]
-        page.get_by_role("link", name="Back to queue").click()
-        good_row = grid.get_by_role("row", name=re.compile("report.txt")).filter(
-            has=page.locator(f'a[href="{detail_path}"]')
-        )
-        good_row.get_by_role("checkbox", name="Select report.txt").check()
+
+
+def test_intake_folder_tree_while_configured_share_is_offline(isolated_library):
+    root, source, env = isolated_library
+    source.rmdir()
+    local = root / "Local notes"
+    nested = local / "Projects" / "2026"
+    nested.mkdir(parents=True)
+    settings = local / "osii-settings"
+    settings.mkdir()
+    (settings / "private.txt").write_text("Synthetic private application data.")
+    env["OSII_CONFIG_DIR"] = str(settings)
+    (local / "overview.txt").write_text("A local overview of the research program.")
+    (nested / "findings.txt").write_text("The results describe reliable alloy testing.")
+
+    with (
+        baseline_processors(isolated_library),
+        running_process([sys.executable, "-m", "osii.worker"], cwd=root, env=env),
+        dashboard_page(isolated_library, "offline-folder-tree") as page,
+    ):
+        page.goto("/intake/advanced")
+        page.evaluate("path => localStorage.setItem('osii:last-folder', path)", str(source))
+        page.get_by_role("button", name="Add folder tree", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Add a folder tree")
+        expect(dialog.get_by_role("list", name="Locations")).to_be_visible()
+        expect(dialog.get_by_role("alert")).to_contain_text("Folder or file not found")
+        dialog.get_by_role("textbox", name="Folder path").fill(str(local))
+        dialog.get_by_role("button", name="Go", exact=True).click()
+        dialog.get_by_role("button", name="Use folder and subfolders").click()
+        expect(page.get_by_role("textbox", name="New collection name (optional)")).to_have_value(local.name)
+
+        # Keep the selected tree across a reload, and queue only the reviewed paths.
+        page.reload()
+        queue = page.get_by_role("button", name="Queue 2 files", exact=True)
+        queue.wait_for()
+        (nested / "added-after-review.txt").write_text("This file was added after the selection.")
+        with page.expect_response(lambda response: response.url.endswith("/api/runs") and response.request.method == "POST") as queued:
+            queue.click()
+        assert queued.value.ok, queued.value.text()
+        run_id = queued.value.json()["id"]
+        grid = page.get_by_role("table", name="Processing queue")
+        findings_row = grid.get_by_role("row", name=re.compile("findings.txt"))
+        expect(findings_row.get_by_text("Completed", exact=True)).to_be_visible(timeout=30_000)
+        result = page.request.get(f"/api/runs/{run_id}").json()
+        assert result["selection"]["source_tree"] == str(local)
+        assert set(result["selection"]["paths"]) == {str(local / "overview.txt"), str(nested / "findings.txt")}
+        assert result["indexing_status"] == "done"
+        members = page.request.get(f"/api/collections/{result['collection_id']}/members").json()
+        assert set(members["file_ids"]) == set(result["indexing_file_ids"])
+        assert members["collection"]["name"] == local.name
+        findings = next(item["file_id"] for item in result["items"] if item["path"] == str(nested / "findings.txt"))
+        original = page.request.get(f"/api/objects/{findings}/source")
+        assert original.ok, original.text()
+        assert "reliable alloy testing" in original.text()
+        folder_path = "external/" + nested.as_posix().lstrip("/")
+        browse = page.request.get("/api/catalog/browse", params={"path": folder_path}).json()
+        assert [item["name"] for item in browse["items"]] == ["findings.txt"]
+        page.get_by_role("combobox", name=re.compile(r"^Scope")).click()
+        page.get_by_role("option", name="Collections", exact=True).click()
+        expect(findings_row).to_have_count(0)
+        rollup = grid.get_by_role("row", name=re.compile(r"Local notes.*Collection"))
+        expect(rollup.get_by_text("Completed", exact=True)).to_be_visible()
+        page.get_by_role("combobox", name=re.compile(r"^Scope")).click()
+        page.get_by_role("option", name="Files", exact=True).click()
+        findings_row.get_by_role("checkbox", name="Select findings.txt").check()
         page.get_by_role("button", name="Requeue 1 file").click()
         dialog = page.get_by_role("dialog", name="Requeue 1 file")
-        with page.expect_response(lambda response: response.url.endswith("/api/runs")
-                                  and response.request.method == "POST") as repeated:
+        with page.expect_response(lambda response: response.url.endswith("/api/runs") and response.request.method == "POST") as repeated:
             dialog.get_by_role("button", name="Queue files").click()
         assert repeated.value.ok, repeated.value.text()
         requeued = repeated.value.json()
-        assert requeued["id"] != second_run["id"] and requeued["resolved_count"] == 1
+        assert requeued["id"] != run_id and requeued["resolved_count"] == 1
         saved = page.request.get(f"/api/runs/{requeued['id']}").json()
-        assert saved["selection"]["paths"] == [str(second / "report.txt")]
+        assert saved["selection"]["paths"] == [str(nested / "findings.txt")]
+
+
+def test_queue_finds_and_resumes_paused_work_with_aligned_rows(isolated_library):
+    _, source, _ = isolated_library
+    with baseline_processors(isolated_library), dashboard_page(isolated_library, "queue-resume") as page:
+        def queue_file(name):
+            file = source / name
+            file.write_text("Synthetic queue fixture.")
+            response = page.request.post("/api/runs", data={
+                "queue_paths": [str(file)], "run_extraction": True, "build_embeddings": False,
+            })
+            assert response.ok, response.text()
+            return response.json()["id"]
+
+        run_id = queue_file("quarterly-report.txt")
+        queue_file("waiting-notes.txt")
+        paused = page.request.post(f"/api/runs/{run_id}/pause", data={})
+        assert paused.ok, paused.text()
+        page.set_viewport_size({"width": 1380, "height": 650})
+        page.goto("/queue")
+        grid = page.get_by_role("table", name="Processing queue")
+        row = grid.get_by_role("row", name=re.compile("quarterly-report.txt"))
+        expect(row.get_by_text("Read text", exact=True)).to_be_visible()
+        expect(grid.get_by_role("link", name="waiting-notes.txt")).to_be_visible()
+        header_box = grid.get_by_role("checkbox", name="Select files on this page").bounding_box()
+        row_box = row.get_by_role("checkbox", name="Select quarterly-report.txt").bounding_box()
+        assert abs((header_box["x"] + header_box["width"] / 2) - (row_box["x"] + row_box["width"] / 2)) <= 1
+        assert row.bounding_box()["height"] <= 29
+
+        page.get_by_role("textbox", name="Find in queue").fill("paused")
+        expect(grid.get_by_role("link", name="waiting-notes.txt")).to_have_count(0)
+        page.get_by_role("textbox", name="Find in queue").clear()
+        expect(grid.get_by_role("link", name="waiting-notes.txt")).to_be_visible()
+        page.get_by_role("combobox", name=re.compile(r"^Disposition")).click()
+        page.get_by_role("option", name="Paused", exact=True).click()
+        expect(grid.get_by_role("link", name="waiting-notes.txt")).to_have_count(0)
+        page.set_viewport_size({"width": 410, "height": 650})
+        resume = row.get_by_role("button", name="Resume run for quarterly-report.txt")
+        resume_box = resume.bounding_box()
+        assert resume_box["x"] + resume_box["width"] <= 410
+        with page.expect_response(lambda response: response.url.endswith(f"/api/runs/{run_id}/resume")) as resumed:
+            resume.click()
+        assert resumed.value.ok, resumed.value.text()
+        expect(page.get_by_text("Run resumed.", exact=True)).to_be_visible()
+        expect(row).to_have_count(0)
 
 
 def test_processor_settings_are_saved_on_a_dedicated_page(isolated_library):
@@ -514,7 +623,7 @@ def test_tool_and_collection_wiki_breadcrumbs_follow_stable_routes(isolated_libr
             ("/chat", "Chat"),
             ("/research", "Create a Report"),
             ("/library-overview", "Analyze Library"),
-            ("/tools/collections", "Create Collections"),
+            ("/tools/collections", "Collection Builder"),
             ("/topics", "Explore Topics"),
             ("/tools/ocr", "OCR Workbench"),
             ("/tools/wikis", "Wikis"),
@@ -572,6 +681,63 @@ def test_tool_and_collection_wiki_breadcrumbs_follow_stable_routes(isolated_libr
         expect(page).to_have_url(re.compile(collection_url + "$"))
         breadcrumbs.get_by_role("link", name="Collections", exact=True).click()
         expect(page).to_have_url(re.compile(r"/collections$"))
+
+
+def test_search_results_can_be_reviewed_and_saved_in_collection_builder(isolated_library):
+    _, source, env = isolated_library
+    store = Path(env["OSII_ROOT"])
+    file_ids = {}
+    for name, text in {
+        "inspection.txt": "Calibration verified across three seals. " * 8,
+        "reference.txt": "Calibration reference instructions for the factory.",
+        "garden.txt": "Seedlings thrive in rich soil.",
+    }.items():
+        original = source / name
+        original.write_text(text, encoding="utf-8")
+        file_ids[name] = NativeTextExtractor().extract(
+            source_path=original, data_volume_root=source.parent, osii_store=store,
+        )["file_id"]
+    write_chunk_manifest(store, chunk_size=100, overlap=20)
+    build_bm25_index(store)
+
+    with dashboard_page(isolated_library, "collection-builder") as page:
+        page.set_viewport_size({"width": 1280, "height": 640})
+        page.goto("/search?q=calibration&mode=lexical")
+        open_builder = page.get_by_role("link", name="Open in Collection Builder", exact=True)
+        expect(open_builder).to_be_in_viewport()
+        open_builder.click()
+        assert sorted(parse_qs(urlsplit(page.url).query)["file_id"]) == sorted([
+            file_ids["inspection.txt"], file_ids["reference.txt"],
+        ])
+        expect(page.get_by_role("heading", name="Collection Builder", exact=True)).to_be_visible()
+        picker = page.get_by_role("list", name="Collection file selector")
+        expect(picker.get_by_role("checkbox", checked=True)).to_have_count(2)
+        expect(picker.get_by_role("checkbox", name=re.compile("garden.txt"))).to_have_count(0)
+        assert page.request.get("/api/collections").json()["collections"] == []
+
+        save = page.get_by_role("button", name="Save collection", exact=True)
+        expect(save).to_be_in_viewport()
+        expect(save).to_be_disabled()
+        page.get_by_role("textbox", name="Collection name", exact=True).fill("Calibration notes")
+        picker.get_by_role("checkbox", name=re.compile("reference.txt")).click()
+        save.click()
+        expect(page.get_by_text("Collection saved.", exact=True)).to_be_visible()
+        collections = page.request.get("/api/collections").json()["collections"]
+        saved = next(collection for collection in collections if collection["name"] == "Calibration notes")
+        members = page.request.get(f"/api/collections/{saved['id']}/members").json()["file_ids"]
+        assert members == [file_ids["inspection.txt"]]
+
+        page.get_by_role("link", name="View collections", exact=True).click()
+        page.get_by_role("link", name="Open Collection Builder", exact=True).click()
+        page.get_by_role("textbox", name="Filter names or paths", exact=True).fill("garden")
+        expect(picker.get_by_role("checkbox")).to_have_count(1)
+        picker.get_by_role("checkbox", name=re.compile("garden.txt")).click()
+        page.get_by_role("combobox", name="Save to").click()
+        page.get_by_role("option", name="Calibration notes", exact=True).click()
+        page.get_by_role("button", name="Add files", exact=True).click()
+        expect(page.get_by_text("Documents added to the collection.", exact=True)).to_be_visible()
+        members = page.request.get(f"/api/collections/{saved['id']}/members").json()["file_ids"]
+        assert set(members) == {file_ids["inspection.txt"], file_ids["garden.txt"]}
 
 
 def test_setup_build_index_queues_existing_text_without_reopening_intake(isolated_library):
@@ -641,10 +807,10 @@ def test_setup_build_index_queues_existing_text_without_reopening_intake(isolate
         assert run["indexing_progress"]["completed_documents"] == 1
         page.get_by_role("link", name="Back to queue").click()
         row.get_by_role("button", name=f"Actions for {file.name}").click()
-        page.get_by_role("menuitem", name="Queue another action").click()
-        dialog = page.get_by_role("dialog", name="Queue action")
-        dialog.get_by_role("combobox", name="Processing action").click()
-        page.get_by_role("option", name="Build embeddings", exact=True).click()
+        actions = page.get_by_role("region", name=f"Actions for {file.name}")
+        expect(actions.get_by_role("button", name="Summarize", exact=True)).to_be_enabled()
+        actions.get_by_role("button", name="Build embeddings", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Build embeddings")
         with page.expect_response(lambda response: response.url.endswith("/api/embeddings/build")
                                   and response.request.method == "POST") as selected:
             dialog.get_by_role("button", name="Queue processing").click()
@@ -689,7 +855,7 @@ class FixtureWiki(Enricher):
     def enrich(self, request):
         document = request.scope.documents[0]
         data = WikiMarkdownArtifactData(title="Inspection wiki",
-            markdown="## Inspection guidance\\n\\n" + document.text,
+            markdown="## Inspection guidance\\n\\n" + document.text + "\\n\\nSee [" + document.file_id + "].",
             citations=[ProvenanceRef(file_id=document.file_id)])
         return EnrichmentResponse(request_id=request.request_id, processor=self.descriptor,
             artifacts=[Artifact(id="wiki", kind="wiki_markdown", media_type="application/json", standard_data=data)])
@@ -752,6 +918,9 @@ app = create_processor_app(FixtureWiki())
         page.get_by_role("link", name="Read wiki", exact=True).click()
         expect(page.get_by_role("heading", name="Wikis", exact=True)).to_be_visible()
         expect(page.get_by_role("article").get_by_text("The inspection team documented thermal seals and copper joints.", exact=True)).to_be_visible()
+        article = page.get_by_role("article")
+        expect(article.get_by_role("link", name="Source 1", exact=True)).to_have_attribute("href", f"/files/{file_id}")
+        expect(article).not_to_contain_text(file_id)
         page.reload()
         expect(page.get_by_role("article").get_by_role("heading", name="Inspection guidance")).to_be_visible()
         page.get_by_text("Source documents (1)", exact=True).click()
@@ -979,3 +1148,78 @@ if shutil.which("tesseract") is None:
         page.goto("/intake")
         expect(page.get_by_role("button", name="Browse files", exact=True)).to_have_count(0)
         assert not page.request.get("/api/intake/quick-start").json()["ready"]
+
+
+def test_office_preview_file_products_queue_recovery_chat_and_report_download(isolated_library):
+    from zipfile import ZipFile
+
+    from osii.domain.processing.jobs import create_run_record, save_run, using_job_store
+    from osii.extraction.common import init_doc_context, record_source_metadata
+
+    _, source_dir, env = isolated_library
+    store = Path(env["OSII_ROOT"])
+    slides = source_dir / "slides.pptx"
+    with pymupdf.open() as document:
+        thumbnail = document.new_page(width=1, height=1).get_pixmap().tobytes("png")
+    with ZipFile(slides, "w") as archive:
+        archive.writestr("docProps/thumbnail.png", thumbnail)
+    context = init_doc_context(slides, source_dir.parent)
+    record_source_metadata(store, context, "Browser fixture")
+    failed = source_dir / "failed.pdf"
+    failed.write_bytes(b"Synthetic bad PDF")
+    with using_job_store(store):
+        run = create_run_record([failed], source_dir, Path(env["UPLOAD_ORIGINALS_ROOT"]), osii_root=store)
+        run.update(workflow="intake", status="done", total=1, completed=1)
+        run["items"][0].update(status="error", error="Could not read PDF", steps={"extraction": "error"})
+        save_run(run)
+
+    with dashboard_page(isolated_library, "previews-and-recovery-trace") as page:
+        page.goto("/files")
+        health = page.get_by_role("region", name="Library health")
+        expect(health).to_contain_text("Text 0/1")
+        expect(health).to_contain_text("1 file needs attention")
+        image = page.get_by_role("img", name="slides.pptx thumbnail")
+        expect(image).to_be_visible()
+        page.wait_for_function("document.querySelector('img[alt=\"slides.pptx thumbnail\"]')?.naturalWidth === 1")
+        page.get_by_role("button", name="Open file slides.pptx").click()
+        page.get_by_role("button", name="Summary", exact=True).click()
+        expect(page.get_by_text("No summary saved.")).to_be_visible()
+        page.get_by_role("button", name="Document metadata", exact=True).click()
+        expect(page.get_by_text("No document metadata saved.")).to_be_visible()
+        page.get_by_role("button", name="Collapse file products").click()
+        expect(page.get_by_role("button", name="Summary", exact=True)).to_have_count(0)
+        page.reload()
+        expect(page.get_by_role("button", name="Expand file products")).to_be_visible()
+
+        page.goto("/files")
+        page.evaluate("localStorage.setItem('osii:intake-files', JSON.stringify([{path: 'existing.txt', name: 'existing.txt'}]))")
+        health.get_by_role("button", name="Review files for a new run").click()
+        expect(page.get_by_role("heading", name="Advanced intake")).to_be_visible()
+        saved = page.evaluate("JSON.parse(localStorage.getItem('osii:intake-files')).map(file => file.name)")
+        assert saved == ["existing.txt", failed.name]
+
+        page.goto("/chat")
+        question = page.get_by_role("textbox", name="Question")
+        page.route("**/api/chat", lambda route: route.fulfill(json={
+            "answer": "\n\n".join(["A long answer about the synthetic file."] * 90),
+            "provider": "fixture", "citations": [],
+        }))
+        question.fill("What is in this file?")
+        page.get_by_role("button", name="Send").click()
+        log = page.get_by_role("log", name="Conversation")
+        expect(log.get_by_text("A long answer about the synthetic file.").last).to_be_attached()
+        assert log.evaluate("(pane) => pane.scrollHeight > pane.clientHeight && pane.scrollTop > 0")
+        expect(question).to_be_in_viewport()
+
+        report = {
+            "markdown": "# Intake status\n\nReport with saved draft text.",
+            "sources": [], "warnings": [], "provider": "fixture", "model": None,
+            "documents_in_scope": 1, "documents_sampled": 1, "format": "markdown",
+            "scope": {"scope_type": "object", "file_id": context["file_id"]}, "prompt": "Test a saved draft",
+        }
+        page.evaluate("(report) => sessionStorage.setItem('osii:research:v1:local', JSON.stringify({ ...report, report }))", report)
+        page.goto("/research")
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download report", exact=True).click()
+        assert download.value.suggested_filename == "report-Intake-status.md"
+        assert "Report with saved draft text." in Path(download.value.path()).read_text(encoding="utf-8")

@@ -189,7 +189,13 @@ def delete_collection(osii_root: Path, collection_id: str) -> bool:
     directory = _collection_dir(osii_root, collection_id)
     if not directory.exists():
         return False
-    shutil.rmtree(directory)
+    from osii.domain.artifacts.products import _lock
+    from osii.domain.storage.filesystem import filesystem_path
+    from osii.domain.storage.product_history import purge_histories
+
+    with _lock(osii_root):
+        shutil.rmtree(filesystem_path(directory))
+        purge_histories(osii_root, [directory])
     rebuild_catalog(osii_root)
     return True
 

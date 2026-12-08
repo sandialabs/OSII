@@ -12,6 +12,7 @@ from pathlib import Path
 
 from osii.domain.artifacts.artifact_staleness import mark_artifacts_stale
 from osii.domain.storage.atomic import atomic_write_text
+from osii.domain.storage.filesystem import display_path, filesystem_path, resolve_path
 from osii.domain.storage.ids import compute_file_id
 from osii.domain.storage.store import object_dir
 from osii.expert_context import resolve_expert_context, save_expert_context
@@ -21,7 +22,7 @@ EXTRACTION_FILES = ("text.txt", "manifest.jsonl", "provenance.toml")
 
 def extractions_dir(osii_root: Path, file_id: str) -> Path:
     path = object_dir(osii_root, file_id) / "extractions"
-    path.mkdir(parents=True, exist_ok=True)
+    filesystem_path(path).mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -30,7 +31,7 @@ def extraction_index_path(osii_root: Path, file_id: str) -> Path:
 
 
 def _load_index(osii_root: Path, file_id: str) -> dict:
-    path = extraction_index_path(osii_root, file_id)
+    path = filesystem_path(extraction_index_path(osii_root, file_id))
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -109,13 +110,13 @@ def _variant_record(bundle: Path, variant_id: str, *, created_utc: str | None = 
 
 
 def _archive_legacy_primary(osii_root: Path, file_id: str) -> dict | None:
-    obj = object_dir(osii_root, file_id)
+    obj = filesystem_path(object_dir(osii_root, file_id))
     index = _load_index(osii_root, file_id)
     if index["variants"] or not (obj / "text.txt").is_file():
         return None
     extractor_name, _, _ = _provenance_record(obj)
     variant_id = f"legacy-{_slug(extractor_name)}-{uuid.uuid4().hex[:8]}"
-    destination = extractions_dir(osii_root, file_id) / variant_id
+    destination = filesystem_path(extractions_dir(osii_root, file_id) / variant_id)
     _copy_extraction_bundle(obj, destination)
     record = _variant_record(destination, variant_id)
     index = {"primary_id": variant_id, "variants": [record]}
@@ -127,7 +128,7 @@ def list_extraction_variants(
     osii_root: Path, file_id: str, *, include_artifacts: bool = False
 ) -> dict | None:
     obj = object_dir(osii_root, file_id)
-    if not obj.is_dir():
+    if not filesystem_path(obj).is_dir():
         return None
     _archive_legacy_primary(osii_root, file_id)
     index = _load_index(osii_root, file_id)
@@ -173,9 +174,9 @@ def list_extraction_artifacts(
 def _extraction_artifacts(
     osii_root: Path, file_id: str, variant_id: str, *, maximum_json_bytes: int
 ) -> list[dict]:
-    bundle = (extractions_dir(osii_root, file_id) / variant_id).resolve()
+    bundle = filesystem_path(extractions_dir(osii_root, file_id) / variant_id).resolve()
     try:
-        bundle.relative_to(extractions_dir(osii_root, file_id).resolve())
+        bundle.relative_to(filesystem_path(extractions_dir(osii_root, file_id)).resolve())
     except ValueError as exc:
         raise FileNotFoundError(f"Extraction variant not found: {variant_id}") from exc
 
@@ -194,7 +195,7 @@ def _extraction_artifacts(
         artifact_path = (bundle / str(record["path"])).resolve()
         try:
             artifact_path.relative_to(bundle)
-            relpath = artifact_path.relative_to(osii_root.resolve()).as_posix()
+            relpath = display_path(artifact_path).relative_to(resolve_path(osii_root)).as_posix()
         except ValueError:
             continue
         item = {
@@ -226,15 +227,15 @@ def primary_extraction_dir(osii_root: Path, file_id: str) -> Path | None:
     if not state or not state.get("primary_id"):
         return None
     path = extractions_dir(osii_root, file_id) / str(state["primary_id"])
-    return path if path.is_dir() else None
+    return path if filesystem_path(path).is_dir() else None
 
 
 def read_extraction_text(osii_root: Path, file_id: str, variant_id: str) -> dict:
     state = list_extraction_variants(osii_root, file_id)
     if not state or not any(item["id"] == variant_id for item in state["variants"]):
         raise FileNotFoundError("Extraction version not found")
-    bundle = (extractions_dir(osii_root, file_id) / variant_id).resolve()
-    if not bundle.is_relative_to(extractions_dir(osii_root, file_id).resolve()):
+    bundle = filesystem_path(extractions_dir(osii_root, file_id) / variant_id).resolve()
+    if not bundle.is_relative_to(filesystem_path(extractions_dir(osii_root, file_id)).resolve()):
         raise FileNotFoundError("Extraction version not found")
     text = (bundle / "text.txt").read_text(encoding="utf-8")
     segments = [json.loads(line) for line in (bundle / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -247,12 +248,12 @@ def promote_extraction_variant(osii_root: Path, file_id: str, variant_id: str) -
     index = _load_index(osii_root, file_id)
     if not any(item.get("id") == variant_id for item in index["variants"]):
         raise FileNotFoundError(f"Extraction variant not found: {variant_id}")
-    source = extractions_dir(osii_root, file_id) / variant_id
+    source = filesystem_path(extractions_dir(osii_root, file_id) / variant_id)
     if not (source / "text.txt").is_file():
         raise RuntimeError(f"Extraction variant has no text: {variant_id}")
 
     previous = index.get("primary_id")
-    obj = object_dir(osii_root, file_id)
+    obj = filesystem_path(object_dir(osii_root, file_id))
     for name in EXTRACTION_FILES:
         candidate = source / name
         target = obj / name
@@ -261,12 +262,13 @@ def promote_extraction_variant(osii_root: Path, file_id: str, variant_id: str) -
         else:
             target.unlink(missing_ok=True)
 
-    staged_artifacts = obj / f".artifacts-{uuid.uuid4().hex}"
-    shutil.copytree(source / "artifacts", staged_artifacts)
-    current_artifacts = obj / "artifacts"
-    if current_artifacts.exists():
-        shutil.rmtree(current_artifacts)
-    staged_artifacts.replace(current_artifacts)
+    with tempfile.TemporaryDirectory(prefix=".a-", dir=obj) as temporary:
+        staged_artifacts = Path(temporary) / "a"
+        shutil.copytree(source / "artifacts", staged_artifacts)
+        current_artifacts = obj / "artifacts"
+        if current_artifacts.exists():
+            shutil.rmtree(current_artifacts)
+        staged_artifacts.replace(current_artifacts)
 
     index["primary_id"] = variant_id
     _write_index(osii_root, file_id, index)
@@ -302,7 +304,7 @@ def extract_document_variant(
     file_id = compute_file_id(source_path)
     scope = {"scope_type": "object", "file_id": file_id}
     expert_context = resolve_expert_context(osii_root, scope, expert_context)
-    with tempfile.TemporaryDirectory(prefix="osii-extraction-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="ox-") as temporary:
         temporary_root = Path(temporary) / ".osii"
         if expert_context:
             save_expert_context(temporary_root, scope, expert_context)

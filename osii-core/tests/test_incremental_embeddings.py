@@ -1,9 +1,11 @@
 """Selected embeddings: failure recovery, vector preservation, and immutable snapshots."""
 
+import errno
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 import faiss
 import numpy as np
@@ -18,6 +20,7 @@ from osii.domain.storage.objects import (
 from osii.domain.storage.store import ensure_osii_store_layout
 from osii.indexing import incremental
 from osii.indexing.common import ensure_embeddings_dir
+from osii.processor_sdk import diagnostics
 
 
 class Client:
@@ -153,6 +156,30 @@ def test_only_selected_text_is_read_and_unrelated_vectors_are_preserved(
     for key, vector in old_vectors.items():
         np.testing.assert_array_equal(vectors[key], vector)
     assert old_snapshot.exists()  # Readers with an earlier snapshot can finish.
+
+
+def test_embedding_reuses_vectors_when_saved_text_is_temporarily_locked(library, monkeypatch):
+    root, client = library
+    file_id = document(root, "saved.txt", "Already indexed text")
+    embed(root, [file_id])
+    original = incremental.generate_chunk_records
+    reads = []
+    waits = []
+
+    def temporarily_locked(*args, **kwargs):
+        reads.append(1)
+        if len(reads) in {1, 3}:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(diagnostics, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(diagnostics.time, "sleep", waits.append)
+    monkeypatch.setattr(incremental, "generate_chunk_records", temporarily_locked)
+    report = embed(root, [file_id])
+    assert report["completed_documents"] == 1
+    assert report["reused_chunks"] == 1
+    assert waits == [1, 1]
+    assert client.calls == [["Already indexed text"]]
 
 
 def test_retry_skips_completed_documents_and_successes_after_failed_middle_chunk(

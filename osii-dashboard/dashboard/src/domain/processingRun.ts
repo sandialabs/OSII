@@ -82,3 +82,49 @@ export function recordedFileStages(run: ProcessingRun, item: RunFile, indexingFi
   ];
   return stages.flatMap(({ label, processor, status }) => status ? [{ label, processor, status }] : []);
 }
+
+export function filesNeedingAttention(runs: ProcessingRun[]): RunFile[] {
+  const ordered = [...runs].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const files = new Map<string, { item: RunFile; failures: Set<string> }>();
+  const pathsById = new Map<string, string>();
+  for (const run of ordered) {
+    for (const item of run.items ?? []) {
+      if (item.file_id && item.path) pathsById.set(item.file_id, item.path);
+    }
+  }
+  for (const run of ordered) {
+    const indexed = new Set(run.indexing_file_ids);
+    for (const item of run.items ?? []) {
+      const path = item.path || pathsById.get(item.file_id ?? "");
+      const key = path || item.file_id;
+      if (!key) continue;
+      const state = files.get(key) ?? { item: { ...item, path }, failures: new Set<string>() };
+      if (path) state.item = { ...item, path };
+      const stages = recordedFileStages(run, item, indexed);
+      for (const stage of stages) {
+        if (["error", "partial"].includes(stage.status)) state.failures.add(stage.label);
+        if (["done", "reused"].includes(stage.status)) state.failures.delete(stage.label);
+      }
+      if (stages.some(stage => ["error", "partial"].includes(stage.status))) {
+        state.failures.delete("File processing");
+      } else if (item.status === "done" || item.status === "metadata_only") {
+        state.failures.delete("File processing");
+      } else if (item.status === "error" || item.status === "partial"
+        || (run.status === "error" && ["pending", "queued", "running"].includes(item.status))) {
+        state.failures.add("File processing");
+      }
+      if (item.steps?.source === "done") state.failures.delete("Check source");
+      files.set(key, state);
+    }
+  }
+  return [...files.values()].filter(state => state.failures.size).map(state => state.item);
+}
+
+export function runFilesForNewQueue(run: ProcessingRun): RunFile[] {
+  const failed = new Set(failedRunFiles(run));
+  return (run.items ?? []).filter(item => item.path && (
+    failed.has(item)
+    || (item.file_id && run.indexing_progress?.failures[item.file_id])
+    || (run.status === "error" && ["pending", "queued", "running"].includes(item.status))
+  ));
+}

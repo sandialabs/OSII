@@ -134,16 +134,26 @@ class LocalStatsKeywordsEnricher(Enricher):
 
 
 DEFAULT_SYNTHESIS_INSTRUCTIONS = (
-    "Write a concise grounded Mathpix Markdown synthesis. Use LaTeX math delimiters for mathematical notation and preserve tables when useful. Cite source file IDs in square "
-    "brackets. Do not introduce facts absent from the sources. Begin with # followed by a concise descriptive document title inferred from the content, not an opaque filename."
+    "Write a concise grounded Mathpix Markdown synthesis. Use LaTeX math delimiters for mathematical notation and preserve tables when useful. Cite evidence with the supplied numbered "
+    "source labels, such as [Source 1]. Do not introduce facts absent from the sources. Begin with # followed by a concise descriptive document title inferred from the content, not an opaque filename."
 )
 
 
-def synthesis_prompt(request: SynthesisRequest) -> str:
+def synthesis_source_numbers(documents) -> dict[str, int]:
+    keys = dict.fromkeys(document.file_id or document.filename for document in documents)
+    return {key: index for index, key in enumerate(keys, 1)}
+
+
+def synthesis_prompt(request: SynthesisRequest, source_numbers: dict[str, int] | None = None) -> str:
+    documents = request.scope.documents
+    if source_numbers is None:
+        source_numbers = synthesis_source_numbers(documents)
     sources = []
-    for document in request.scope.documents:
+    for document in documents:
         text = document.text or "\n\n".join(segment.text for segment in document.segments)
-        sources.append(f"SOURCE {document.file_id or document.filename}:\n{text}")
+        number = source_numbers[document.file_id or document.filename]
+        name = f" ({document.filename})" if document.filename != document.file_id else ""
+        sources.append(f"[Source {number}]{name}:\n{text}")
     instructions = str(request.config.get("instructions") or DEFAULT_SYNTHESIS_INSTRUCTIONS).strip()
     context = str(request.expert_context or "").strip()
     guidance = f"\n\nADDITIONAL GUIDANCE:\n{context}" if context else ""
@@ -189,7 +199,7 @@ def model_synthesis_response(request: SynthesisRequest, descriptor: ProcessorDes
     if not isinstance(markdown, str) or not markdown.strip():
         raise ValueError("Provider returned empty synthesis text.")
     return SynthesisResponse(request_id=request.request_id, processor=descriptor, markdown=markdown.strip(),
-        citations=[ProvenanceRef(file_id=doc.file_id) for doc in request.scope.documents if doc.file_id],
+        citations=[ProvenanceRef(file_id=file_id) for file_id in dict.fromkeys(doc.file_id for doc in request.scope.documents if doc.file_id)],
         metadata={**(metadata or {}), "model": model, **suggested_title(request, markdown, model_generated=True)})
 
 

@@ -57,7 +57,7 @@ def test_wiki_edits_keep_history_and_regeneration_candidates(temp_osii_root, sco
         root, scope, kind="wiki", method="test", payload=wiki("Original")
     )
     path = product_path(root, scope, filename)
-    original = read_product(path)
+    original = read_product(temp_osii_root, path)
     edited = edit_product(root, scope, filename, "Human revision", original["current"])
     with pytest.raises(FileExistsError):
         edit_product(root, scope, filename, "Stale draft", original["current"])
@@ -72,7 +72,7 @@ def test_wiki_edits_keep_history_and_regeneration_candidates(temp_osii_root, sco
             method="test",
             payload=wiki("Duplicate publication"),
         )
-    history = read_product(path)
+    history = read_product(temp_osii_root, path)
     assert len(history["revisions"]) == 3
     assert history["current"] == edited["current"]
     assert history["data"]["markdown"] == "Human revision"
@@ -89,14 +89,14 @@ def test_wiki_edits_keep_history_and_regeneration_candidates(temp_osii_root, sco
     assert restored["data"]["markdown"] == "New generation"
     delete_scope_enrichment(root, scope, filename)
     assert get_scope_enrichment_payload(root, scope, filename) is None
-    assert len(read_product(path)["revisions"]) == 4
+    assert len(read_product(temp_osii_root, path)["revisions"]) == 4
 
 
 def test_legacy_wiki_is_imported_without_losing_original(temp_osii_root):
     scope = {"scope_type": "root"}
     path = product_path(temp_osii_root, scope, "wiki--legacy.json")
     path.write_text(json.dumps(wiki("Legacy")))
-    original = read_product(path)
+    original = read_product(temp_osii_root, path)
     result = edit_product(
         temp_osii_root, scope, path.name, "Edited", original["current"]
     )
@@ -200,7 +200,7 @@ def test_repeated_human_edits_are_distinct_even_with_generated_provenance(
         )
     path = product_path(temp_osii_root, scope, "wiki--test.json")
     first = edit_product(
-        temp_osii_root, scope, path.name, "First edit", read_product(path)["current"]
+        temp_osii_root, scope, path.name, "First edit", read_product(temp_osii_root, path)["current"]
     )
     second = edit_product(
         temp_osii_root, scope, path.name, "Second edit", first["current"]
@@ -298,7 +298,7 @@ def test_parallel_saves_accept_one_revision_and_preserve_both_drafts(temp_osii_r
         temp_osii_root, scope, kind="wiki", method="test", payload=wiki("Original")
     )
     path = product_path(temp_osii_root, scope, "wiki--test.json")
-    expected = read_product(path)["current"]
+    expected = read_product(temp_osii_root, path)["current"]
 
     def save(text):
         try:
@@ -310,7 +310,7 @@ def test_parallel_saves_accept_one_revision_and_preserve_both_drafts(temp_osii_r
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(save, ["First draft", "Second draft"]))
     assert sorted(results) == ["conflict", "saved"]
-    assert len(read_product(path)["revisions"]) == 2
+    assert len(read_product(temp_osii_root, path)["revisions"]) == 2
 
 
 def test_default_binding_can_be_restored_without_pin_to_todays_model(temp_osii_root):
@@ -349,7 +349,7 @@ def test_committed_wiki_is_visible_when_compatibility_view_is_missing(temp_osii_
             temp_osii_root, scope, kind="wiki", method="test", payload=wiki("Retry")
         )
         assert json.loads(path.read_text())["markdown"] == "Committed"
-        assert len(read_product(path)["revisions"]) == 1
+        assert len(read_product(temp_osii_root, path)["revisions"]) == 1
 
 
 def test_revision_api_returns_library_identity_and_rejects_stale_save(

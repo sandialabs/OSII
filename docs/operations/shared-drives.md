@@ -56,21 +56,19 @@ the already connected source; the second is ordinary local OSII state.
 
 ## What the dashboard shows
 
-Intake displays:
+Use **Intake & Setup → Add folder tree** to add a mounted share or local folder
+with its existing subfolders. You can add another tree to the same library
+whenever you need it. Give each tree a collection name to work with it in
+**Collections**.
 
-- whether the source is local or shared;
-- the exact documents root OSII is allowed to browse;
-- whether the source is currently readable or read-only;
-- the separate `.osii` artifact location and whether it is writable.
-
-If a share disconnects while OSII is running, Intake becomes unavailable for
-new processing and explains which source needs attention. Existing canonical
-artifacts remain local and usable after the source reconnects. Use **Rescan
-source paths** if files were reorganized on the share.
+If a share disconnects, use **Locations** or **Folder path** to choose an
+accessible tree. Saved documents and their products remain in the library.
+Originals on the share become available again when it reconnects. Use
+**Rescan source paths** if files were reorganized on the configured share.
 
 ## Runtime storage
 
 Keep runtime databases and indexes on local disk. OSII reads originals through
 the mounted path and does not manage share credentials. Use distinct local
-runtime directories for distinct source libraries. For resumable discovery and
-bounded processing, follow [File inventory](large-volumes.md).
+runtime directories for distinct catalogs, indexes, and processing histories.
+For resumable discovery and bounded processing, follow [File inventory](large-volumes.md).

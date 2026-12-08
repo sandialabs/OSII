@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ from osii.indexing.common import (
     truncate_for_embedding,
 )
 from osii.model_clients import create_embedding_client
+from osii.processor_sdk.diagnostics import retry_file_access
 from osii.search.lexical import build_bm25_index
 
 
@@ -251,20 +253,20 @@ def _embed_selected(
         "paused": False,
     }
     documents, keys = {}, {}
+    chunk_records = partial(
+        generate_chunk_records, osii_root, method=chunking_method,
+        chunk_size=chunk_size, overlap=chunk_overlap,
+    )
     for file_id in file_ids:
         try:
-            rows = generate_chunk_records(
-                osii_root,
-                file_ids={file_id},
-                method=chunking_method,
-                chunk_size=chunk_size,
-                overlap=chunk_overlap,
-            )
+            rows = retry_file_access(partial(chunk_records, file_ids={file_id}))
             if not rows:
                 raise ValueError("Document has no extracted text to embed")
             documents[file_id] = rows
             keys[file_id] = [embedding_input_key(row, model) for row in rows]
-        except (OSError, ValueError, RuntimeError) as exc:
+        except OSError as exc:
+            report["failures"][file_id] = f"Could not read saved text for embeddings: {exc}"
+        except (ValueError, RuntimeError) as exc:
             report["failures"][file_id] = str(exc)
     # WAL and FULL commits retain each successful response across worker exits.
     with closing(
@@ -441,14 +443,12 @@ def _embed_selected(
         # vectors as current for a different text revision.
         for file_id in list(completed):
             try:
-                fresh = generate_chunk_records(
-                    osii_root,
-                    file_ids={file_id},
-                    method=chunking_method,
-                    chunk_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-            except (OSError, ValueError, RuntimeError):
+                fresh = retry_file_access(partial(chunk_records, file_ids={file_id}))
+            except OSError as exc:
+                completed.remove(file_id)
+                report["failures"][file_id] = f"Could not recheck saved text for embeddings: {exc}"
+                continue
+            except (ValueError, RuntimeError):
                 fresh = []
             if [embedding_input_key(row, model) for row in fresh] != keys[file_id]:
                 completed.remove(file_id)

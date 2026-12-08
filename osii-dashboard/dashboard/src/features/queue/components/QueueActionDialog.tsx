@@ -1,19 +1,18 @@
 import { useState } from "react";
 import {
   Alert, Autocomplete, Button, Dialog, DialogActions, DialogContent, DialogTitle,
-  LinearProgress, MenuItem, Stack, TextField, Typography,
+  FormControlLabel, LinearProgress, MenuItem, Radio, RadioGroup, Stack, TextField, Typography,
 } from "@mui/material";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { findCatalogFiles, queueObjectExtraction } from "../../../api/objects";
 import { runCollectionSynthesis, runObjectSynthesis } from "../../../api/jobs";
-import { createProcessingRun, queueSavedFileEmbeddings } from "../../../api/queue";
-import { getToolCatalog, type ToolMethod } from "../../../api/tools";
+import { createProcessingRun, queueSavedFileEmbeddings, type QueueStage } from "../../../api/queue";
 import type { ScopeDescribeRequest } from "../../../api/types";
 import { ScopePicker } from "../../../components/discovery/ScopePicker";
-import { sourceCompatibility, sourceExtension } from "../../../domain/fileCompatibility";
+import { sourceExtension } from "../../../domain/fileCompatibility";
 import { ToolActionPanel } from "../../files/components/ToolActionPanel";
+import { actionLabels, hasQueueScope, QueueActionMap, useQueueActions, type QueueTarget } from "./QueueActionMap";
 
-export type QueueTarget = { scope: ScopeDescribeRequest | null; path: string | null; name: string };
 const scopeLabels = { object: "File", folder: "Folder", collection: "Collection", root: "Library" };
 const emptyScope: Record<ScopeDescribeRequest["scope_type"], ScopeDescribeRequest> = {
   object: { scope_type: "object", file_id: "" },
@@ -22,20 +21,9 @@ const emptyScope: Record<ScopeDescribeRequest["scope_type"], ScopeDescribeReques
   root: { scope_type: "root" },
 };
 
-function scopeReady(scope: ScopeDescribeRequest | null) {
-  if (!scope) return false;
-  if (scope.scope_type === "root") return true;
-  if (scope.scope_type === "object") return Boolean(scope.file_id);
-  return Boolean(scope.scope_type === "folder" ? scope.folder_id : scope.collection_id);
-}
-
-function methodLabel(method: ToolMethod) {
-  const prefix = method.execution === "scope" ? "Enrichment" : method.action === "text.read" ? "Extraction" : "Synthesis";
-  return `${prefix} · ${method.label}`;
-}
-
-export function QueueActionDialog({ target, onClose, onQueued }: {
+export function QueueActionDialog({ target, initialStage, onClose, onQueued }: {
   target: QueueTarget | null;
+  initialStage?: QueueStage;
   onClose: () => void;
   onQueued: (runId: string) => void;
 }) {
@@ -43,24 +31,18 @@ export function QueueActionDialog({ target, onClose, onQueued }: {
   const [file, setFile] = useState<Awaited<ReturnType<typeof findCatalogFiles>>["items"][number] | null>(null);
   const [search, setSearch] = useState("");
   const [choice, setChoice] = useState("");
-  const catalog = useQuery({ queryKey: ["tool-catalog"], queryFn: getToolCatalog, staleTime: 30_000 });
+  const [stage, setStage] = useState(initialStage);
   const files = useQuery({
     queryKey: ["queue-target-files", search],
     queryFn: ({ signal }) => findCatalogFiles(search, signal),
     enabled: !target && scope?.scope_type === "object",
   });
   const filename = file?.filename ?? target?.name;
-  const type = scope?.scope_type ?? "object";
-  const supported = (catalog.data?.methods ?? []).filter(method => method.scopes.includes(type) && (
-    method.execution === "scope" && scopeReady(scope)
-    || method.action === "summary.write" && scopeReady(scope) && (type === "object" || type === "collection")
-    || method.action === "text.read" && type === "object" && Boolean(filename)
-      && sourceCompatibility({ filename, mime: file?.mime }, method.source_types ?? {}) === "supported"
-  ));
-  const embedding = (type === "root" || type === "object") && scopeReady(scope);
-  const embed = choice === "configured-embedding" && embedding;
-  const method = supported.find(item => item.id === choice);
-  const value = method?.id ?? (embed ? choice : "");
+  const { actions, catalog, document, kind: type } = useQueueActions(target ?? { scope, path: null, name: filename ?? "" });
+  const selected = actions.find(option => option.stage === stage);
+  const methods = selected?.methods ?? [];
+  const embed = stage === "embedding" && !selected?.reason;
+  const method = methods.find(item => item.id === choice) ?? (methods.length === 1 ? methods[0] : undefined);
   const scopeTool = method?.execution === "scope";
   const job = useMutation({
     mutationFn: async () => {
@@ -73,7 +55,7 @@ export function QueueActionDialog({ target, onClose, onQueued }: {
       if (method.action === "summary.write" && sourceId) {
         return (await runObjectSynthesis(sourceId, { synthesizer_name: method.id })).run_id;
       }
-      if (method.action === "text.read" && sourceId) {
+      if (method.action === "text.read" && sourceId && document) {
         return (await queueObjectExtraction(sourceId, { extractor_name: method.id, extraction_policy: "save_variant" })).id;
       }
       if (method.action === "text.read" && target?.path) {
@@ -93,14 +75,13 @@ export function QueueActionDialog({ target, onClose, onQueued }: {
     setScope(next);
     setFile(null);
     setSearch("");
+    setStage(undefined);
     setChoice("");
     job.reset();
   };
   const locked = job.isPending;
-  const allowed = catalog.data?.permissions?.run !== false;
-
   return <Dialog open onClose={locked ? undefined : onClose} fullWidth maxWidth="sm">
-    <DialogTitle>Queue action</DialogTitle>
+    <DialogTitle>{initialStage ? actionLabels[initialStage] : "Queue action"}</DialogTitle>
     <DialogContent>
       <Stack spacing={1.5} sx={{ pt: 1 }}>
         {target ? <Typography variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>{target.name}</Typography> : <>
@@ -115,6 +96,7 @@ export function QueueActionDialog({ target, onClose, onQueued }: {
             onChange={(_, item) => {
               setFile(item);
               setScope({ scope_type: "object", file_id: item?.file_id ?? "" });
+              setStage(undefined);
               setChoice("");
               job.reset();
             }}
@@ -127,21 +109,26 @@ export function QueueActionDialog({ target, onClose, onQueued }: {
         </>}
         {catalog.isPending && <LinearProgress aria-label="Loading actions" />}
         {(catalog.error || files.error || job.error) && <Alert severity="error">{(catalog.error || files.error || job.error)?.message}</Alert>}
-        <TextField select size="small" fullWidth label="Processing action" value={value} disabled={locked || (!supported.length && !embedding)}
+        {!initialStage && hasQueueScope(scope) && <QueueActionMap actions={actions} value={stage} disabled={locked}
+          onChoose={next => { setStage(next); setChoice(""); job.reset(); }} />}
+        {selected?.reason && <Typography variant="body2" color="text.secondary">{selected.reason}</Typography>}
+        {!selected?.reason && methods.length > 1 && <RadioGroup aria-label="Processor" value={choice}
           onChange={event => { setChoice(event.target.value); job.reset(); }}>
-          <MenuItem value="" disabled>Choose an action</MenuItem>
-          {supported.map(item => <MenuItem key={item.id} value={item.id}>{methodLabel(item)}</MenuItem>)}
-          {embedding && <MenuItem value="configured-embedding">{type === "root" ? "Rebuild search index" : "Build embeddings"}</MenuItem>}
-        </TextField>
-        {scope && scopeTool && <ToolActionPanel key={`${JSON.stringify(scope)}:${method.id}`} scope={scope}
+          {methods.map(item => <FormControlLabel key={item.id} value={item.id} disabled={locked}
+            control={<Radio size="small" sx={{ p: 0.5 }} />} label={item.label} sx={{ mx: 0 }} />)}
+        </RadioGroup>}
+        {!selected?.reason && methods.length === 1 && <Typography variant="body2" color="text.secondary">{methods[0].label}</Typography>}
+        {scope && scopeTool && !selected?.reason && <ToolActionPanel key={`${JSON.stringify(scope)}:${method.id}`} scope={scope}
           action={method.action} methodId={method.id} onQueued={onQueued} compact />}
-        {method?.action === "text.read" && !scopeTool && <Typography variant="caption" color="text.secondary">Saves another extraction version.</Typography>}
+        {method?.action === "text.read" && !scopeTool && <Typography variant="caption" color="text.secondary">
+          {document ? "Saves another extraction version." : "Reads text from the original."}
+        </Typography>}
         {embed && type === "root" && <Typography variant="caption" color="text.secondary">Rebuilds the index for the whole library.</Typography>}
       </Stack>
     </DialogContent>
     <DialogActions>
       <Button onClick={onClose} disabled={locked}>Close</Button>
-      {!scopeTool && <Button variant="contained" onClick={() => job.mutate()} disabled={!value || locked || !allowed}>
+      {!scopeTool && <Button variant="contained" onClick={() => job.mutate()} disabled={(!method && !embed) || locked || Boolean(selected?.reason)}>
         {locked ? "Queueing…" : "Queue processing"}
       </Button>}
     </DialogActions>

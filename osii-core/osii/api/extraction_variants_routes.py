@@ -173,7 +173,7 @@ def copy_extraction_product(
         filename = f"extraction-copy--{suffix}.json"
         scope = {"scope_type": "object", "file_id": file_id}
         path = product_path(root, scope, filename)
-        if read_product(path)["data"] is None:
+        if read_product(root, path)["data"] is None:
             with product_provenance(
                 {
                     "input_extraction_id": variant_id,

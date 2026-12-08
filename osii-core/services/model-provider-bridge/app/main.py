@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from osii.processors.synthesis import OptionalMetadataUnavailable, synthesize_bounded
+from osii.processors.synthesis import synthesize_bounded
 from osii.processors.document_metadata import metadata_prompt, parse_document_metadata
 
 import hashlib
@@ -294,7 +294,6 @@ class ProviderSynthesizer(Synthesizer):
                 except OllamaPromptIncomplete as exc:
                     if metadata:
                         context_warnings.append(str(exc))
-                        raise OptionalMetadataUnavailable(str(exc)) from None
                     raise
                 markdown = payload.get("message", {}).get("content", "")
             else:
@@ -305,7 +304,7 @@ class ProviderSynthesizer(Synthesizer):
                         and (not isinstance(markdown, str) or not markdown.strip())):
                     raise ValueError(
                         "The model reached its output token limit before returning a summary. "
-                        "Increase the synthesis processor's Maximum tokens setting or select another model."
+                        "Increase the synthesis processor's Maximum output tokens setting or select another model."
                     )
             return markdown, payload.get("usage", {})
         response = synthesize_bounded(request, self.descriptor, model, complete, complete_metadata=lambda messages: complete(messages, metadata=True))

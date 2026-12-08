@@ -1014,3 +1014,55 @@ def test_summary_retry_keeps_successful_extraction_even_when_reprocessing(
     else:
         assert retried["items"][0]["extraction_variant_id"] == variant
         assert calls == ["extract", "synthesize", "synthesize"]
+
+
+def test_intake_manifest_path_failure_can_retry_after_worker_restart(client, temp_data_root, temp_osii_root, tmp_path, monkeypatch):
+    import errno
+    import shutil
+
+    from osii.api import runs_routes
+    from osii.domain.processing.jobs import claim_next_queue_job, complete_queue_job, get_run, using_job_store
+    from osii.worker import execute_job
+
+    source = temp_data_root / "document.txt"
+    source.write_text("Test OSII intake recovery.", encoding="utf-8")
+    dispatch = runs_routes.dispatch_extract
+    def read_native(**kwargs):
+        return dispatch(**{**kwargs, "extractor_name": "native_text"})
+
+    monkeypatch.setattr(runs_routes, "dispatch_extract", read_native)
+    response = client.post("/api/runs", json={"queue_paths": [str(source)]})
+    assert response.status_code == 200, response.text
+    run_id = response.json()["id"]
+
+    def rejected_path(**kwargs):
+        raise OSError(errno.ENAMETOOLONG, "Test path is too long")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runs_routes, "save_manifest", rejected_path)
+        claim = claim_next_queue_job("first-worker")
+        with pytest.raises(RuntimeError, match="as too long"):
+            execute_job(claim)
+        complete_queue_job(claim["id"], error="Could not save manifest")
+    failed = get_run(run_id)
+    assert failed["error_phase"] == "save intake manifest"
+    assert failed["diagnostics"][-1]["error_type"] == "OSError"
+    assert "Test path is too long" in failed["diagnostics"][-1]["error"]
+    assert failed["items"][0]["status"] == "pending"
+
+    retry = client.post(f"/api/runs/{run_id}/retry")
+    assert retry.status_code == 200, retry.text
+    moved_root = tmp_path / "shorter-store"
+    shutil.copytree(temp_osii_root, moved_root)
+    with using_job_store(moved_root):
+        claim = claim_next_queue_job("replacement-worker")
+        assert Path(claim["payload"]["osii_store"]) == temp_osii_root
+        execute_job(claim, library_root=moved_root)
+        complete_queue_job(claim["id"])
+        recovered = get_run(run_id)
+    assert not (temp_osii_root / "objects" / recovered["items"][0]["file_id"]).exists()
+    assert (moved_root / "objects" / recovered["items"][0]["file_id"] / "text.txt").is_file()
+    assert recovered["status"] == "done"
+    assert recovered["error_phase"] is None
+    assert recovered["items"][0]["status"] == "done"
+    assert recovered["diagnostics"] == failed["diagnostics"]

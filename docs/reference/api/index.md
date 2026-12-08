@@ -65,6 +65,11 @@ names and provenance to the version list without inline payloads. Versioned
 sidecar extraction artifacts include `relpath` for downloading via the existing
 artifact endpoint.
 
+`GET /api/objects/{file_id}/thumbnail` returns an embedded PNG, JPEG, or GIF
+preview from a modern Word, Excel, or PowerPoint package. It returns 404
+when a raster preview is unavailable. The dashboard can use saved text for
+those tiles.
+
 ### Scopes
 
 - `GET /api/scopes/root`
@@ -160,7 +165,8 @@ tree, destination collection, or full index rebuild. A scoped tool produces one
 row for the target scope. `query`, `kind`, `disposition`, `sort`, and `descending`
 filter and sort before `offset` and `limit` are applied. Rows include stage
 status, recorded processors, a run ID, and permitted run controls. Diagnostics
-and logs are available on the existing run endpoint.
+and logs are available on the existing run endpoint. Set `disposition=paused`
+to find rows waiting for a run to resume. Text search also matches row status.
 
 `POST /api/embeddings/build` optionally accepts 1–10,000 `file_ids` with saved
 text. It queues incremental embeddings for those files with the configured
@@ -182,6 +188,16 @@ snapshots of a changing directory. `410` requests reopening an expired cursor;
 explicitly deleting its cursor stops its isolated reader. Eight browsers may be
 open at once; a new request is rejected rather than evicting another user's cursor.
 A kernel-blocked filesystem call can still need OS/mount recovery.
+
+Folder-tree intake previews a single folder with `POST /api/resolve` and
+`source_tree`. The dashboard uses `metadata_only: true` and bounds the preview
+by file count and total size. Discovery skips symbolic links and OSII's own
+artifact and configuration directories.
+It submits the reviewed file paths to `POST /api/runs` with the optional
+`source_tree` path. Core verifies every submitted file belongs to that tree.
+The sidecar run records `selection.source_tree` and retains the original folder
+paths. An optional `collection` object with a `name` groups the files from
+the run in Collections.
 
 `POST /api/volume/selections` retains filter-based selection and adds optional
 `entry_ids` (1–10,000 IDs). Explicit selection requires `filters.source_id`, cannot

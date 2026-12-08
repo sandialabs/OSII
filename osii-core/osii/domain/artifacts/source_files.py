@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from osii.domain.read.docs import get_doc_meta
+from osii.domain.storage.filesystem import filesystem_path
 from osii.domain.storage.ids import compute_file_id
 
 
 def _existing_file_within(root: Path, relative_path: str) -> Path | None:
-    root = root.resolve()
+    root = filesystem_path(root).resolve()
     candidate = (root / relative_path).resolve()
     try:
         candidate.relative_to(root)
@@ -54,23 +55,34 @@ def get_source_file_path(
 
     source_relpath = str(source_relpath).replace("\\", "/").strip("/")
 
-    candidate_shared = _resolve_from_root(shared_volume_root, source_relpath)
-    if candidate_shared is not None:
-        return candidate_shared
-
-    candidate_upload = _resolve_from_root(upload_root, source_relpath)
-    if candidate_upload is not None:
-        return candidate_upload
-
-    # Intake records the explicitly selected location as a local hint. It does
-    # not replace the portable identity, and must still match the document hash.
     source_hint = (meta.get("meta", {}) or {}).get("source_path")
-    if source_hint:
-        candidate = Path(source_hint)
-        try:
-            if candidate.is_file() and compute_file_id(candidate) == file_id:
-                return candidate
-        except OSError:
-            pass
 
-    return None
+    def from_hint() -> Path | None:
+        if source_hint:
+            candidate = filesystem_path(Path(source_hint))
+            try:
+                if candidate.is_file() and compute_file_id(candidate) == file_id:
+                    return candidate
+            except OSError:
+                pass
+        return None
+
+    # An explicit external source must not probe an unrelated share. Check
+    # recorded local originals first when they are outside the startup root.
+    if source_relpath.startswith("external/"):
+        return from_hint()
+    tried_hint = bool(source_hint and not Path(source_hint).is_relative_to(shared_volume_root))
+    if tried_hint and (candidate := from_hint()) is not None:
+        return candidate
+    roots = (shared_volume_root, upload_root)
+    if source_relpath.startswith(f"{upload_root.name}/"):
+        roots = (upload_root, shared_volume_root)
+    for root in roots:
+        try:
+            candidate = _resolve_from_root(root, source_relpath)
+        except OSError:
+            continue
+        if candidate is not None:
+            return candidate
+
+    return None if tried_hint else from_hint()

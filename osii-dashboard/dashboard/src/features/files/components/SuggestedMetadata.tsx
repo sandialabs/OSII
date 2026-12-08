@@ -71,13 +71,14 @@ function MetadataEditor({
     },
   });
   if (!current && !fileId) return null;
+  const populated = fields.filter(name => Boolean(current?.[name]?.value?.trim()));
   return (
     <Stack spacing={1} aria-label="Document metadata">
       <Stack direction="row" justifyContent="space-between" alignItems="center">
-        <Typography variant="subtitle2">
-          {current?.method === "human"
-            ? "Document metadata"
-            : "Suggested metadata"}
+        <Typography variant="body2" color="text.secondary">
+          {populated.length
+            ? current?.method === "human" ? "Edited metadata" : "Inferred from text"
+            : record.isFetching ? "Loading metadata…" : record.isError ? "" : "No document metadata saved."}
         </Typography>
         {fileId && canEdit && !draft ? (
           <Button
@@ -152,15 +153,10 @@ function MetadataEditor({
         </>
       ) : (
         <>
-          {current?.method !== "human" ? (
-            <Typography variant="caption" color="text.secondary">
-              Inferred from text. Verify against the original.
-            </Typography>
-          ) : null}
-          {fields.map((name) => (
+          {populated.map((name) => (
             <Stack key={name} spacing={0.25}>
               <Typography variant="body2">
-                <strong>{label(name)}:</strong> {current?.[name]?.value || "—"}
+                <strong>{label(name)}:</strong> {current?.[name]?.value}
               </Typography>
               {current?.[name]?.qualifier ? (
                 <Typography variant="body2" color="text.secondary">

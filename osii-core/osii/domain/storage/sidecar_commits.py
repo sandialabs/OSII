@@ -15,6 +15,7 @@ import tomli_w
 
 from osii.domain.read.sidecar import SidecarLibraryReader
 from osii.domain.storage.atomic import atomic_write_text
+from osii.domain.storage.filesystem import filesystem_path
 from osii.domain.storage.commits import (CommitConflict, CommitReceipt, JobCheckpoint,
     ProcessingCommit, ScopeProcessingCommit, embedding_identity)
 from osii.processor_sdk import EmbeddingResponse, EnrichmentResponse, ExtractionResponse, SynthesisResponse
@@ -150,7 +151,7 @@ class SidecarProcessingCommitter:
             promote_extraction_variant)
         source, response = command.source, command.response
         obj = self.root / "objects" / command.file_id
-        target = obj / "extractions" / command.commit_id
+        target = filesystem_path(obj / "extractions" / command.commit_id)
         # A deterministic immutable bundle makes retry safe even if registration
         # or compatibility promotion was interrupted before the receipt existed.
         if target.is_dir():
@@ -161,7 +162,7 @@ class SidecarProcessingCommitter:
                 return saved["result"]
         else:
             obj.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=".processing-", dir=obj.parent) as temporary:
+            with tempfile.TemporaryDirectory(prefix=".p-", dir=filesystem_path(obj.parent)) as temporary:
                 stage = Path(temporary)
                 parts, records, position = [], [], 0
                 for index, segment in enumerate(response.segments, 1):
@@ -261,6 +262,8 @@ class SidecarProcessingCommitter:
                     "input_text_sha256": command.input_revision.text_sha256,
                     "expert_context": command.request.expert_context,
                     "citations": [row.model_dump(mode="json", exclude_none=True) for row in response.citations]}
+                if response.warnings:
+                    config["warnings"] = response.warnings
                 update_synthesis_provenance(self.root, command.file_id,
                     synthesizer_name=response.processor.name, synthesizer_version=response.processor.version,
                     config=_toml_value(config), expert_context_used=bool(command.request.expert_context))

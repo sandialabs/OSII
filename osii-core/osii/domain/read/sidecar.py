@@ -20,7 +20,9 @@ class SidecarLibraryReader:
         self.product_reader = product_reader
 
     def _path(self, *parts: str) -> Path:
-        path = self.root.joinpath(*parts).resolve()
+        from osii.domain.storage.filesystem import resolve_path
+
+        path = resolve_path(self.root.joinpath(*parts))
         if not path.is_relative_to(self.root):
             raise ValueError("Read reference escapes the library")
         return path
@@ -203,23 +205,23 @@ class SidecarLibraryReader:
         if self.get_document(file_id) is None:
             return Page((), 0)
         obj = self._object(file_id)
-        paths = []
+        from osii.domain.artifacts.products import list_product_paths
+        from osii.domain.storage.filesystem import display_path, filesystem_path
+
+        paths = set()
         for name in ("artifacts", "enrichments", "syntheses"):
             base = obj / name
-            if base.is_dir():
-                paths.extend(path for path in base.rglob("*") if path.is_file()
-                    and not any(part.startswith(".") for part in path.relative_to(base).parts)
+            if filesystem_path(base).is_dir():
+                paths.update(display_path(path) for path in filesystem_path(base).rglob("*")
+                    if path.is_file() and not any(part.startswith(".") for part in path.relative_to(filesystem_path(base)).parts)
                     and not path.name.endswith(".meta.json"))
-                if self.product_reader is not None:
-                    for manifest in base.glob(".history/*/manifest.json"):
-                        record = self._json(manifest, {})
-                        name = record.get("filename")
-                        if record.get("current") and isinstance(name, str) and Path(name).name == name:
-                            candidate = base / name
-                            if candidate not in paths:
-                                paths.append(candidate)
-        if (obj / "synth.txt").is_file():
-            paths.append(obj / "synth.txt")
+            if self.product_reader is not None:
+                paths.update(list_product_paths(self.root, base, recursive=True))
+        summary = obj / "synth.txt"
+        if filesystem_path(summary).is_file() or (
+            self.product_reader is not None and self._product_data(summary) is not None
+        ):
+            paths.add(summary)
         rows = []
         for path in paths:
             path = self._path(str(path.relative_to(self.root)))
