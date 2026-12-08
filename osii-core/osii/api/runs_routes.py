@@ -125,6 +125,7 @@ class FallbackSynthesizer:
 
     def synthesize(self, **kwargs):
         failures: list[str] = []
+        last_error = None
         for name in self.names:
             try:
                 result = _get_one_synthesizer(name).synthesize(**kwargs)
@@ -133,8 +134,9 @@ class FallbackSynthesizer:
                     result["actual_synthesizer"] = name
                 return result
             except Exception as exc:
+                last_error = exc
                 failures.append(f"{name}: {exc}")
-        raise RuntimeError("All synthesis providers failed: " + "; ".join(failures))
+        raise RuntimeError("All synthesis providers failed: " + "; ".join(failures)) from last_error
 
 
 def _get_one_synthesizer(name: str):
