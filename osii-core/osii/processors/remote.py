@@ -14,6 +14,7 @@ from osii.expert_context import resolve_expert_context
 from typing import Any
 
 from osii.configuration import (
+    ARCHIVED_EXTRACTOR_IDS,
     configured_tools,
     model_connection,
     tool_for_processor,
@@ -119,7 +120,8 @@ def configured_processor_urls() -> list[str]:
         except (OSError, json.JSONDecodeError):
             endpoints = []
         for endpoint in endpoints:
-            if endpoint.get("enabled") and endpoint.get("base_url"):
+            if (endpoint.get("enabled") and endpoint.get("base_url")
+                    and endpoint.get("id") not in ARCHIVED_EXTRACTOR_IDS):
                 configured.append(str(endpoint["base_url"]).rstrip("/"))
         try:
             providers = json.loads((state_path / "model_providers.json").read_text(encoding="utf-8"))

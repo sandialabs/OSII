@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tomllib
 
-from osii.configuration import load_tools_config, processors_path
+from osii.configuration import ARCHIVED_EXTRACTOR_IDS, load_tools_config, processors_path
 
 
 NATIVE_EXTENSIONS = [
@@ -62,12 +62,21 @@ def active_extractor_routes(routes: list[dict]) -> list[dict]:
     result = []
     for route in routes:
         chain = [route["extractor"], *route.get("fallbacks", [])]
-        if not any(name in {"tika", "tika_catchall"} for name in chain):
+        if not ARCHIVED_EXTRACTOR_IDS.intersection(chain):
             result.append(dict(route))
             continue
-        remaining = list(dict.fromkeys(name for name in chain if name not in {"tika", "tika_catchall"})) or ["local.native-text"]
+        remaining = list(dict.fromkeys(name for name in chain if name not in ARCHIVED_EXTRACTOR_IDS)) or ["local.native-text"]
         result.append({**route, "extractor": remaining[0], "fallbacks": remaining[1:]})
     return result
+
+
+def active_extractor_overrides(overrides: dict[str, str] | None) -> dict[str, str]:
+    """Let the file-type route handle any stale explicit Tika selection."""
+    return {
+        str(extension).lower(): str(extractor)
+        for extension, extractor in (overrides or {}).items()
+        if extractor and str(extractor) not in ARCHIVED_EXTRACTOR_IDS
+    }
 
 
 def load_extractor_routes(config_path: Path | None = None) -> list[dict]:

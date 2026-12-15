@@ -15,6 +15,7 @@ import yaml
 
 
 CONFIG_VERSION = 1
+ARCHIVED_EXTRACTOR_IDS = frozenset({"tika", "tika_catchall", "tika-catchall"})
 DEFAULT_PROFILE = "development"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MINILM = "all-minilm"
@@ -406,8 +407,8 @@ def configured_tools(osii_root: Path | None = None, profile: str | None = None) 
     # Keep archived registrations on disk for restoration, but omit them from
     # active Setup/discovery. Historical extraction bundles are untouched.
     tools = {key: value for key, value in tools.items()
-             if key not in {"tika", "tika_catchall"}
-             and (not isinstance(value, dict) or value.get("processor_id") not in {"tika", "tika_catchall"})}
+             if key not in ARCHIVED_EXTRACTOR_IDS
+             and (not isinstance(value, dict) or value.get("processor_id") not in ARCHIVED_EXTRACTOR_IDS)}
     # An explicit deployment opt-out also suppresses a saved registration with
     # the same ID; do not erase the saved choices or their provenance.
     from osii.processor_modules import discover_processors

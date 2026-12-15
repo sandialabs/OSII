@@ -57,7 +57,9 @@ from osii.domain.storage.ids import compute_file_id
 from osii.domain.storage.store import ensure_osii_store_layout
 from osii.domain.processing.pathing import display_rel, source_relpath
 from osii.domain.processor_settings import load_processor_settings, merged_processor_settings
-from osii.domain.processing.extractor_selection import extractor_routes_path, has_default_reader
+from osii.domain.processing.extractor_selection import (
+    active_extractor_overrides, active_extractor_routes, extractor_routes_path, has_default_reader,
+)
 from osii.extraction.common import init_doc_context, record_source_metadata
 from osii.extraction.dispatcher import dispatch_extract
 from osii.enrichment.registry import resolve_enricher
@@ -310,7 +312,8 @@ def run_worker(
     run_phase = "prepare library storage"
     try:
         ensure_osii_store_layout(osii_store)
-        parser_routes = routes_snapshot if routes_snapshot is not None else load_parser_routes(parser_routes_path)
+        parser_routes = active_extractor_routes(routes_snapshot) if routes_snapshot is not None else load_parser_routes(parser_routes_path)
+        extractor_overrides = active_extractor_overrides(extractor_overrides)
 
         run = get_run(run_id)
         if run is None:
@@ -393,8 +396,8 @@ def run_worker(
 
             extension = src.suffix.lower() or "(no extension)"
             extractor_chain = (
-                [(extractor_overrides or {})[extension]]
-                if extension in (extractor_overrides or {})
+                [extractor_overrides[extension]]
+                if extension in extractor_overrides
                 else choose_parser_chain(src, parser_routes)
             )
             extractor_name = extractor_chain[0]
@@ -436,7 +439,7 @@ def run_worker(
                 )
                 named_flow = bool(run.get("processing_flow")) and not simple_intake
                 if not existing_text and ((simple_intake and not has_default_reader(src)) or
-                                          (named_flow and not matching_rule and extension not in (extractor_overrides or {}))):
+                                          (named_flow and not matching_rule and extension not in extractor_overrides)):
                     doc_ctx = retry_file_access(lambda: init_doc_context(src, data_volume_root, file_id=file_id))
                     reader = "No built-in reader for" if simple_intake else "No reader assigned to"
                     reason = f"{reader} {extension}. Saved file details without text."
@@ -830,11 +833,7 @@ def _start_run(request: Request, payload: dict):
         enricher_name,
         payload.get("enricher_config"),
     )
-    extractor_overrides = {
-        str(extension).lower(): str(extractor)
-        for extension, extractor in (payload.get("extractor_overrides") or {}).items()
-        if extractor
-    }
+    extractor_overrides = active_extractor_overrides(payload.get("extractor_overrides"))
     build_embeddings = bool(payload.get("build_embeddings", False))
     chunking_method = str(payload.get("chunking_method") or DEFAULT_CHUNKING_METHOD)
     chunk_size = int(payload.get("chunk_size", DEFAULT_CHUNK_SIZE))

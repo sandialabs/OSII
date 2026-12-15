@@ -34,7 +34,9 @@ def test_configured_processor_urls_includes_enabled_admin_registry(tmp_path, mon
     state.mkdir()
     (state / "processor_endpoints.json").write_text(
         '[{"id":"custom", "base_url":"http://custom:8000/", "enabled":true}, '
-        '{"id":"disabled", "base_url":"http://disabled:8000", "enabled":false}]',
+        '{"id":"disabled", "base_url":"http://disabled:8000", "enabled":false}, '
+        '{"id":"tika", "base_url":"http://retired:8102", "enabled":true}, '
+        '{"id":"tika_catchall", "base_url":"http://retired:9998", "enabled":true}]',
         encoding="utf-8",
     )
 

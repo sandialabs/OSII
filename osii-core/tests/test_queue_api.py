@@ -893,6 +893,36 @@ def test_browser_page_limits_inspection_even_with_only_hidden_entries(
 
 
 
+@pytest.mark.parametrize("tika_in", ["route", "override"])
+def test_worker_uses_native_reader_for_legacy_tika_job(client, temp_data_root, monkeypatch, tika_in):
+    from osii.api import runs_routes
+    from osii.domain.processing.jobs import claim_next_queue_job, get_run
+    from osii.worker import execute_job
+
+    source = temp_data_root / "test.txt"
+    source.write_text("Text from a source queued before Tika was archived.")
+    dispatch = runs_routes.dispatch_extract
+    attempted = []
+
+    def extract(**kwargs):
+        attempted.append(kwargs["extractor_name"])
+        return dispatch(**{**kwargs, "extractor_name": "native_text"})
+
+    monkeypatch.setattr(runs_routes, "dispatch_extract", extract)
+    response = client.post("/api/runs", json={"queue_paths": [str(source)], "workflow": "intake"})
+    assert response.status_code == 200, response.text
+    job = claim_next_queue_job("upgraded-worker")
+    if tika_in == "route":
+        job["payload"]["routes_snapshot"] = [
+            {"name": "old", "extensions": [".txt"], "extractor": "tika", "fallbacks": ["local.native-text"]},
+        ]
+    else:
+        job["payload"]["extractor_overrides"] = {".txt": "tika_catchall"}
+    execute_job(job)
+    assert attempted == ["local.native-text"]
+    assert get_run(response.json()["id"])["items"][0]["status"] == "done"
+
+
 @pytest.mark.parametrize("failed_status", ["error", "partial"])
 def test_completed_run_retries_failed_files_without_reprocessing_successes(
     client, temp_data_root, temp_osii_root, monkeypatch, failed_status,

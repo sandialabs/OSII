@@ -11,7 +11,7 @@ from osii.domain.artifacts.artifact_staleness import get_artifact_staleness
 from osii.indexing.common import embeddings_mapping_path
 from osii.domain.read.catalog import load_files_catalog
 
-from .extractor_selection import extractor_chain_for_path, load_extractor_routes
+from .extractor_selection import active_extractor_overrides, active_extractor_routes, extractor_chain_for_path, load_extractor_routes
 from .pathing import display_rel, path_within, source_relpath as canonical_source_relpath
 
 
@@ -212,12 +212,8 @@ def add_extractor_plan(
     extractor_overrides: dict[str, str] | None = None,
     routes_snapshot: list[dict] | None = None,
 ) -> dict:
-    routes = routes_snapshot if routes_snapshot is not None else load_extractor_routes()
-    overrides = {
-        str(extension).lower(): str(extractor)
-        for extension, extractor in (extractor_overrides or {}).items()
-        if extractor
-    }
+    routes = active_extractor_routes(routes_snapshot) if routes_snapshot is not None else load_extractor_routes()
+    overrides = active_extractor_overrides(extractor_overrides)
     groups: dict[tuple[str, str], dict] = {}
 
     for path in resolved_files:
