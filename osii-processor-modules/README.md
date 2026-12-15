@@ -7,6 +7,7 @@ This branch is a download catalog, not a standalone OSII installation.
 | [whisper](whisper/README.md) | Transcribes local audio into timestamped text |
 | [vlm-endpoint](vlm-endpoint/README.md) | Reads images and short PDFs using your OpenAI-compatible vision endpoint |
 | [ocria](ocria/README.md) | Reads scans on the CPU using separately licensed OCRia-nano-1 weights |
+| [osii-tesseract](osii-tesseract/README.md) | Tunes OCR preprocessing and detects text regions with OpenCV |
 
 ## Install one module
 
@@ -35,4 +36,4 @@ git clone --depth 1 --single-branch --branch osii-processor-modules --filter=blo
 git -C osii-module-download sparse-checkout set osii-processor-modules/whisper
 ```
 
-Replace `whisper` with `vlm-endpoint` or `ocria` to fetch that module instead.
+Replace `whisper` with the directory name of the module you want.
