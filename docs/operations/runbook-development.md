@@ -154,10 +154,12 @@ before starting. Operation-test diagnostics include that runtime’s executable,
 package versions, and module paths. A passing Core import alone does not verify
 a separately installed processor environment.
 
-Modules include OpenCV/Tesseract (`8081`), CSV extraction (`8097`), collection
-tables (`8098`), Readable Wiki (`8099`), Concept/Entity Wiki (`8100`), Banyan
-(`8101`). Baseline full-page Tesseract remains on `8080`; native Tesseract
-is still required for OCR. Nemotron and Wiki models require endpoint configuration.
+Modules include CSV extraction (`8097`), collection tables (`8098`), Readable
+Wiki (`8099`), Concept/Entity Wiki (`8100`), and Banyan (`8101`). Bundled OCR
+uses full-page Tesseract on `8080` and requires native Tesseract on the host.
+To install region-based OCR with OpenCV, use the `osii-tesseract` module on
+the `osii-processor-modules` branch. Nemotron and Wiki models require endpoint
+configuration.
 
 Set individual `OSII_ENABLE_BANYAN=false` or the other
 `OSII_ENABLE_…` switches in `.env` to omit a module's dependencies and startup.

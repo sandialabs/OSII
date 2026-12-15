@@ -337,10 +337,9 @@ regions or a box directly on a segment’s `source_origin`; select the saved OCR
 version to see its boxes. Grounding is limited by the extractor’s page rendering
 and reading order. See the optional provenance conventions below.
 
-The actual implementation and separate tool-native routes are documented in
-`osii-processor-modules/osii-tesseract/README.md`,
-`docs/API.md`, and `docs/OSII_INTEGRATION.md` under that tool directory.
-Those native routes are not the portable Processor API v1 contract.
+See the `osii-tesseract` module on the `osii-processor-modules` branch for its
+implementation, tuning UI, and module-specific routes. Use `/v1/extract` for
+portable Processor API calls.
 
 ## Guidance and limitations
 
@@ -364,12 +363,6 @@ to other kinds; see [canonical outputs](canonical-outputs.md).
 | Correct text, weak grounding | Return the original page/region/row locations in `source_origin` |
 | Direct result does not appear in OSII | Direct SDK calls do not commit it; register the service and run Core extraction |
 | New parser quality needs testing | Compare a [new extraction version](../extraction-versions.md) against the original evidence |
-
-The experimental Tesseract processor module is a real implementation of this
-contract: it returns `ocr_region` segments with page and region grounding.
-It also has its own OCR endpoints and tuning UI, separate from
-`/v1/extract`. Read its README at
-`osii-processor-modules/osii-tesseract/README.md` in your checkout.
 
 Next: [synthesis](synthesis.md) for explaining the extracted text, or
 [enrichment](enrichment.md) for adding a standard knowledge artifact.

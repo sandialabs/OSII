@@ -40,13 +40,12 @@ Location:
 
 The file contains ordered routes:
 
-Only custom overrides need to be saved. To send PDFs through the optional
-OpenCV OCR processor, use:
+Save only custom overrides. To send PDFs through full-page OCR first, use:
 
 ```toml
 [[routes.extractor]]
 name = "pdf-ocr"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 
@@ -108,7 +107,7 @@ Example:
 ```toml
 [[routes.extractor]]
 name = "dense-pdf"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 
@@ -126,7 +125,7 @@ extensions = ["*"]
 Common extractor identifiers:
 - `local.native-text`
 - `local.tesseract-page-ocr`
-- `toolbox.tesseract-opencv` when that optional service is registered
+- `toolbox.tesseract-opencv` when installed from the `osii-processor-modules` branch
 
 These names should match the dispatcher implementation in:
 

@@ -19,20 +19,19 @@ through `make dev`; hosted deployment configures its processors separately.
 
 The native extractor reads existing source text and cannot OCR a scanned PDF.
 Select `local.tesseract-page-ocr` for those files. It returns one segment per
-page; the optional `toolbox.tesseract-opencv` processor adds experimental
-region detection and bounding boxes. Neither processor writes `.osii`: only
-Core validates and commits results.
+page with word bounding boxes. The optional `toolbox.tesseract-opencv`
+processor adds tunable region detection. Core validates and saves the
+results from both processors.
 
 BM25 is OSII's zero-model search baseline. Hashing adds approximate lexical
 similarity and verifies the vector-index pipeline, but it is not a semantic
 language model. Every index records provider, model, dimension, and
 normalization metadata. Switching vector spaces requires rebuilding.
 
-The experimental OpenCV/Tesseract region extractor and
-tabular processors live in `osii-processor-modules/` in
-this repository. Their dependencies remain separate from Core's lockfile and
-default host runtime. Use the per-tool Python source commands and register the
-running Processor API endpoint in Setup.
+The optional OpenCV/Tesseract region extractor is available as `osii-tesseract`
+on the `osii-processor-modules` branch. Follow its README to install and
+register it. Tabular processors ship in the main checkout’s
+`osii-processor-modules/` directory.
 
 ## Minimal API examples
 
@@ -85,5 +84,4 @@ Tesseract services additionally expose `/ready`. It returns HTTP 503 when the
 native executable is missing; `/health` alone only confirms the HTTP process
 is alive. Install the native executable and required language data before
 queuing OCR. The shared PDF viewer accepts both page `regions` and a segment's
-normalized `source_origin.bbox` for overlays. OSII-tesseract remains an optional
-processor module, not a model endpoint or part of RAG orchestration.
+normalized `source_origin.bbox` for overlays.

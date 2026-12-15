@@ -40,7 +40,7 @@ def test_configured_processor_urls_includes_enabled_admin_registry(tmp_path, mon
 
     assert set(remote.configured_processor_urls()) == {
         "http://processor-a:8000", "http://127.0.0.1:8095/metadata",
-        "http://127.0.0.1:8099", "http://127.0.0.1:8100", "http://127.0.0.1:8081",
+        "http://127.0.0.1:8099", "http://127.0.0.1:8100",
         "http://127.0.0.1:8101", "http://127.0.0.1:8097", "http://127.0.0.1:8098", "http://custom:8000",
         "http://127.0.0.1:8095/ollama/embedder", "http://127.0.0.1:8095/ollama/synthesizer",
     }
@@ -60,7 +60,7 @@ def test_openai_provider_uses_standard_embedding_and_synthesis_adapters(tmp_path
 
     assert set(urls) == {
         "http://127.0.0.1:8095/metadata", "http://127.0.0.1:8099", "http://127.0.0.1:8100",
-        "http://127.0.0.1:8081", "http://127.0.0.1:8101",
+        "http://127.0.0.1:8101",
         "http://127.0.0.1:8097", "http://127.0.0.1:8098",
         "http://model-bridge:8095/openai/embedder", "http://model-bridge:8095/openai/synthesizer",
     }

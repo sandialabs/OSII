@@ -198,7 +198,7 @@ def test_launcher_imports_without_installed_application_dependencies():
 
 def test_all_existing_processors_keep_their_switches_and_ids():
     processors = discover_processors(ROOT/'osii-processor-modules')
-    assert {row.id for row in processors} == {'banyan','tesseract-opencv','readable-wiki','concept-entity-wiki','csv-extractor','collection-table','embeddinggemma'}
+    assert {row.id for row in processors} == {'banyan','readable-wiki','concept-entity-wiki','csv-extractor','collection-table','embeddinggemma'}
     assert next(row for row in processors if row.id == 'banyan').registration_id == 'banyan-nemotron-parse'
     assert not any(row.id == 'tika' for row in processors)
 

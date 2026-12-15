@@ -11,11 +11,9 @@ the packaged stack needs no separate OCR image.
 For bare-metal development, install Tesseract on the host before `make dev` or
 `.\scripts\osii.ps1 dev`. OSII will start this Python service automatically.
 
-This service intentionally has no OpenCV contour detection or region tuning.
-Both OCR methods provide source geometry. The optional **Tesseract OCR with
-OpenCV regions** processor in `osii-processor-modules/osii-tesseract` adds region detection
-and tuning. View a saved OCR version with its original in the document’s Text
-versions view; earlier page-only results need to be extracted again.
+For OpenCV region detection and tuning, install the optional `osii-tesseract`
+module from the `osii-processor-modules` branch. View a saved OCR version with
+its original in the document’s Text versions view.
 
 Endpoints: `/health`, `/v1/descriptor`, `/v1/extract`, `/docs`, `/redoc`, and
 `/openapi.json`.

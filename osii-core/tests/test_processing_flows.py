@@ -13,6 +13,12 @@ def test_flows_list_without_testing_services_and_enable_all_processes(client, mo
         ("bundled", "Basic"), ("intermediate", "Intermediate"), ("advanced-ocr", "Advanced"),
     ]
     assert all(flow["description"] for flow in flows[:3])
+    intermediate_routes = flows[1]["routes"]
+    pdf = next(route for route in intermediate_routes if ".pdf" in route["extensions"])
+    image = next(route for route in intermediate_routes if ".png" in route["extensions"])
+    assert pdf["extractor"] == "local.native-text"
+    assert pdf["fallbacks"] == ["local.tesseract-page-ocr"]
+    assert image["extractor"] == "local.tesseract-page-ocr"
     assert flows[2]["routes"][0]["extractor"] == "banyan.nemotron-parse"
     assert flows[0]['test'] is None
     assert flows[0]['enricher_name']

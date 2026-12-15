@@ -295,7 +295,7 @@ def test_intake_readiness_reports_bundled_tools(
     monkeypatch.delenv("NEMOTRON_BASE_URL", raising=False)
 
     monkeypatch.setattr(capability_readiness, "discover_remote_processors", lambda **_: [
-        {"name": "toolbox.tesseract-opencv", "kind": "extractor", "base_url": "http://127.0.0.1:8081"},
+        {"name": "local.tesseract-page-ocr", "kind": "extractor", "base_url": "http://127.0.0.1:8080"},
     ])
     response = client.get("/api/intake/readiness")
 
@@ -303,12 +303,11 @@ def test_intake_readiness_reports_bundled_tools(
     payload = response.json()
     native = next(item for item in payload["extractors"] if item["id"] == "native_text")
     assert native["available"] is True
-    ocr = next(item for item in payload["extractors"] if item["id"] == "toolbox.tesseract-opencv")
+    ocr = next(item for item in payload["extractors"] if item["id"] == "local.tesseract-page-ocr")
     assert ocr["available"] is True
-    assert ocr["bundled"] is False
-    assert ocr["origin"]["label"] == "Processor module"
-    assert ocr["origin"]["implementation"].endswith("osii-processor-modules/osii-tesseract")
-    assert ocr["origin"]["manifest"].endswith("processor-module.toml")
+    assert ocr["bundled"] is True
+    assert ocr["origin"]["label"] == "Bundled Core"
+    assert ocr["origin"]["implementation"] == "osii-core/services/local-tesseract"
     assert not any(item["id"] in {"tika", "tika_catchall"} for item in payload["extractors"])
     assert native["origin"]["label"] == "Bundled Core"
     assert native["origin"]["configuration_file"].endswith("processors.toml")

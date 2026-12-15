@@ -97,7 +97,7 @@ model_access = { mode = "gateway", bindings = { chat = "top" } }
 
 [[routes.extractor]]
 name = "pdf-with-ocr"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 ```

@@ -8,7 +8,6 @@ backend processor modules.
 | Module | Purpose |
 | --- | --- |
 | [banyan](banyan/README.md) | Nemotron PDF/image extraction with element provenance |
-| [osii-tesseract](osii-tesseract/README.md) | Tesseract/OpenCV region OCR |
 | [llm-wiki-enrichers](llm-wiki-enrichers/README.md) | Readable and concept/entity wikis |
 | [tabular-dataset-processors](tabular-dataset-processors/README.md) | CSV extraction and collection tables |
 | [embeddinggemma](embeddinggemma/README.md) | Opt-in CPU embeddings for local semantic search |
@@ -22,6 +21,11 @@ from each manifest without editing that central file.
 `OSII_START_PROCESSOR_MODULES=false` leaves enabled modules available for manual
 startup in Setup. The former `OSII_START_TOOLBOX` spelling is a compatibility
 fallback; use the new name for new configurations.
+
+Install the optional `osii-tesseract` module from the `osii-processor-modules`
+branch for OpenCV region detection. Bundled OCR uses full-page Tesseract.
+If you previously selected `toolbox.tesseract-opencv` in a saved flow, install
+that module or change the flow to `local.tesseract-page-ocr`.
 
 ## Contributor pattern
 
