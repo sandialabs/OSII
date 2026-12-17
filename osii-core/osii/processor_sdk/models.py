@@ -160,11 +160,24 @@ class WikiMarkdownArtifactData(BaseModel):
     citations: list[ProvenanceRef] = Field(default_factory=list)
 
 
+class DatacardArtifactData(BaseModel):
+    """A structured data card with a portable YAML rendering."""
+
+    artifact_type: Literal["datacard"] = "datacard"
+    title: str
+    schema_family: str
+    schema_version: str | None = None
+    card: dict[str, Any]
+    rendered_yaml: str
+    field_provenance: dict[str, list[str]] = Field(default_factory=dict)
+
+
 StandardArtifactData = Annotated[
     TableArtifactData
     | KnowledgeGraphArtifactData
     | EntityListArtifactData
-    | WikiMarkdownArtifactData,
+    | WikiMarkdownArtifactData
+    | DatacardArtifactData,
     Field(discriminator="artifact_type"),
 ]
 

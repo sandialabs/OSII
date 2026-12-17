@@ -83,3 +83,5 @@ plans/
 
 # Private agent preferences
 /AGENTS.override.md
+
+*.wfbk

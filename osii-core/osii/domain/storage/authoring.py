@@ -88,7 +88,7 @@ def validate_product_edit(previous: dict, data: dict, *, max_characters: int = 4
         from osii.processor_sdk.document_metadata import DocumentMetadata
         record = DocumentMetadata.model_validate(data.get("document_metadata"))
         data = {**data, "document_metadata": record.model_copy(update={"method": "human", "model": None}).model_dump(mode="json")}
-    elif kind in {"wiki_markdown", "table", "entity_list", "knowledge_graph"}:
+    elif kind in {"wiki_markdown", "table", "entity_list", "knowledge_graph", "datacard"}:
         # Validate without expanding optional citation fields or rewriting the
         # caller's existing provenance/geometry representation.
         TypeAdapter(StandardArtifactData).validate_python(data)

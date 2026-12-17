@@ -5,6 +5,7 @@ from .client import ProcessorClient, ProcessorClientError
 from .models import (
     Artifact,
     Capability,
+    DatacardArtifactData,
     DocumentInput,
     EmbeddingInput,
     EmbeddingRequest,
@@ -43,6 +44,7 @@ from .service import (
 __all__ = [
     "Artifact",
     "Capability",
+    "DatacardArtifactData",
     "DocumentInput",
     "DocumentMetadata",
     "MetadataSuggestion",

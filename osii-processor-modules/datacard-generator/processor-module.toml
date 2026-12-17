@@ -1,0 +1,27 @@
+schema_version = 1
+id = "datacard-generator"
+extras = []
+
+[[processors]]
+id = "datacard-generator"
+processor_id = "osii.datacard-generator"
+kind = "enricher"
+display_name = "Genesis data-card generator"
+description = "Generates a minimal Genesis data card from an explicit OSII scope and optional bounded LLM-wiki artifacts, with deterministic dataset-scale, interoperability, and provenance metadata."
+command = ["-m", "uvicorn", "osii_datacard_generator.main:app"]
+port = 8115
+enabled_by_default = false
+readiness_path = "/ready"
+
+[processors.capabilities]
+scope_types = ["object", "folder", "collection", "root"]
+output_kinds = ["datacard", "yaml"]
+
+[processors.config_schema]
+type = "object"
+additionalProperties = false
+
+[processors.config_schema.properties]
+project = { type = "string", title = "Project name", default = "OSII" }
+language = { type = "string", title = "Data-card language", default = "en" }
+template_version = { type = "string", title = "Genesis template version", default = "latest" }

@@ -1263,7 +1263,7 @@ class PostgresWorkflow:
             row
             for row in outputs
             if row["data"].get("artifact_type")
-            in {"table", "entity_list", "knowledge_graph", "wiki_markdown"}
+            in {"table", "entity_list", "knowledge_graph", "wiki_markdown", "datacard"}
         ]
         # Old Core enrichers add convenience keys beyond Processor API models.
         # Keep their raw output in batch history, validate standard views at commit.
@@ -1272,6 +1272,7 @@ class PostgresWorkflow:
             EntityListArtifactData,
             KnowledgeGraphArtifactData,
             WikiMarkdownArtifactData,
+            DatacardArtifactData,
         )
 
         types = {
@@ -1279,6 +1280,7 @@ class PostgresWorkflow:
             "entity_list": EntityListArtifactData,
             "knowledge_graph": KnowledgeGraphArtifactData,
             "wiki_markdown": WikiMarkdownArtifactData,
+            "datacard": DatacardArtifactData,
         }
         standard = [
             {
