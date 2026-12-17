@@ -131,21 +131,112 @@ def _wiki_payloads(scope_metadata: dict[str, Any]) -> list[dict[str, Any]]:
     return payloads
 
 
-def _markdown_section(markdown: str, heading: str) -> str | None:
-    lines = markdown.splitlines()
+def _markdown_section_lines(markdown: str, heading: str) -> list[str]:
+    """Return normalized content lines from one level-two Markdown section."""
     wanted = heading.casefold()
     collecting = False
     content: list[str] = []
-    for line in lines:
+    for line in markdown.splitlines():
         if line.startswith("## "):
             if collecting:
                 break
             collecting = line[3:].strip().casefold() == wanted
             continue
-        if collecting:
-            content.append(line)
-    value = " ".join(line.strip() for line in content if line.strip())
-    return _clean(value)
+        if collecting and line.strip():
+            content.append(line.strip())
+    return content
+
+
+def _markdown_section(markdown: str, heading: str) -> str | None:
+    return _clean(" ".join(_markdown_section_lines(markdown, heading)))
+
+
+def _markdown_section_items(markdown: str, heading: str) -> list[str]:
+    """Parse bullets/paragraphs into clean, deduplicated scalar statements."""
+    items: list[str] = []
+    current: list[str] = []
+    bullet = re.compile(r"^(?:[-*+] |\d+[.)]\s+)(.*)$")
+    for line in _markdown_section_lines(markdown, heading):
+        match = bullet.match(line)
+        if match:
+            if current:
+                value = _clean(" ".join(current))
+                if value:
+                    items.append(value)
+            current = [match.group(1)]
+        elif current:
+            current.append(line)
+        else:
+            value = _clean(line)
+            if value:
+                items.append(value)
+    if current:
+        value = _clean(" ".join(current))
+        if value:
+            items.append(value)
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        value = item if item.endswith((".", "!", "?")) else item + "."
+        key = value.casefold()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(value)
+    return normalized
+
+
+_ORGANIZATION_MARKERS = {
+    "agency", "association", "bureau", "center", "centre", "company",
+    "corporation", "department", "institute", "institution", "laboratory",
+    "limited", "ministry", "office", "organization", "university",
+}
+_NON_ORGANIZATION_ENDINGS = {
+    "controller", "device", "document", "instrumentation system", "manual",
+    "model", "motion control system", "platform", "product", "software", "system",
+}
+_LEGAL_SUFFIXES = {"co", "company", "corp", "corporation", "inc", "incorporated", "ltd", "limited", "llc"}
+
+
+def _organization_key(name: str) -> str:
+    words = re.findall(r"[a-z0-9]+", name.casefold())
+    while words and words[-1] in _LEGAL_SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
+def _looks_like_organization(name: str) -> bool:
+    clean = name.casefold().strip(" .")
+    words = set(re.findall(r"[a-z]+", clean))
+    if words & _ORGANIZATION_MARKERS:
+        return True
+    return not any(clean.endswith(ending) for ending in _NON_ORGANIZATION_ENDINGS)
+
+
+def _deduplicate_organizations(candidates: list[tuple[str, list[str]]]) -> list[str]:
+    """Merge legal-name variants and explicit aliases, preserving specificity."""
+    groups: list[dict[str, Any]] = []
+    for name, aliases in candidates:
+        names = [value for value in [name, *aliases] if _clean(value)]
+        keys = {_organization_key(value) for value in names if _organization_key(value)}
+        matching = [group for group in groups if group["keys"] & keys]
+        if matching:
+            group = matching[0]
+            group["names"].update(names)
+            group["keys"].update(keys)
+            for extra in matching[1:]:
+                group["names"].update(extra["names"])
+                group["keys"].update(extra["keys"])
+                groups.remove(extra)
+        else:
+            groups.append({"names": set(names), "keys": set(keys)})
+    result: list[str] = []
+    for group in groups:
+        acceptable = [name for name in group["names"] if _looks_like_organization(name)]
+        if not acceptable:
+            continue
+        # Prefer a full legal name over an acronym or shorter alias.
+        result.append(max(acceptable, key=lambda value: (len(value.split()), len(value))))
+    return result
 
 
 def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
@@ -153,6 +244,7 @@ def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
         "titles": [], "summaries": [], "concepts": [], "limitations": [],
         "organizations": [], "sources": [],
     }
+    organization_candidates: list[tuple[str, list[str]]] = []
     for index, payload in enumerate(_wiki_payloads(scope_metadata), start=1):
         artifact_type = payload.get("artifact_type")
         title = _clean(payload.get("title"))
@@ -167,9 +259,7 @@ def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
             overview = _markdown_section(markdown, "Overview")
             if overview:
                 result["summaries"].append(overview)
-            caveats = _markdown_section(markdown, "Caveats")
-            if caveats:
-                result["limitations"].append(caveats)
+            result["limitations"].extend(_markdown_section_items(markdown, "Caveats"))
         elif artifact_type == "table":
             # The concept/entity wiki emits a grounded concept table with these
             # columns. Ignore unrelated tables rather than treating all rows as keywords.
@@ -192,13 +282,19 @@ def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
                 attributes = entity.get("attributes") if isinstance(entity.get("attributes"), dict) else {}
                 confidence = str(attributes.get("confidence") or "").casefold()
                 name = _clean(entity.get("name"))
+                aliases = [
+                    value for value in entity.get("aliases", [])
+                    if isinstance(value, str) and _clean(value)
+                ] if isinstance(entity.get("aliases"), list) else []
                 if (
                     name
                     and entity_type in {"organization", "institution", "research organization", "facility"}
                     and confidence in {"high", "medium"}
+                    and _looks_like_organization(name)
                 ):
-                    result["organizations"].append(name)
-    for key in ("titles", "summaries", "concepts", "limitations", "organizations", "sources"):
+                    organization_candidates.append((name, aliases))
+    result["organizations"] = _deduplicate_organizations(organization_candidates)
+    for key in ("titles", "summaries", "concepts", "limitations", "sources"):
         result[key] = list(dict.fromkeys(result[key]))
     return result
 
@@ -237,13 +333,34 @@ def _summary(scope: Any, wiki: dict[str, Any]) -> str:
     )
 
 
+def _filename_title(filename: str) -> str | None:
+    stem = Path(filename).stem.replace("_", " ").replace("-", " ")
+    return _clean(stem)
+
+
 def _name(scope: Any, wiki: dict[str, Any]) -> str:
+    """Prefer reviewed and source identity over generated artifact titles."""
     metadata = scope.metadata if isinstance(scope.metadata, dict) else {}
-    return (
-        _clean(_first(metadata, "name", "title", "display_name"))
-        or (wiki["titles"][0] if wiki["titles"] else None)
-        or scope.scope_id
-    )
+    reviewed = _clean(_first(metadata, "name", "title", "display_name"))
+    if reviewed:
+        return reviewed
+    if len(scope.documents) == 1:
+        document = scope.documents[0]
+        document_metadata = _document_metadata(document)
+        title = next(
+            (
+                clean
+                for key in ("descriptive_title", "title", "document_title")
+                if (clean := _clean(_field_value(document_metadata, key)))
+            ),
+            None,
+        )
+        if title:
+            return title
+        filename_title = _filename_title(document.filename)
+        if filename_title:
+            return filename_title
+    return (wiki["titles"][0] if wiki["titles"] else None) or scope.scope_id
 
 
 def _authors(documents: list[Any]) -> list[dict[str, Any]]:
@@ -400,7 +517,9 @@ class DatacardGenerator(Enricher):
         if authors:
             discoverability["authors"] = authors
         if wiki["limitations"]:
-            discoverability["dataset_description"]["limitations"] = wiki["limitations"][0]
+            discoverability["dataset_description"]["limitations"] = " ".join(
+                wiki["limitations"]
+            )
         if wiki["organizations"]:
             discoverability["research_organizations"] = [
                 {"name": organization} for organization in wiki["organizations"]

@@ -111,6 +111,7 @@ def request_scope(scope: dict, documents: list[dict], *, phase="map", batch_id=0
                     "full_characters": row.get("full_chars", len(row["text"])),
                     "extraction_id": row.get("extraction_id"),
                     "source_relpath": row.get("source_relpath"),
+                    "size_bytes": row.get("size_bytes"),
                 },
             )
             for row in documents

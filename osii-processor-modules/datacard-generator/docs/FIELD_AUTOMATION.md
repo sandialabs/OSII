@@ -104,3 +104,14 @@ Source priority is: reviewed scope metadata, document metadata, LLM-wiki
 suggestions, and finally deterministic fallback values. LLM-wiki artifacts are
 never used to infer sensitivity, privacy, export control, release approval,
 licensing, access authorization, or AI-use permissions.
+
+## Data-quality refinement rules
+
+- Dataset titles use reviewed scope metadata first, then a single document's
+  structured title, then its filename, and only then an LLM-wiki title.
+- Organization entities are treated as candidates. Product/system names are
+  filtered, and legal-name/alias variants are deduplicated conservatively.
+- Wiki caveat bullets are cleaned, deduplicated, and joined as readable
+  sentences for the scalar Genesis `limitations` field.
+- Core propagates recorded `size_bytes`; `uncompressed_bytes` is emitted only
+  when every selected member has a valid recorded size.

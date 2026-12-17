@@ -35,6 +35,142 @@ def _save(path, value):
     atomic_write_text(path, json.dumps(value, ensure_ascii=False))
 
 
+_DATACARD_PROCESSOR = "osii.datacard-generator"
+_WIKI_PROCESSOR = "toolbox.concept-entity-wiki"
+_WIKI_ARTIFACT_TYPES = {"wiki_markdown", "entity_list", "table"}
+
+
+def _source_identity(rows):
+    """Return the immutable source identity used to reject stale wiki runs."""
+    return {
+        str(row.get("file_id")): (
+            row.get("source_sha256"),
+            row.get("extraction_id"),
+        )
+        for row in rows
+        if isinstance(row, dict) and row.get("file_id")
+    }
+
+
+def completed_wiki_context(root, scope, current_sources):
+    """Load the newest complete, current Concept/Entity Wiki for ``scope``.
+
+    Only validated standard artifacts are returned. Source text, model context,
+    credentials, and arbitrary run files are never forwarded to the processor.
+    """
+    from pydantic import TypeAdapter, ValidationError
+    from osii.processor_sdk.models import StandardArtifactData
+
+    state = Path(root) / "state" / "job-inputs"
+    if not state.is_dir():
+        return {"artifacts": [], "provenance": []}
+
+    current = _source_identity(current_sources)
+    candidates = []
+    for directory in state.iterdir():
+        manifest_path = directory / "manifest.json"
+        progress_path = directory / "progress.json"
+        if not manifest_path.is_file() or not progress_path.is_file():
+            continue
+        try:
+            manifest = _read(manifest_path)
+            progress = _read(progress_path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if manifest.get("processor") != _WIKI_PROCESSOR:
+            continue
+        if manifest.get("scope") != scope:
+            continue
+        summary = progress.get("summary") if isinstance(progress, dict) else None
+        if not isinstance(summary, dict):
+            continue
+        if (
+            summary.get("completed_batches") != summary.get("map_batches")
+            or summary.get("processed_characters") != summary.get("text_characters")
+        ):
+            continue
+        if _source_identity(manifest.get("source_inputs") or []) != current:
+            continue
+        candidates.append((manifest_path.stat().st_mtime_ns, directory))
+
+    if not candidates:
+        return {"artifacts": [], "provenance": []}
+
+    _, directory = max(candidates)
+    artifacts = []
+    provenance = []
+    seen = set()
+    total_bytes = 0
+    for result_path in sorted(directory.glob("result-map-*.json")):
+        try:
+            body = _read(result_path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        result = body.get("result", body) if isinstance(body, dict) else {}
+        for item in result.get("artifacts", []) if isinstance(result, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            data = item.get("data") or item.get("standard_data")
+            if not isinstance(data, dict) or data.get("artifact_type") not in _WIKI_ARTIFACT_TYPES:
+                continue
+            try:
+                validated = TypeAdapter(StandardArtifactData).validate_python(data)
+            except ValidationError:
+                continue
+            normalized = validated.model_dump(mode="json", exclude_none=True)
+            encoded = json.dumps(normalized, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            digest = hashlib.sha256(encoded).hexdigest()
+            if digest in seen:
+                continue
+            if len(artifacts) >= 100 or total_bytes + len(encoded) > 4_000_000:
+                raise ValueError("Current LLM-wiki artifacts exceed the data-card input limit")
+            seen.add(digest)
+            total_bytes += len(encoded)
+            artifacts.append({"data": normalized})
+            provenance.append({
+                "wiki_run_id": directory.name,
+                "batch_id": result_path.stem.removeprefix("result-"),
+                "artifact_id": item.get("id"),
+                "artifact_type": normalized["artifact_type"],
+                "sha256": digest,
+            })
+
+    return {"artifacts": artifacts, "provenance": provenance}
+
+
+def _processor_request_scope(header, row):
+    """Build a bounded scope request and attach trusted prerequisite artifacts."""
+    inputs = row["inputs"]
+    if header["processor"] == _DATACARD_PROCESSOR:
+        # A data card describes the whole selected scope, not one text window.
+        # Supply every member once without source text; source text was already
+        # frozen and hashed when the durable run was staged.
+        inputs = [
+            {
+                **source,
+                "text": "",
+                "char_start": 0,
+                "char_end": 0,
+                "full_chars": 0,
+            }
+            for source in header.get("source_inputs", [])
+        ]
+    scope_input = request_scope(
+        header["scope"],
+        inputs,
+        phase=row["phase"],
+        batch_id=row["id"],
+    )
+    if header["processor"] == _DATACARD_PROCESSOR:
+        scope_input.metadata.update({
+            "enrichment_artifacts": header.get("enrichment_artifacts", []),
+            "enrichment_artifact_provenance": header.get(
+                "enrichment_artifact_provenance", []
+            ),
+        })
+    return scope_input
+
+
 class LocalBatchStorage:
     def __init__(self, root, run_id, job=None):
         self.root, self.run_id, self.job = root, run_id, job
@@ -235,12 +371,21 @@ class LocalBatchStorage:
         progress = self.summary()
         if progress["processed_characters"] != progress["text_characters"]:
             raise ValueError("Not every saved-text character has completed its batch")
+        first_result = next(self.rows("map", 0))["result"]
+        # Partitioned data-card calls are identical whole-scope requests. Publish
+        # the first validated response as the canonical product rather than only
+        # retaining the batch-run manifest.
+        publish_final = (
+            first_result
+            if header["processor"] == _DATACARD_PROCESSOR
+            else final
+        )
         outputs = publication_outputs(
             self.run_id,
             progress,
             header["title"],
-            final,
-            next(self.rows("map", 0))["result"],
+            publish_final,
+            first_result,
         )
         if header["processor"] == "stats_keywords":
             keywords = self.keyword_result(header)
@@ -271,6 +416,11 @@ class LocalBatchStorage:
             "inputs": header["source_inputs"],
             "input_summary": progress,
             "tool": header["processor"],
+            **(
+                {"prerequisite_artifacts": header["enrichment_artifact_provenance"]}
+                if header.get("enrichment_artifact_provenance")
+                else {}
+            ),
         }
         from osii.domain.artifacts.products import product_input_state
         from osii.domain.storage.commits import CommitConflict
@@ -411,6 +561,7 @@ def submit(root, payload):
                 "filename": file.get("filename") or fid,
                 "media_type": file.get("mime") or "text/plain",
                 "source_relpath": file.get("source_relpath"),
+                "size_bytes": file.get("size_bytes"),
                 "extraction_id": preferred.get("extraction_id")
                 or preferred.get("name")
                 or "canonical",
@@ -453,12 +604,19 @@ def submit(root, payload):
         if not summary["map_batches"]:
             raise ValueError("Read document text before running this tool")
         context = resolve_expert_context(root, scope, payload.get("expert_context"))
+        wiki_context = (
+            completed_wiki_context(root, scope, sources)
+            if name == _DATACARD_PROCESSOR
+            else {"artifacts": [], "provenance": []}
+        )
         header = {
             "summary": summary,
             "levels": {"map:0": summary["map_batches"]},
             "scope": scope,
             "member_ids": members,
             "source_inputs": sources,
+            "enrichment_artifacts": wiki_context["artifacts"],
+            "enrichment_artifact_provenance": wiki_context["provenance"],
             "processor": name,
             "title": descriptor.get("display_name", name),
             "config": config,
@@ -562,12 +720,7 @@ def _execute(job):
 
                 request = EnrichmentRequest(
                     request_id=f"{run_id}:{row['id']}",
-                    scope=request_scope(
-                        header["scope"],
-                        row["inputs"],
-                        phase=row["phase"],
-                        batch_id=row["id"],
-                    ),
+                    scope=_processor_request_scope(header, row),
                     config=header["config"],
                     expert_context=header["expert_context"],
                 )
