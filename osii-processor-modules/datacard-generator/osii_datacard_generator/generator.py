@@ -241,10 +241,11 @@ def _deduplicate_organizations(candidates: list[tuple[str, list[str]]]) -> list[
 
 def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {
-        "titles": [], "summaries": [], "concepts": [], "limitations": [],
-        "organizations": [], "sources": [],
+        "titles": [], "document_titles": [], "summaries": [],
+        "concepts": [], "limitations": [], "organizations": [], "sources": [],
     }
     organization_candidates: list[tuple[str, list[str]]] = []
+    document_title_candidates: list[str] = []
     for index, payload in enumerate(_wiki_payloads(scope_metadata), start=1):
         artifact_type = payload.get("artifact_type")
         title = _clean(payload.get("title"))
@@ -293,8 +294,32 @@ def _wiki_information(scope_metadata: dict[str, Any]) -> dict[str, Any]:
                     and _looks_like_organization(name)
                 ):
                     organization_candidates.append((name, aliases))
+                if (
+                    name
+                    and entity_type in {"document", "manual", "report", "publication"}
+                    and confidence == "high"
+                    and not re.fullmatch(
+                        r"revision\s+[a-z0-9.-]+", name, re.IGNORECASE
+                    )
+                ):
+                    document_title_candidates.append(name)
     result["organizations"] = _deduplicate_organizations(organization_candidates)
-    for key in ("titles", "summaries", "concepts", "limitations", "sources"):
+    title_counts = Counter(document_title_candidates)
+    result["document_titles"] = [
+        title
+        for title, _ in sorted(
+            title_counts.items(),
+            key=lambda item: (
+                -item[1],
+                -len(item[0].split()),
+                -len(item[0]),
+                item[0].casefold(),
+            ),
+        )
+    ]
+    for key in (
+        "titles", "document_titles", "summaries", "concepts", "limitations", "sources"
+    ):
         result[key] = list(dict.fromkeys(result[key]))
     return result
 
@@ -339,7 +364,7 @@ def _filename_title(filename: str) -> str | None:
 
 
 def _name(scope: Any, wiki: dict[str, Any]) -> str:
-    """Prefer reviewed and source identity over generated artifact titles."""
+    """Resolve names while preserving reviewed collection and document identity."""
     metadata = scope.metadata if isinstance(scope.metadata, dict) else {}
     reviewed = _clean(_first(metadata, "name", "title", "display_name"))
     if reviewed:
@@ -357,6 +382,8 @@ def _name(scope: Any, wiki: dict[str, Any]) -> str:
         )
         if title:
             return title
+        if scope.scope_type == "object" and wiki["document_titles"]:
+            return wiki["document_titles"][0]
         filename_title = _filename_title(document.filename)
         if filename_title:
             return filename_title
@@ -581,7 +608,7 @@ class DatacardGenerator(Enricher):
             "configured": ["project", "language", "template version"],
             "wiki_extracted": [
                 item for item in (
-                    "dataset name" if wiki["titles"] else None,
+                    "dataset name" if wiki["document_titles"] or wiki["titles"] else None,
                     "dataset summary" if wiki["summaries"] else None,
                     "keywords" if wiki["concepts"] else None,
                     "limitations" if wiki["limitations"] else None,

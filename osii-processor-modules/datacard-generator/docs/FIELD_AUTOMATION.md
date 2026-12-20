@@ -115,3 +115,30 @@ licensing, access authorization, or AI-use permissions.
   sentences for the scalar Genesis `limitations` field.
 - Core propagates recorded `size_bytes`; `uncompressed_bytes` is emitted only
   when every selected member has a valid recorded size.
+
+## Scope-aware document and collection cards
+
+Core supplies explicit `scope_type`, `scope_id`, member IDs, and member count to
+all data-card requests. For collection scopes it also supplies the canonical,
+reviewed collection name, description, kind, creation date, and update date.
+
+- Object cards use reviewed document metadata or the source filename and describe
+  one member.
+- Collection cards use canonical collection metadata and aggregate all current
+  members' counts, sizes, formats, dates, wiki concepts, and provenance.
+- Wiki prerequisites must match the same scope and exact current membership.
+- Explicit scope identity and membership are retained in product provenance;
+  they are not added as unsupported fields to the Genesis schema payload.
+
+## LLM-wiki document-title resolution
+
+For a single object card, high-confidence `document`, `manual`, `report`, or
+`publication` entities from the Concept/Entity Wiki can supply the dataset name
+when reviewed document metadata is absent. Candidates repeated across wiki
+batches rank ahead of one-off references; descriptive titles rank ahead of short
+identifiers, and revision labels are ignored. The selected name also determines
+the generated data-card YAML filename.
+
+Title priority is: reviewed scope/document title, high-confidence wiki document
+title for an object, source filename, generated wiki title, then scope ID.
+Canonical collection names are never replaced by member-document entities.

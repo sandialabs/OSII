@@ -302,3 +302,194 @@ def test_filename_precedes_generated_wiki_title_when_document_title_is_missing()
     )
     name = response.artifacts[0].standard_data.card["discoverability"]["identification"]["name"]
     assert name == "Flight Control Reference"
+
+
+def test_document_and_collection_cards_use_distinct_scope_metadata() -> None:
+    documents = [
+        DocumentInput(
+            file_id="sha256-a",
+            filename="First Report.pdf",
+            media_type="application/pdf",
+            metadata={"size_bytes": 100},
+        ),
+        DocumentInput(
+            file_id="sha256-b",
+            filename="Second Report.pdf",
+            media_type="application/pdf",
+            metadata={"size_bytes": 200},
+        ),
+    ]
+    collection_response = DatacardGenerator().enrich(
+        EnrichmentRequest(
+            request_id="collection-card",
+            scope=ScopeInput(
+                scope_type="collection",
+                scope_id="col-general",
+                metadata={
+                    "scope_type": "collection",
+                    "scope_id": "col-general",
+                    "member_ids": ["sha256-a", "sha256-b"],
+                    "member_count": 2,
+                    "name": "Reviewed Reports Collection",
+                    "description": "Two related reports curated as one dataset.",
+                    "kind": "manual",
+                    "created_utc": "2026-01-01T00:00:00Z",
+                    "updated_utc": "2026-02-01T00:00:00Z",
+                },
+                documents=documents,
+            ),
+        )
+    )
+    collection = collection_response.artifacts[0].standard_data.card
+    assert collection["discoverability"]["identification"]["name"] == (
+        "Reviewed Reports Collection"
+    )
+    assert collection["discoverability"]["dataset_description"]["dataset_summary"] == (
+        "Two related reports curated as one dataset."
+    )
+    assert collection["accessibility"]["dataset_scale"]["record_count"] == 2
+    assert collection["accessibility"]["dataset_scale"]["uncompressed_bytes"] == 300
+    assert collection["accessibility"]["access"]["current_location"] == (
+        "osii://collection/col-general"
+    )
+
+    object_response = DatacardGenerator().enrich(
+        EnrichmentRequest(
+            request_id="object-card",
+            scope=ScopeInput(
+                scope_type="object",
+                scope_id="sha256-a",
+                metadata={
+                    "scope_type": "object",
+                    "scope_id": "sha256-a",
+                    "member_ids": ["sha256-a"],
+                    "member_count": 1,
+                },
+                documents=[documents[0]],
+            ),
+        )
+    )
+    object_card = object_response.artifacts[0].standard_data.card
+    assert object_card["discoverability"]["identification"]["name"] == "First Report"
+    assert object_card["accessibility"]["dataset_scale"]["record_count"] == 1
+    assert object_card["accessibility"]["access"]["current_location"] == (
+        "osii://object/sha256-a"
+    )
+    assert (
+        object_card["discoverability"]["identification"]["name"]
+        != collection["discoverability"]["identification"]["name"]
+    )
+
+
+def test_object_card_uses_repeated_high_confidence_wiki_document_title() -> None:
+    def entity_artifact(names: list[str]) -> dict:
+        return {
+            "data": {
+                "artifact_type": "entity_list",
+                "title": "Document entities",
+                "entities": [
+                    {
+                        "id": f"document-{index}",
+                        "name": name,
+                        "entity_type": "document",
+                        "aliases": [],
+                        "attributes": {"confidence": "high"},
+                        "mentions": [],
+                    }
+                    for index, name in enumerate(names)
+                ],
+            }
+        }
+
+    desired = "IEEE-488 Programming Manual for the Acutrol Act 1000/2000"
+    response = DatacardGenerator().enrich(
+        EnrichmentRequest(
+            request_id="wiki-document-title",
+            scope=ScopeInput(
+                scope_type="object",
+                scope_id="sha256-arbitrary-object",
+                metadata={
+                    "enrichment_artifacts": [
+                        entity_artifact(["TM-9107G", "Revision E", desired]),
+                        entity_artifact([desired, "Operator Interface Manual TM-9223"]),
+                    ]
+                },
+                documents=[DocumentInput(
+                    file_id="sha256-arbitrary-object",
+                    filename="sha256-arbitrary-object.pdf",
+                    media_type="application/pdf",
+                )],
+            ),
+        )
+    )
+    artifact = response.artifacts[0]
+    card = artifact.standard_data.card
+    assert card["discoverability"]["identification"]["name"] == desired
+    expected_filename = (
+        "genesis_datacard_ieee-488-programming-manual-for-the-acutrol-act-1000-2000.yaml"
+    )
+    assert card["discoverability"]["datacard"]["filename"] == expected_filename
+    assert artifact.metadata["filename"] == expected_filename
+    assert "dataset name" in artifact.standard_data.field_provenance["wiki_extracted"]
+
+
+def test_reviewed_titles_override_wiki_document_title() -> None:
+    wiki_entity = {
+        "data": {
+            "artifact_type": "entity_list",
+            "title": "Document entities",
+            "entities": [{
+                "id": "document-1",
+                "name": "Suggested Document Name",
+                "entity_type": "document",
+                "aliases": [],
+                "attributes": {"confidence": "high"},
+                "mentions": [],
+            }],
+        }
+    }
+    object_response = DatacardGenerator().enrich(
+        EnrichmentRequest(
+            request_id="reviewed-object-title",
+            scope=ScopeInput(
+                scope_type="object",
+                scope_id="sha256-reviewed",
+                metadata={"enrichment_artifacts": [wiki_entity]},
+                documents=[DocumentInput(
+                    file_id="sha256-reviewed",
+                    filename="hash-like-name.pdf",
+                    media_type="application/pdf",
+                    metadata={"document_metadata": {
+                        "descriptive_title": {"value": "Reviewed Document Title"}
+                    }},
+                )],
+            ),
+        )
+    )
+    object_card = object_response.artifacts[0].standard_data.card
+    assert object_card["discoverability"]["identification"]["name"] == (
+        "Reviewed Document Title"
+    )
+
+    collection_response = DatacardGenerator().enrich(
+        EnrichmentRequest(
+            request_id="reviewed-collection-title",
+            scope=ScopeInput(
+                scope_type="collection",
+                scope_id="collection-reviewed",
+                metadata={
+                    "name": "Reviewed Collection Name",
+                    "enrichment_artifacts": [wiki_entity],
+                },
+                documents=[DocumentInput(
+                    file_id="sha256-reviewed",
+                    filename="hash-like-name.pdf",
+                    media_type="application/pdf",
+                )],
+            ),
+        )
+    )
+    collection_card = collection_response.artifacts[0].standard_data.card
+    assert collection_card["discoverability"]["identification"]["name"] == (
+        "Reviewed Collection Name"
+    )

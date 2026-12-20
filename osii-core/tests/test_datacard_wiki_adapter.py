@@ -344,3 +344,40 @@ def test_whole_scope_request_propagates_each_recorded_file_size() -> None:
     assert [document.metadata["size_bytes"] for document in request.documents] == [
         1000, 1001, 1002
     ]
+
+
+def test_collection_scope_metadata_is_attached_without_overwriting_members() -> None:
+    scope = make_scope("collection", "collection-metadata-example")
+    sources = make_sources(3, prefix="collection-metadata")
+    reviewed = {
+        "scope_type": "collection",
+        "scope_id": "collection-metadata-example",
+        "member_ids": [source["file_id"] for source in sources],
+        "member_count": 3,
+        "name": "Reviewed Multi-PDF Collection",
+        "description": "A reviewed collection-level description.",
+        "kind": "manual",
+        "created_utc": "2026-01-01T00:00:00Z",
+        "updated_utc": "2026-02-01T00:00:00Z",
+    }
+    header = {
+        "processor": "osii.datacard-generator",
+        "scope": scope,
+        "scope_metadata": reviewed,
+        "source_inputs": sources,
+        "enrichment_artifacts": [],
+        "enrichment_artifact_provenance": [],
+    }
+    row = {"id": "map-0", "phase": "map", "inputs": [{**sources[0], "text": "window"}]}
+    request = _processor_request_scope(header, row)
+
+    assert request.scope_type == "collection"
+    assert request.scope_id == "collection-metadata-example"
+    assert request.metadata["name"] == "Reviewed Multi-PDF Collection"
+    assert request.metadata["description"] == "A reviewed collection-level description."
+    assert request.metadata["scope_type"] == "collection"
+    assert request.metadata["member_count"] == 3
+    assert request.metadata["member_ids"] == [source["file_id"] for source in sources]
+    assert [document.file_id for document in request.documents] == [
+        source["file_id"] for source in sources
+    ]

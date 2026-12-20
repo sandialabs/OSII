@@ -138,6 +138,48 @@ def completed_wiki_context(root, scope, current_sources):
     return {"artifacts": artifacts, "provenance": provenance}
 
 
+def canonical_scope_metadata(root, scope, member_ids):
+    """Return reviewed scope identity separately from member document metadata.
+
+    Collection fields come from the canonical collection record. Object scopes
+    deliberately do not synthesize a scope name here: the generator should use
+    reviewed document metadata or the source filename. Membership is recorded
+    for every scope so collection/root/folder cards remain distinguishable from
+    single-object cards without adding non-schema fields to the Genesis card.
+    """
+    kind = scope["scope_type"]
+    identity = (
+        scope.get("file_id")
+        or scope.get("folder_id")
+        or scope.get("collection_id")
+        or "root"
+    )
+    metadata = {
+        "scope_type": kind,
+        "scope_id": identity,
+        "member_ids": list(member_ids),
+        "member_count": len(member_ids),
+    }
+    if kind == "collection":
+        from osii.domain.scopes.collections import get_collection
+
+        record = get_collection(Path(root), identity)
+        if record is None:
+            raise ValueError(f"Collection metadata is unavailable: {identity}")
+        for key in (
+            "name", "description", "kind", "created_utc", "updated_utc", "color"
+        ):
+            value = record.get(key)
+            if value not in (None, ""):
+                metadata[key] = value
+    elif kind == "folder":
+        # Folder identity is explicit, but no reviewed display name is invented.
+        metadata["folder_id"] = identity
+    elif kind == "root":
+        metadata["name"] = "OSII library"
+    return metadata
+
+
 def _processor_request_scope(header, row):
     """Build a bounded scope request and attach trusted prerequisite artifacts."""
     inputs = row["inputs"]
@@ -162,6 +204,7 @@ def _processor_request_scope(header, row):
         batch_id=row["id"],
     )
     if header["processor"] == _DATACARD_PROCESSOR:
+        scope_input.metadata.update(header.get("scope_metadata", {}))
         scope_input.metadata.update({
             "enrichment_artifacts": header.get("enrichment_artifacts", []),
             "enrichment_artifact_provenance": header.get(
@@ -412,6 +455,7 @@ class LocalBatchStorage:
             "run_id": self.run_id,
             "batch_run_id": self.run_id,
             "scope": header["scope"],
+            "scope_metadata": header.get("scope_metadata", {}),
             "member_ids": header["member_ids"],
             "inputs": header["source_inputs"],
             "input_summary": progress,
@@ -609,12 +653,18 @@ def submit(root, payload):
             if name == _DATACARD_PROCESSOR
             else {"artifacts": [], "provenance": []}
         )
+        scope_metadata = (
+            canonical_scope_metadata(root, scope, members)
+            if name == _DATACARD_PROCESSOR
+            else {}
+        )
         header = {
             "summary": summary,
             "levels": {"map:0": summary["map_batches"]},
             "scope": scope,
             "member_ids": members,
             "source_inputs": sources,
+            "scope_metadata": scope_metadata,
             "enrichment_artifacts": wiki_context["artifacts"],
             "enrichment_artifact_provenance": wiki_context["provenance"],
             "processor": name,
