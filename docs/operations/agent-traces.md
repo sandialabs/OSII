@@ -123,7 +123,7 @@ For labeled questions over an existing dataset, use the read-only evaluator:
 uv run --env-file .env --package osii --extra server --extra rag-haystack \
   python -m osii.server.evaluate questions.jsonl \
   --profiles lexical-v1 iterative-v1 coarse-iterative-v1 \
-  --username heidikmkv --allow-model-calls --output /tmp/osii-rag-results.json
+  --username YOUR_USERNAME --allow-model-calls --output /tmp/osii-rag-results.json
 ```
 
 The CLI uses the configured PostgreSQL connection and an existing active

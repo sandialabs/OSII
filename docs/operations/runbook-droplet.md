@@ -75,7 +75,7 @@ After HTTPS and backend readiness are verified, bootstrap the host's own
 administrator interactively from a terminal:
 
 ```bash
-podman exec -it osii-api python3.12 -m osii.server.cli bootstrap-admin --username heidikmkv
+podman exec -it osii-api python3.12 -m osii.server.cli bootstrap-admin --username YOUR_USERNAME
 ```
 
 Sign in, select/test models in Administration, and create reader/curator

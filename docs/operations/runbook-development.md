@@ -131,7 +131,7 @@ sessions are separate; OSII credentials are not sent to the model endpoint.
 ```bash
 uv run --env-file .env --package osii --extra rag-haystack python -m osii.rag.strategies \
   "What evidence supports this finding?" \
-  --api-url https://osii.app --username heidikmkv \
+  --api-url https://osii.app --username YOUR_USERNAME \
   --scope collection --scope-id COLLECTION_ID \
   --mode lexical --strategy iterative \
   --chat-url https://openrouter.ai/api/v1 \
