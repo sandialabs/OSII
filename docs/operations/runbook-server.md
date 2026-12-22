@@ -77,6 +77,8 @@ promotion. The current local integration tests run PostgreSQL 18.
 
 ## OpenShift resources
 
+Replace `osii-dev` with your OpenShift project name in the examples below.
+
 ### Build application images in the cluster
 
 `deploy/openshift/build.yaml` creates two binary Docker builds and ImageStreams
@@ -91,7 +93,7 @@ originals, local databases, dependency directories, and Git history. Inspect the
 archive before uploading; tracked files are still the operator's responsibility.
 
 ```bash
-oc project heidikmkv-dev
+oc project osii-dev
 OSII_REVISION=$(git rev-parse HEAD)
 OSII_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
 git archive --format=tar --output=osii-data/openshift-source.tar "$OSII_REVISION" \
@@ -316,7 +318,7 @@ the CLI login token expiring. Inspect actual workloads after authenticating:
 
 ```bash
 oc login --web --server=https://api.rm2.thpm.p1.openshiftapps.com:6443
-oc get deployment,statefulset,pods,pvc -n heidikmkv-dev
+oc get deployment,statefulset,pods,pvc -n osii-dev
 ```
 
 If the workloads have zero replicas and their PVCs remain bound, start the
@@ -324,11 +326,11 @@ database first, then the application. Restarting a Deployment alone does not
 change a desired replica count of zero.
 
 ```bash
-oc scale statefulset/osii-database --replicas=1 -n heidikmkv-dev
-oc rollout status statefulset/osii-database -n heidikmkv-dev --timeout=120s
-oc scale deployment/osii-api deployment/osii-worker deployment/osii-extractor deployment/osii-dashboard --replicas=1 -n heidikmkv-dev
-oc rollout status deployment/osii-api -n heidikmkv-dev --timeout=120s
-oc rollout status deployment/osii-dashboard -n heidikmkv-dev --timeout=120s
+oc scale statefulset/osii-database --replicas=1 -n osii-dev
+oc rollout status statefulset/osii-database -n osii-dev --timeout=120s
+oc scale deployment/osii-api deployment/osii-worker deployment/osii-extractor deployment/osii-dashboard --replicas=1 -n osii-dev
+oc rollout status deployment/osii-api -n osii-dev --timeout=120s
+oc rollout status deployment/osii-dashboard -n osii-dev --timeout=120s
 ```
 
 Verify the HTTPS dashboard, anonymous API rejection, schema readiness, and
@@ -346,7 +348,7 @@ basic pieces: a Deployment runs the process, a Service gives it an internal
 address, and a Route gives it an external HTTPS address.
 
 ```bash
-oc project heidikmkv-dev
+oc project osii-dev
 OSII_TEST_IMAGE=$(oc get deployment osii-api -o jsonpath='{.spec.template.spec.containers[0].image}')
 oc create deployment osii-smoke --image="$OSII_TEST_IMAGE" -- python3.12 -m http.server 8080 --directory /tmp
 oc expose deployment osii-smoke --port=8080
