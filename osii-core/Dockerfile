@@ -6,7 +6,7 @@ ARG OSII_PYTHON_VERSION=3.12
 ARG OSII_CA_BUNDLE_SHA256=none
 LABEL org.opencontainers.image.title="OSII Core" \
       org.opencontainers.image.description="API, worker, and grounded chat runtime for the On-Store Intelligence Index" \
-      org.opencontainers.image.source="https://github.com/heidikmkv/osii" \
+      org.opencontainers.image.source="https://github.com/sandialabs/OSII" \
       org.opencontainers.image.version="${OSII_VERSION}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

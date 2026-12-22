@@ -24,7 +24,7 @@ ARG OSII_VERSION=development
 ARG OSII_CA_BUNDLE_SHA256=none
 LABEL org.opencontainers.image.title="OSII Dashboard" \
       org.opencontainers.image.description="Web interface for the On-Store Intelligence Index" \
-      org.opencontainers.image.source="https://github.com/heidikmkv/osii" \
+      org.opencontainers.image.source="https://github.com/sandialabs/OSII" \
       org.opencontainers.image.version="${OSII_VERSION}"
 
 RUN echo "OSII CA bundle SHA-256: ${OSII_CA_BUNDLE_SHA256}" && \
