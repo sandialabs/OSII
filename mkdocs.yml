@@ -1,8 +1,7 @@
 site_name: OSII Documentation
 site_description: Use, extend, and operate the On-Store Intelligence Index.
-site_url: https://heidikmkv.github.io/osii/
-repo_url: https://github.com/heidikmkv/osii
-repo_name: heidikmkv/osii
+repo_url: https://github.com/sandialabs/OSII
+repo_name: OSII
 docs_dir: docs
 
 theme:
