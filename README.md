@@ -73,13 +73,13 @@ processed sidecar library through OSII Core's Python interfaces. It does not
 implement the hosted server's account permissions.
 
 ```bash
-git clone --single-branch --branch osii-mcp git@github.com:heidikmkv/osii-private.git osii-mcp
+git clone --single-branch --branch osii-mcp https://github.com/sandialabs/OSII.git osii-mcp
 cd osii-mcp
 uv sync --python 3.12
 ```
 
-OSII Core is a pinned Git dependency. You need Git and repository access to
-install it. The application and dashboard are not included in this branch.
+OSII Core is a pinned Git dependency. Install Git before running `uv sync`.
+The application and dashboard are not included in this branch.
 For an existing editable Core checkout, use
 `uv pip install --python .venv/bin/python -e /path/to/osii/osii-core`
 (Windows: `.venv/Scripts/python.exe`). Use `uv run --no-sync` afterward to retain

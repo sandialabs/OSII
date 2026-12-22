@@ -1062,7 +1062,7 @@ wheels = [
 [[package]]
 name = "osii"
 version = "0.1.0"
-source = { git = "ssh://git@github.com/heidikmkv/osii-private.git?subdirectory=osii-core&rev=dd177922303463838b430f56684ae50c04f884d2#dd177922303463838b430f56684ae50c04f884d2" }
+source = { git = "https://github.com/sandialabs/OSII.git?subdirectory=osii-core&rev=5d63f60f801532f1bb8c5c1b9df981803c916eeb#5d63f60f801532f1bb8c5c1b9df981803c916eeb" }
 dependencies = [
     { name = "antiword" },
     { name = "bm25s" },
@@ -1102,7 +1102,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastmcp", specifier = ">=2.0.0" },
-    { name = "osii", git = "ssh://git@github.com/heidikmkv/osii-private.git?subdirectory=osii-core&rev=dd177922303463838b430f56684ae50c04f884d2" },
+    { name = "osii", git = "https://github.com/sandialabs/OSII.git?subdirectory=osii-core&rev=5d63f60f801532f1bb8c5c1b9df981803c916eeb" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
 ]
 provides-extras = ["dev"]

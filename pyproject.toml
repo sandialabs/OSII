@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "fastmcp>=2.0.0",
-    "osii @ git+ssh://git@github.com/heidikmkv/osii-private.git@dd177922303463838b430f56684ae50c04f884d2#subdirectory=osii-core"
+    "osii @ git+https://github.com/sandialabs/OSII.git@5d63f60f801532f1bb8c5c1b9df981803c916eeb#subdirectory=osii-core"
 ]
 
 [project.optional-dependencies]
