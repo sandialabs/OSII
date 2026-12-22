@@ -5,7 +5,7 @@ It is a separate download with its own environment; the OSII application is not
 included in that branch.
 
 ```bash
-git clone --single-branch --branch osii-demo-notebooks git@github.com:heidikmkv/osii-private.git osii-demo-notebooks
+git clone --single-branch --branch osii-demo-notebooks https://github.com/sandialabs/OSII.git osii-demo-notebooks
 ```
 
 Follow that download's README to install its dependencies, choose a Jupyter
