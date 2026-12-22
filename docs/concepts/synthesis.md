@@ -9,6 +9,20 @@ Extraction and synthesis are deliberately separate. Extraction establishes
 canonical text and grounding; synthesis can then be repeated with a different
 prompt or provider without reopening or changing the source file.
 
+<div class="osii-map" role="group" aria-label="A cited summary can use extracted text directly.">
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Report B · page 2</strong> <q>Test radios before each shift and carry spare batteries.</q></div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Synthesis</strong> Summarize the advice for dispatchers</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-product"><strong>Cited summary</strong> Dispatchers should check radios before shifts and bring spares [B, p. 2].</div>
+  </div>
+</div>
+
+This direct path needs only the supplied evidence. In the
+[five-operation proposal](five-operations.md), a brief could also explain a
+saved finding and retain the source links behind the calculation.
+
 ## The normal service boundary
 
 New synthesizers implement [Processor API v1](../reference/processor-api/synthesis.md).

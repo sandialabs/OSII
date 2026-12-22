@@ -17,15 +17,23 @@ theme:
 plugins:
   - search
 
+extra_css:
+  - assets/diagrams.css
+
+extra_javascript:
+  - assets/radio-review.js
+
 markdown_extensions:
   - admonition
   - attr_list
+  - md_in_html
   - tables
   - pymdownx.details
   - pymdownx.superfences
 
 nav:
   - Start here: index.md
+  - Five operations (interactive): concepts/five-operations.md
   - Use OSII:
       - Start from source: operations/runbook-development.md
       - Model connections: operations/model-endpoints.md
@@ -81,4 +89,6 @@ nav:
       - Authoring: reference/library-authoring.md
       - Retrieval and jobs: reference/retrieval-jobs.md
       - Read-only database explorer: reference/database-query.md
-  - Contribute: contributing/developer-guide.md
+  - Contribute:
+      - Developer guide: contributing/developer-guide.md
+      - Queue reliability: contributing/queue-reliability.md

@@ -4,9 +4,9 @@ OSII includes two small, dependency-free enrichment examples that demonstrate
 the standard table and entity-list artifact formats. They work on one document
 or an aggregate scope such as a collection and require no model service.
 
-Open a document's **Enrichments** tab or the **Derived artifacts** section of a
-collection, then select one of the example actions. Results appear in the same
-view when the background job finishes.
+On a collection, open **Other products**, choose a connected **Method** and
+select **Run**. The result appears under **Saved products** when the job
+finishes. Open **Saved artifacts** on a file to inspect its individual results.
 
 At root and collection scope, the same keyword artifact supplies the compact
 suggestion chips in Search, Chat, collection pages, and **Home → Library

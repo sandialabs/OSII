@@ -1,19 +1,36 @@
 # OSII architecture
 
-OSII separates evidence, computation, and presentation. Core owns validation,
-provenance, durable work, and persistence. The dashboard and optional agent tools
-are clients. Processors compute a result for an explicit request.
+Start with a question about a collection. A client asks **OSII Core** to run a
+method. Core supplies the selected evidence to a processor, checks the result
+and saves it with links to the source. Only Core writes to the library.
 
-```text
-Dashboard / Python / optional MCP
-                |
-                v
-        Core API and worker
-          |             |
-          v             v
-   library storage   Processor API services
-                     extract / synthesize / embed / enrich
-```
+<div class="osii-map" role="group" aria-label="Current architecture. Clients and processors communicate with Core. Core owns the library and rebuildable indexes.">
+  <div class="om-key">
+    <span class="om-data">Library data</span> <span class="om-product">Saved products</span>
+    <span class="om-view">Clients</span> <span class="om-action">Processors</span> <span class="om-infra">Infrastructure</span>
+  </div>
+  <div class="om-flow">
+    <div class="om-node om-view"><strong>Clients</strong> Dashboard, Python and agent tools</div>
+    <div class="om-arrow om-both" aria-hidden="true"></div>
+    <div class="om-node om-infra"><strong>OSII Core</strong> API, queue and worker</div>
+    <div class="om-arrow om-both" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Processors</strong> Extract, enrich, synthesize or embed</div>
+  </div>
+  <div class="om-split om-center" aria-hidden="true"><span class="om-arrow"></span> <span class="om-arrow"></span> <span class="om-arrow"></span></div>
+  <strong class="om-owner">Core manages all three</strong>
+  <div class="om-options">
+    <div class="om-node om-data"><strong>Library records</strong> Document identities, extracted text and collection membership</div>
+    <div class="om-node om-product"><strong>Saved products</strong> Tables, summaries and wikis with revisions and citations</div>
+    <div class="om-node om-infra"><strong>Search indexes</strong> Keyword and vector indexes that Core can rebuild</div>
+  </div>
+</div>
+
+The [overview](../index.md) shows the four processor kinds in use today.
+The [five-operation proposal](five-operations.md) separates **Analysis** from
+**Enrichment** and shows how a saved table could become input to another
+operation. A processor's **kind** selects its API contract. Its **operation**
+describes the work it does. Counting reports can use the enricher contract
+without introducing a fifth endpoint.
 
 ## What is stored
 

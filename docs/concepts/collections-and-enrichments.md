@@ -1,6 +1,18 @@
 # Collections and enrichments
 
-A collection is a deliberate, reusable OSII scope. It is not another copy of a folder or its originals. Instead, it records stable OSII document identities, so the same related documents can be used together for an enrichment, a table, Search, Chat, a synthesis, or a sidecar-package export.
+A **collection** answers “Which documents belong together for this
+question?” OSII saves their identities so you can search, chat or generate
+products across the same selection without copying the original files.
+
+<div class="osii-map" role="group" aria-label="Two folders supply three documents to the Field reports collection. Its table retains links to each report.">
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Source folders</strong> Transit · A, B<br>Water · C</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-data"><strong>Field reports</strong> Collection members<br>A · B · C</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-product"><strong>Collection table</strong> Rows linked to the source reports <span class="om-path">Other products</span></div>
+  </div>
+</div>
 
 ## A collection is more flexible than a folder
 
@@ -15,23 +27,25 @@ OSII stores collection membership by document identity. Moving an original file 
 
 ## Create one during Intake
 
-On the **Intake** page, set the document scope first. Then select **Create a logical collection from this Intake** and give it a meaningful name. When the scope is a selected folder, OSII suggests that folder's name, but you can change it.
+In **Intake**, choose **Add folder tree** and select the folder. Enter a
+name in **New collection name (optional)** to keep the processed files
+together. For files already in the library, use **Collection Builder**.
 
 The collection is created when the run is queued. Each document is added as it finishes processing. This means an interrupted run, a paused run, or an individual processing error cannot leave a collection claiming documents that OSII did not successfully prepare. You can add or remove members later from the collection page.
 
 ## Collections make enrichments useful together
 
-On a collection page, open the collapsed **Enrichments** drawer to view its
-**Wiki** or **Other enrichments**. This keeps the document listing clear, even
-when a long wiki exists. Closing the drawer hides products; it does not delete
-them. Generation creates a collection-level product using the members' extracted
-content together, not an enrichment attached separately to each member. Rerun
-generation after changing membership if you want the saved product refreshed.
-**Delete saved wiki** is a confirmed destructive action limited to the derived
-wiki data and metadata; it never removes a collection member or source file.
+On a collection page, open **Wikis** for saved wikis or expand **Other products**
+for tables and other artifacts. The collection owns the combined product.
+If you add a fourth report, the existing table still describes the original
+three. Rerun the method to include the new member. Deleting a saved wiki
+leaves the collection members and their source files intact.
 
 An enrichment creates a derived artifact from a scope. An object enrichment answers a question about one document; a folder, root, or collection enrichment can answer it across many documents. Tables are especially useful at that broader scope: each row can represent an object, a document section, or another discovered record, while every row can retain its source-file provenance.
 
 Use a collection when the meaningful set of documents is defined by purpose rather than directory layout. For example, create a `Supplier contracts — renewal review` collection from contracts in Legal, invoices in Finance, and uploaded correspondence; then run a collection enrichment to produce a sortable renewal table.
 
 In the dashboard table view, `Source File` is hidden at first to keep broad tables compact. It is always available from **Columns**, and copied CSV includes whichever columns are currently visible.
+
+See [the proposed radio review](five-operations.md) for an example of how
+a collection table could support a separate analysis.

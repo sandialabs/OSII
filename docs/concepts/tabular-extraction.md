@@ -7,6 +7,28 @@ with columns, rows, and provenance.
 
 ## Choose the right operation
 
+<div class="osii-map" role="group" aria-label="Two ways to make a standard table in Processor API v1">
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>One CSV</strong> Rows already exist in the file</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Extraction</strong> Recover those rows</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-data"><strong>Source table</strong> File and row references <span class="om-path">File › Saved artifacts</span></div>
+  </div>
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Three reports</strong> Recommendations appear in prose</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Enrichment</strong> Organize the advice into fields</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-product"><strong>Derived table</strong> One row per report <span class="om-path">Collection › Other products</span></div>
+  </div>
+</div>
+
+Both outputs use the same table format. The first preserves source structure.
+The second applies a new structure to the evidence. The
+[five-operation proposal](five-operations.md) shows how a third table can
+answer a new question by counting the reports that support each lesson.
+
 | Starting point | OSII operation | Result |
 | --- | --- | --- |
 | One file has a recoverable table | Extractor | A source-derived table alongside canonical text and segments |
@@ -29,9 +51,9 @@ OSII renders every standard table in the same small, predictable view:
 `Source File` is hidden at first so wide tables are easier to scan. It remains
 available from **Columns** whenever provenance is needed.
 
-Tables from an extractor appear under a file's **Extractions** tab. Tables from
-an enricher appear under **Derived artifacts** for the selected object, folder,
-collection, or root scope.
+Open a file's **Saved artifacts** to see both source tables and tables derived
+for that file. On a collection, open **Other products** to find its tables.
+The input and method tell you how each table was made.
 
 ## What processors provide
 

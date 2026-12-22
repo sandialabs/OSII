@@ -11,8 +11,8 @@ dataset table as a derived product over an explicit scope.
 Use a table extractor when one source file already contains a defensible table:
 CSV, a laboratory export, a spreadsheet sheet, or a table recovered from a
 document. The extractor returns typed columns, rows, and row-level provenance
-alongside the normal extracted text. That makes the table visible in the file's
-**Extractions** tab without making it a special dashboard feature.
+alongside the normal extracted text. The file lists the table under
+**Saved artifacts**.
 
 Use a table enricher when the requested table spans an OSII scope. An object,
 folder, collection, or the root scope can become one table when the operation
@@ -81,8 +81,8 @@ table extractor** for `.csv` files. The example extractor:
 - returns the same rows as a standard table artifact;
 - does not call a model, mutate the source, or write `.osii` itself.
 
-After processing, open a CSV object's **Extractions** tab and expand
-**Extracted data products**. The dashboard renders the standard table with its
+After processing, open a CSV file and select the table under
+**Saved artifacts**. The dashboard renders the standard table with its
 existing sortable, scrollable viewer. Use **Copy CSV** to put the currently
 displayed row order on the clipboard. No CSV-specific dashboard component is
 required.
@@ -94,8 +94,8 @@ Virginica CSV partitions is a new product over several sources, so it is an
 enrichment rather than extraction.
 
 Create an **Iris dataset** collection containing the three processed CSV
-objects. Open **Derived artifacts**, expand **More available enrichment
-methods**, select **Dataset collection table**, and generate the artifact. Each
+objects. Open **Other products**, choose **Dataset collection table** under
+**Method**, then select **Run**. Each
 merged row retains its source file and a character span in the grounded
 extraction.
 

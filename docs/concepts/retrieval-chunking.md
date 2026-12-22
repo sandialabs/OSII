@@ -4,6 +4,29 @@ OSII uses one derived chunk manifest for both BM25 and vector retrieval. This
 keeps lexical and semantic results comparable and preserves the exact character
 offsets needed to open a match in its source document.
 
+<div class="osii-map" role="group" aria-label="Two overlapping chunks from report B. Both contain the middle sentence.">
+  <div class="om-box om-data">
+    <div class="om-top"><strong>Report B · page 2</strong> <span class="om-path">Shortened example</span></div>
+    <div class="om-windows">
+      <span>Dispatchers used radios.</span>
+      <span>Test them before each shift.</span>
+      <span>Carry spare batteries.</span>
+      <strong>Chunk 1</strong><strong>Chunk 2</strong>
+    </div>
+  </div>
+  <div class="om-split om-center" aria-hidden="true"><span class="om-arrow"></span> <span class="om-arrow"></span> <span class="om-arrow"></span></div>
+  <strong class="om-owner">Three uses for the same chunks</strong>
+  <div class="om-options">
+    <div class="om-node om-infra"><strong>Keyword index</strong> Match exact terms</div>
+    <div class="om-node om-infra"><strong>Vector index</strong> Match meaning after embedding</div>
+    <div class="om-node om-view"><strong>Source view</strong> Open the original text at the matching span</div>
+  </div>
+</div>
+
+In this shortened example the middle sentence belongs to both chunks. A hit
+in either chunk can lead back to the same passage. The repeated sentence
+still counts as evidence from one report.
+
 ## Recommended default
 
 The default strategy is `sentence_window` with:
