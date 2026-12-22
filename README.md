@@ -9,13 +9,13 @@ as a Python dependency; the application and dashboard are separate downloads.
 Clone only this branch:
 
 ```bash
-git clone --single-branch --branch osii-demo-notebooks git@github.com:heidikmkv/osii-private.git osii-demo-notebooks
+git clone --single-branch --branch osii-demo-notebooks https://github.com/sandialabs/OSII.git osii-demo-notebooks
 cd osii-demo-notebooks
 ```
 
-You can also download a ZIP after selecting `osii-demo-notebooks` on GitHub once
-the branch is published. Installation requires Python 3.12, Git, and repository
-access. `requirements.txt` pins OSII Core to the revision used by these examples.
+You can also download a ZIP after selecting `osii-demo-notebooks` on GitHub.
+Installation requires Python 3.12 and Git.
+`requirements.txt` pins OSII Core to the revision used by these examples.
 
 On macOS/Linux:
 
@@ -64,7 +64,7 @@ state are ignored by Git. Originals remain unchanged; results are written to
 ## Connect optional services
 
 Some lessons call processors over HTTP. Install and start the OSII application
-separately using its [startup guide](https://github.com/heidikmkv/osii-private/blob/main/docs/operations/runbook-development.md).
+separately using its [startup guide](https://github.com/sandialabs/OSII/blob/main/docs/operations/runbook-development.md).
 Run `make dev`, or `.\scripts\osii.ps1 dev` on Windows, from that application
 checkout. Native Tesseract is required for the scanned sample PDF. Wait for
 `http://127.0.0.1:8080/health` before running step 01.
@@ -82,5 +82,5 @@ Edit the paired `.py` sources and run `python manage_notebooks.py to-notebooks`.
 To bring deliberate Jupyter edits back into Python, run
 `python manage_notebooks.py to-python`. Review the conversion diff.
 
-Continue with the [Processor API](https://github.com/heidikmkv/osii-private/blob/main/docs/reference/processor-api/index.md)
+Continue with the [Processor API](https://github.com/sandialabs/OSII/blob/main/docs/reference/processor-api/index.md)
 when building an independent processor.
