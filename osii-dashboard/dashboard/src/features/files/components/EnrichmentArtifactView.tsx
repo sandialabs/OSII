@@ -1,6 +1,7 @@
 import { ScopeBatchResults, type BatchProgress } from "./ScopeBatchResults";
 import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
+import { DatacardArtifactView } from "./DatacardArtifactView";
 import {
   Alert,
   Box,
@@ -26,6 +27,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type {
   StandardEnrichmentArtifact,
+  StandardDatacardArtifact,
   StandardEntityListArtifact,
   StandardKnowledgeGraphArtifact,
   StandardTableArtifact,
@@ -313,6 +315,7 @@ const artifactRenderers: Record<StandardEnrichmentArtifact["artifact_type"], (da
   entity_list: data => <EntityListView artifact={data as StandardEntityListArtifact} />,
   knowledge_graph: data => <KnowledgeGraphView artifact={data as StandardKnowledgeGraphArtifact} />,
   wiki_markdown: data => <WikiView artifact={data as StandardWikiMarkdownArtifact} />,
+  datacard: data => <DatacardArtifactView artifact={data as StandardDatacardArtifact} />,
 };
 
 export function EnrichmentArtifactView({ data, showTitle = true }: { data: unknown; showTitle?: boolean }) {

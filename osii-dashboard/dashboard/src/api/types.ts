@@ -569,11 +569,22 @@ export type StandardWikiMarkdownArtifact = {
   citations?: ProvenanceRef[];
 };
 
+export type StandardDatacardArtifact = {
+  artifact_type: "datacard";
+  title: string;
+  schema_family: string;
+  schema_version?: string | null;
+  card: Record<string, unknown>;
+  rendered_yaml: string;
+  field_provenance?: Record<string, string[]>;
+};
+
 export type StandardEnrichmentArtifact =
   | StandardTableArtifact
   | StandardKnowledgeGraphArtifact
   | StandardEntityListArtifact
-  | StandardWikiMarkdownArtifact;
+  | StandardWikiMarkdownArtifact
+  | StandardDatacardArtifact;
 
 export type ErrorResponse = {
   error?: string;
