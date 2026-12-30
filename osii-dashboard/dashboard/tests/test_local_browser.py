@@ -3266,6 +3266,8 @@ def test_tool_history_across_sources(isolated_library):
             }}).ok
             if term == "Older work":
                 assert page.request.patch(path, data={"pinned": True}).ok
+            else:
+                collection_search = path
 
         errors, calls = [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -3279,9 +3281,16 @@ def test_tool_history_across_sources(isolated_library):
         previous.click()
         expect(page.get_by_text("Saved results", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name=re.compile("^Search in ·"))).to_contain_text("Trail news")
+        # Switching to the pinned result must not request the prior collection
+        # snapshot again while the router is updating the scope.
+        restored = []
+        page.on("request", lambda r: restored.append(r.url)
+                if r.method == "GET" and urlsplit(r.url).path == collection_search else None)
         page.get_by_role("button", name="History").click()
         page.get_by_role("dialog").get_by_role("button", name=re.compile("^Older work")).click()
         expect(page.get_by_role("button", name=re.compile("^Search in ·"))).to_contain_text("Processed library")
+        expect(page.get_by_role("textbox", name="Search files")).to_have_value("Older work")
+        assert not restored
         assert "/api/search" not in calls
 
         model = dict(alias="demo", model="reader", host="localhost", name="Demo", fingerprint="test", remote=False)
@@ -3409,9 +3418,13 @@ def test_search_attempts_and_chat_followup_history(isolated_library):
         page.goto("/search")
         search = page.get_by_role("textbox", name="Search files")
         search.fill("Tpyos")
+        restored = []
+        page.on("request", lambda r: restored.append(r.url)
+                if r.method == "GET" and "/api/work-history/search/" in r.url else None)
         for _ in range(2):
             with page.expect_response(lambda r: "/api/work-history/search/" in r.url and r.request.method == "PUT"):
                 search.press("Enter")
+        assert not restored
         page.reload()
         expect(page.get_by_text("Search failed.", exact=False)).to_be_visible()
         attempts = page.request.get("/api/work-history/search").json()

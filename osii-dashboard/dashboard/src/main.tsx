@@ -13,7 +13,9 @@ import { BrowsingScopeProvider } from "./app/providers/BrowsingScopeProvider";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <BrowserRouter>
+    {/* Keep route and saved-work updates in the same render, as in Router 6.
+        A deferred route can otherwise restore a stale search over a new one. */}
+    <BrowserRouter useTransitions={false}>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider theme={theme}>
           <CssBaseline />
