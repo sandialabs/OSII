@@ -784,7 +784,7 @@ wheels = [
 
 [[package]]
 name = "osii"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core" }
 dependencies = [
     { name = "antiword" },
@@ -855,7 +855,7 @@ provides-extras = ["postgres", "openai", "rag-haystack", "dev"]
 
 [[package]]
 name = "osii-local-embedder"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/local-embedder" }
 dependencies = [
     { name = "osii" },
@@ -879,7 +879,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-local-enricher"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/local-enricher" }
 dependencies = [
     { name = "osii" },
@@ -903,7 +903,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-local-extractor"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/local-extractor" }
 dependencies = [
     { name = "docx2txt" },
@@ -931,7 +931,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-local-synthesizer"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/local-synthesizer" }
 dependencies = [
     { name = "osii" },
@@ -955,7 +955,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-local-tesseract"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/local-tesseract" }
 dependencies = [
     { name = "osii" },
@@ -981,7 +981,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-model-provider-bridge"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "osii-core/services/model-provider-bridge" }
 dependencies = [
     { name = "osii" },
@@ -1009,7 +1009,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "osii-monorepo"
-version = "0.1.8"
+version = "0.1.9"
 source = { virtual = "." }
 
 [[package]]

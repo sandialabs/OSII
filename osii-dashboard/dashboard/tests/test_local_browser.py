@@ -230,7 +230,15 @@ def test_ocr_search_opens_column_and_repeated_table_value(isolated_library):
 def test_scientific_markdown_renders_locally_without_source_html(isolated_library):
     _, source_dir, env = isolated_library
     source = source_dir / "equations.txt"
-    source.write_text("**Result** $x^2$\n\n<em>Literal markup</em>")
+    source.write_text(
+        "**Result** $x^2$\n\n<em>Literal markup</em>\n\n"
+        r"\[\frac{1}{2}\]" "\n\n"
+        "| Item | Count |\n|---|---|\n| Pages | 25 |\n\n"
+        r"\begin{tabular}{cc} a & b \\ c & d \end{tabular}" "\n\n"
+        "![remote](https://example.invalid/image.png)\n\n"
+        "`$unrendered$`",
+        encoding="utf-8",
+    )
     extraction = NativeTextExtractor().extract(
         source_path=source, data_volume_root=source_dir.parent, osii_store=Path(env["OSII_ROOT"]),
     )
@@ -239,7 +247,12 @@ def test_scientific_markdown_renders_locally_without_source_html(isolated_librar
         page.get_by_role("button", name="Split view", exact=True).click()
         rendered = page.locator(".mathpix-content")
         expect(rendered.locator("strong")).to_have_text("Result", timeout=15000)
-        expect(rendered.locator("mjx-container svg")).to_be_visible()
+        expect(rendered.locator("math msup")).to_be_visible()
+        expect(rendered.locator("math mfrac")).to_be_visible()
+        expect(rendered.locator("math mtable mtr")).to_have_count(2)
+        expect(rendered.locator("table td").last).to_have_text("25")
+        expect(rendered.locator("code")).to_have_text("$unrendered$")
+        expect(rendered.locator("img")).to_have_count(0)
         expect(rendered.locator("em")).to_have_count(0)
         page.get_by_role("button", name="Render Markdown", exact=True).click()
         expect(rendered).to_have_count(0)

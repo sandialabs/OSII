@@ -251,7 +251,7 @@ Mathpix Markdown locally, including LaTeX mathematics and tables, and always
 provides a Plain text mode. The raw string remains the stored value. Do not add
 a renderer per extractor or send documents to a rendering service. Untrusted
 markup runs in a reusable Web Worker with cancellation and a 12-second timeout;
-source HTML is disabled and final HTML/SVG is sanitized before insertion.
+source HTML is disabled and final HTML/MathML is sanitized before insertion.
 Text views page at 40,000 characters; the grounded editor mounts at most 20
 segments. A markup block split at a section boundary may need Plain text.
 
@@ -265,12 +265,12 @@ The dashboard installs from `osii-dashboard/dashboard/package-lock.json`.
 Keep the KaTeX and parse5 overrides in sync with the Markdown plugins. Check
 `npm ls katex parse5` after a clean `npm ci` and run the browser rendering test.
 
-Mathpix ships a prebuilt browser bundle with older parsers. Overriding its
-npm dependencies does not patch code already compiled into that bundle.
-Keep source HTML, linkification and smart typography disabled. Retain the
-worker timeout, text limits, sanitization and plain-text fallback. These
-controls reduce exposure while we wait for an updated renderer. When changing
-it, test equations, tables and literal markup from an untrusted document.
+Build the worker from locked markdown-it and KaTeX packages. Precompiled
+vendor bundles can retain vulnerable parsers even when the lockfile is clean.
+Keep source HTML, automatic linkification, external images and trusted TeX
+commands disabled. Test equations, tables and literal markup in the browser.
+The viewer supports dollar and bracket math, Markdown tables and simple
+LaTeX tabular blocks. Use Plain text for unsupported Mathpix extensions.
 
 
 ## Shared workbench layout
