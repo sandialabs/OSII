@@ -31,7 +31,7 @@ data.append((str(payload / "THIRD_PARTY_NOTICES.txt"), "."))
 a = Analysis([str(root / "scripts" / "standalone_runtime.py")],
     pathex=[str(root / "osii-core"), str(root / "osii-processor-modules" / "embeddinggemma")],
     binaries=[], datas=data, hiddenimports=hidden,
-    excludes=["pytest", "IPython", "tkinter", "haystack", "torch", "cv2", "sqlalchemy", "psycopg"],
+    excludes=["pytest", "IPython", "tkinter", "haystack", "torch", "cv2", "sqlalchemy", "psycopg", "PIL"],
     noarchive=False)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="osii-runtime",

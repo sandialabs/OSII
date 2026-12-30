@@ -178,12 +178,17 @@ def browse_roots(request: Request):
 def _browsers(request):
     from osii.domain.processing.directory_browse import DirectoryBrowsers
 
-    if not hasattr(request.app.state, "directory_browsers"):
-        request.app.state.directory_browsers = DirectoryBrowsers()
-        request.app.add_event_handler(
-            "shutdown", request.app.state.directory_browsers.close_all
-        )
-    return request.app.state.directory_browsers
+    # The main app's lifespan owns shutdown, including for library-specific
+    # copies of the app. Cursors must never carry over to a different library.
+    owner = request.scope.get("library_base", request.app.state)
+    root = request.app.state.osii_root
+    if getattr(owner, "directory_browsers_root", None) != root:
+        previous = getattr(owner, "directory_browsers", None)
+        if previous is not None:
+            previous.close_all()
+        owner.directory_browsers = DirectoryBrowsers()
+        owner.directory_browsers_root = root
+    return owner.directory_browsers
 
 
 @router.get("/browse/page")

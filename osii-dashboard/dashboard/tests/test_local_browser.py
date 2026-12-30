@@ -228,6 +228,38 @@ def test_ocr_search_opens_column_and_repeated_table_value(isolated_library):
         assert reopened == saved
 
 
+def test_scientific_markdown_renders_locally_without_source_html(isolated_library):
+    _, source_dir, env = isolated_library
+    source = source_dir / "equations.txt"
+    source.write_text(
+        "**Result** $x^2$\n\n<em>Literal markup</em>\n\n"
+        r"\[\frac{1}{2}\]" "\n\n"
+        "| Item | Count |\n|---|---|\n| Pages | 25 |\n\n"
+        r"\begin{tabular}{cc} a & b \\ c & d \end{tabular}" "\n\n"
+        "![remote](https://example.invalid/image.png)\n\n"
+        "`$unrendered$`",
+        encoding="utf-8",
+    )
+    extraction = NativeTextExtractor().extract(
+        source_path=source, data_volume_root=source_dir.parent, osii_store=Path(env["OSII_ROOT"]),
+    )
+    with dashboard_page(isolated_library, "scientific-markdown") as page:
+        page.goto(f"/files/{extraction['file_id']}")
+        page.get_by_role("button", name="Split view", exact=True).click()
+        rendered = page.locator(".mathpix-content")
+        expect(rendered.locator("strong")).to_have_text("Result", timeout=15000)
+        expect(rendered.locator("math msup")).to_be_visible()
+        expect(rendered.locator("math mfrac")).to_be_visible()
+        expect(rendered.locator("math mtable mtr")).to_have_count(2)
+        expect(rendered.locator("table td").last).to_have_text("25")
+        expect(rendered.locator("code")).to_have_text("$unrendered$")
+        expect(rendered.locator("img")).to_have_count(0)
+        expect(rendered.locator("em")).to_have_count(0)
+        page.get_by_role("button", name="Render Markdown", exact=True).click()
+        expect(rendered).to_have_count(0)
+        expect(page.get_by_text("**Result** $x^2$", exact=False).last).to_be_visible()
+
+
 def test_pdf_thumbnail_access_denied_and_retry(isolated_library):
     _, source_dir, env = isolated_library
     source = source_dir / SAMPLE.name
@@ -277,9 +309,12 @@ def test_pdf_preview_recovers_after_source_returns(isolated_library):
         details = page.get_by_role("button", name="File details", exact=True)
         expect(details).to_have_attribute("aria-expanded", "false")
         page.get_by_role("button", name="Split view", exact=True).click()
+        # Split view remounts the source. Wait for its own failed read before
+        # restoring the file, or the new pane can load it without a retry.
+        expect(page.get_by_role("separator", name="Resize document panes")).to_be_visible()
+        expect(page.get_by_text("ubiquitous, convenient, on-demand network access", exact=False).first).to_be_visible()
         expect(page.get_by_role("alert")).to_contain_text("Original file unavailable")
         expect(page.get_by_role("alert")).to_contain_text(str(source.resolve()))
-        expect(page.get_by_text("ubiquitous, convenient, on-demand network access", exact=False).first).to_be_visible()
 
         disconnected.rename(source)
         page.get_by_role("button", name="Retry", exact=True).click()
@@ -1681,9 +1716,12 @@ def test_queue_finds_and_resumes_paused_work_with_aligned_rows(isolated_library)
         expect(indicator).to_be_visible()
         indicator.click()
         activity.get_by_role("link", name="Open Queue").click()
+        grid = page.get_by_role("table", name="Processing queue")
+        # Wait for navigation before measuring the inline indicator. The
+        # previous page keeps its floating button while the route loads.
+        expect(grid).to_be_visible()
         expect(indicator).to_be_visible()
         assert indicator.bounding_box()["y"] < 150
-        grid = page.get_by_role("table", name="Processing queue")
         row = grid.get_by_role("row", name=re.compile("quarterly-report.txt"))
         expect(row.get_by_text("Read text", exact=True)).to_be_visible()
         expect(grid.get_by_role("link", name="waiting-notes.txt")).to_be_visible()
@@ -3230,6 +3268,8 @@ def test_tool_history_across_sources(isolated_library):
             }}).ok
             if term == "Older work":
                 assert page.request.patch(path, data={"pinned": True}).ok
+            else:
+                collection_search = path
 
         errors, calls = [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -3243,9 +3283,16 @@ def test_tool_history_across_sources(isolated_library):
         previous.click()
         expect(page.get_by_text("Saved results", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name=re.compile("^Search in ·"))).to_contain_text("Trail news")
+        # Switching to the pinned result must not request the prior collection
+        # snapshot again while the router is updating the scope.
+        restored = []
+        page.on("request", lambda r: restored.append(r.url)
+                if r.method == "GET" and urlsplit(r.url).path == collection_search else None)
         page.get_by_role("button", name="History").click()
         page.get_by_role("dialog").get_by_role("button", name=re.compile("^Older work")).click()
         expect(page.get_by_role("button", name=re.compile("^Search in ·"))).to_contain_text("Processed library")
+        expect(page.get_by_role("textbox", name="Search files")).to_have_value("Older work")
+        assert not restored
         assert "/api/search" not in calls
 
         model = dict(alias="demo", model="reader", host="localhost", name="Demo", fingerprint="test", remote=False)
@@ -3319,7 +3366,17 @@ def test_full_search_history_and_confirmed_removal(isolated_library):
             }}).ok
         calls = []
         page.on("pageerror", lambda error: calls.append(str(error)))
-        page.on("request", lambda r: calls.append(r.method) if r.method == "DELETE" or urlsplit(r.url).path == "/api/search" else None)
+        deleted = set()
+
+        def record_request(request):
+            resource = urlsplit(request.url).path
+            if request.method == "DELETE":
+                deleted.add(resource)
+                calls.append("DELETE")
+            elif resource in deleted or resource == "/api/search":
+                calls.append(f"{request.method} {resource}")
+
+        page.on("request", record_request)
         page.goto("/search")
         page.get_by_role("button", name="Delete Inspection 23").click()
         confirm = page.get_by_role("dialog", name="Remove this search?")
@@ -3363,9 +3420,13 @@ def test_search_attempts_and_chat_followup_history(isolated_library):
         page.goto("/search")
         search = page.get_by_role("textbox", name="Search files")
         search.fill("Tpyos")
+        restored = []
+        page.on("request", lambda r: restored.append(r.url)
+                if r.method == "GET" and "/api/work-history/search/" in r.url else None)
         for _ in range(2):
             with page.expect_response(lambda r: "/api/work-history/search/" in r.url and r.request.method == "PUT"):
                 search.press("Enter")
+        assert not restored
         page.reload()
         expect(page.get_by_text("Search failed.", exact=False)).to_be_visible()
         attempts = page.request.get("/api/work-history/search").json()

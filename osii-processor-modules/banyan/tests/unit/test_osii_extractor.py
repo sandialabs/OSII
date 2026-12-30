@@ -153,3 +153,24 @@ def test_http_extraction_runs_banyan_pipeline_with_mocked_nemotron(monkeypatch):
     result = response.json()
     assert result["segments"][0]["text"] == "Corporate document text"
     assert result["artifacts"][0]["json_data"]["pages"][0]["elements"] == elements
+
+
+@pytest.mark.parametrize("format_name", ["JPEG", "PNG", "TIFF", "GIF"])
+def test_nemoparse_accepts_only_advertised_image_formats(monkeypatch, format_name):
+    monkeypatch.setenv("NEMOPARSE_ENDPOINT", "http://unused-test-endpoint/v1")
+    monkeypatch.setenv("NEMOPARSE_MODEL", "test-model")
+    submitted = []
+    monkeypatch.setattr(
+        "banyan_extract.ocr.nemotron_ocr.NemotronOCR.get_detailed_ocr_results",
+        lambda *_args, **_kwargs: submitted.append(True) or [],
+    )
+    image = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format=format_name)
+    reader = BanyanOsiiExtractor()._processor({})
+    if format_name == "GIF":
+        with pytest.raises(Image.UnidentifiedImageError):
+            reader._run_single_ocr_pass(image.getvalue(), False, 0.0)
+        assert not submitted
+    else:
+        reader._run_single_ocr_pass(image.getvalue(), False, 0.0)
+        assert submitted == [True]

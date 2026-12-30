@@ -162,16 +162,16 @@ async function main() {
       : path.resolve(__dirname, '../resources/dashboard/assets');
     const assetFiles = await fs.readdir(assetDirectory);
     const mathWorker = assetFiles.find(name => name.startsWith('mathpix.worker-'));
-    const mathBundle = assetFiles.find(name => name.startsWith('bundle-') && name.endsWith('.js'));
-    assert.ok(mathWorker && mathBundle, 'Math rendering assets must be bundled');
-    const mathematics = await page.evaluate(({ worker, bundle }) => new Promise((resolve, reject) => {
-      const renderer = new Worker('/assets/' + worker);
+    assert.ok(mathWorker, 'The offline math worker must be bundled');
+    const mathematics = await page.evaluate(worker => new Promise((resolve, reject) => {
+      const renderer = new Worker('/assets/' + worker, { type: 'module' });
       const timeout = setTimeout(() => { renderer.terminate(); reject(new Error('Offline mathematics timed out')); }, 15_000);
       renderer.onmessage = event => { clearTimeout(timeout); renderer.terminate(); resolve(event.data); };
       renderer.onerror = () => { clearTimeout(timeout); renderer.terminate(); reject(new Error('Offline mathematics worker failed')); };
-      renderer.postMessage({ text: 'Calibration $E=mc^2$', bundleUrl: location.origin + '/assets/' + bundle });
-    }), { worker: mathWorker, bundle: mathBundle });
-    assert.ok(mathematics.html?.includes('Calibration'), JSON.stringify(mathematics));
+      renderer.postMessage({ text: 'Calibration $E=mc^2$\n\n<em>Literal</em>' });
+    }), mathWorker);
+    assert.match(mathematics.html, /<msup>/);
+    assert.match(mathematics.html, /&lt;em&gt;Literal&lt;\/em&gt;/);
     const setup = await api('/api/admin/setup');
     assert.equal(setup.extraction_ready, true);
     assert.equal(setup.ai_ready, false);

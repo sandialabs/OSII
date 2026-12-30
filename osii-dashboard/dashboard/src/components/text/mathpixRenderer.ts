@@ -1,4 +1,3 @@
-import bundleUrl from "mathpix-markdown-it/es5/bundle.js?url";
 type Task = {
   text: string;
   signal: AbortSignal;
@@ -20,7 +19,7 @@ function drain() {
   }
   running = true;
   try {
-    worker ??= new Worker(new URL("./mathpix.worker.ts", import.meta.url));
+    worker ??= new Worker(new URL("./mathpix.worker.ts", import.meta.url), { type: "module" });
   } catch {
     running = false;
     task.reject(new Error("Renderer unavailable"));
@@ -54,10 +53,7 @@ function drain() {
       : finish(undefined, event.data.html);
   current.onerror = () =>
     finish(new Error("Renderer unavailable"), undefined, true);
-  current.postMessage({
-    text: task.text,
-    bundleUrl: new URL(bundleUrl, location.href).href,
-  });
+  current.postMessage({ text: task.text });
 }
 
 export function renderMathpix(

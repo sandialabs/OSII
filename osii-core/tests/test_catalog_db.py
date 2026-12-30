@@ -220,7 +220,7 @@ def test_browse_libraries_project_saved_paths_without_changing_collection_member
 
 
 def test_mounted_browse_library_rejects_other_locations(client, test_app, tmp_path, monkeypatch):
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "mounted")
     response = client.post("/api/catalog/libraries", json={"path": str(tmp_path / "elsewhere")})
     assert response.status_code == 403
     assert client.post("/api/catalog/libraries", json={"path": "relative/path"}).status_code == 422

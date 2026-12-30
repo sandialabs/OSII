@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import base64
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
+import sys
 import tempfile
 from zipfile import ZipFile
 
 
 def run(fixture_dir: Path | None = None) -> dict:
+    if getattr(sys, "frozen", False) and find_spec("PIL") is not None:
+        raise RuntimeError("The desktop runtime must not bundle Pillow")
     import faiss
+    from osii.extraction.banyan_extractor import PdfDefaultExtractor
     from osii.indexing.faiss_io import read_index, write_index
     import numpy as np
     import pymupdf
@@ -29,6 +34,14 @@ def run(fixture_dir: Path | None = None) -> dict:
     page.insert_text((30, 120), phrase, fontsize=36)
     extracted = extractor.extract(request("evidence.pdf", pdf.tobytes()))
     assert phrase in extracted.segments[0].text
+    # Verify that the bundled MuPDF can produce an image crop without Pillow.
+    reader = PdfDefaultExtractor()
+    picture, = reader._extract_picture_artifacts(
+        page_num=1, image=reader._render_page_image(page),
+        boxes=[{"type": "Picture", "bbox": {"xmin": 0, "ymin": 0, "xmax": 0.5, "ymax": 0.5}}],
+    )
+    crop = pymupdf.Pixmap(picture.data)
+    assert (crop.width, crop.height) == (450, 150)
 
     docx = BytesIO()
     with ZipFile(docx, "w") as archive:

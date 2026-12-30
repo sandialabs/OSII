@@ -53,7 +53,7 @@ action when you want it updated. Keyword-based suggestions remain available in
 collection-scoped Search and Chat.
 
 Run `npm test` and `npm run build` from `osii-dashboard/dashboard` to check these
-changes. Tests use Node's built-in runner (Node 22.6+); no test dependency is
+changes. Tests use Node's built-in runner (Node 22.18+); no test dependency is
 installed. With `make dev` / `.\scripts\osii.ps1 dev`, refresh the browser;
 packaged deployments require rebuilding the dashboard image.
 
@@ -88,7 +88,7 @@ This repo currently uses:
 - React for the UI
 - TypeScript for type safety
 - Vite for local development and bundling
-- Refine for app structure, routing, and resource-oriented workflows
+- React Router for navigation
 - Material UI (MUI) for layout and components
 - TanStack Query for API data fetching and caching
 
@@ -108,7 +108,7 @@ The app is organized as a document workbench:
 │  ├─ app/          # app shell, layout, providers, theme
 │  ├─ api/          # API client, types, adapters
 │  ├─ pages/        # custom pages like Home and Search
-│  ├─ resources/    # Refine resource pages such as documents, collections, folders
+│  ├─ resources/    # Resource pages such as documents, collections, folders
 │  ├─ hooks/        # data hooks
 │  └─ utils/        # small helpers
 ├─ index.html
@@ -124,7 +124,7 @@ The app is organized as a document workbench:
 
 Before starting the dashboard, make sure you have:
 
-- Node.js 18 or newer recommended
+- Node.js 22.18 or newer
 - npm available in your shell
 - an OSII backend API running locally
 
@@ -159,10 +159,11 @@ Invoke-WebRequest http://localhost:8511/api/dashboard/root
 
 ### 2. Install dependencies
 
-From the dashboard repo root:
+From the repository root:
 
 ```powershell
-npm install
+cd osii-dashboard/dashboard
+npm ci
 ```
 
 ### 3. Start the dashboard
@@ -222,7 +223,7 @@ npx tsc -p tsconfig.app.json --noEmit
 Install dependencies:
 
 ```powershell
-npm install
+npm ci
 ```
 
 Start the dev server:
@@ -249,7 +250,7 @@ npm run preview
 
 This dashboard currently provides a working MVP-style structure with:
 
-- a Refine-based app shell
+- a React app shell
 - document browsing
 - search
 - document detail views
@@ -291,10 +292,7 @@ from its new location.
 
 ### Dependency issues
 
-If installs seem broken, from the repo root you can remove local install artifacts and reinstall:
-
-```powershell
-Remove-Item -Recurse -Force node_modules
-Remove-Item -Force package-lock.json
-npm install
-```
+Stop the development server and run `npm ci` from
+`osii-dashboard/dashboard`. This reinstalls the versions in the committed
+lockfile. For the full local stack, start again from the repository root
+with `make dev` or `.\scripts\osii.ps1 dev`.

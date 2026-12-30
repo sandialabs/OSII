@@ -56,7 +56,7 @@ function TextSection({ visibleText, selected }: { visibleText: string; selected:
       .then((rendered) => {
         if (controller.signal.aborted) return;
         const clean = DOMPurify.sanitize(rendered, {
-          ADD_TAGS: ["mjx-container"],
+          USE_PROFILES: { html: true, mathMl: true },
           FORBID_TAGS: [
             "script",
             "iframe",
@@ -102,9 +102,8 @@ function TextSection({ visibleText, selected }: { visibleText: string; selected:
           className="mathpix-content"
           sx={{
             overflowWrap: "anywhere",
-            "& svg": { maxWidth: "100%" },
             "& img": { maxWidth: "100%" },
-            "& mjx-container": { overflowX: "auto", maxWidth: "100%" },
+            "& .katex-block": { overflowX: "auto", maxWidth: "100%" },
             "& table": { borderCollapse: "collapse", maxWidth: "100%" },
             "& td, & th": {
               border: "1px solid",

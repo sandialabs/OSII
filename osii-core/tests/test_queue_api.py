@@ -91,8 +91,8 @@ def test_mounted_selection_translates_host_path_and_requires_launcher_for_other_
     client, test_app, temp_data_root, tmp_path, monkeypatch, host,
 ):
     from pathlib import PureWindowsPath
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
-    monkeypatch.setattr(test_app.state, "shared_volume_host_path", host)
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "mounted")
+    monkeypatch.setitem(test_app.state._state, "shared_volume_host_path", host)
     child = temp_data_root / "reports"
     child.mkdir()
     host_path = PureWindowsPath(host) if PureWindowsPath(host).drive else Path(host)
@@ -136,7 +136,7 @@ def test_folder_errors_are_explicit_not_silent_fallbacks(client, temp_data_root,
 def test_mounted_folder_does_not_follow_symlink_outside_connected_roots(
     client, test_app, temp_data_root, tmp_path, monkeypatch,
 ):
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "mounted")
     original = tmp_path / "outside.txt"
     original.write_text("outside", encoding="utf-8")
     try:
@@ -810,7 +810,7 @@ def test_paged_browse_unavailable_paths_and_mounted_boundary(
         ).status_code
         == 404
     )
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "mounted")
     assert (
         client.get("/api/browse/page", params={"path": str(tmp_path)}).status_code
         == 403

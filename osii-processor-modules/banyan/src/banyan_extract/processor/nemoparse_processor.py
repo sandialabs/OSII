@@ -26,6 +26,12 @@ from ..utils.image_rotation import rotate_image, is_valid_rotation_angle
 from ..utils.rotation_detection import detect_rotation_angle_with_fallback
 from ..utils.kmeans import apply_kmeans
 
+
+def _open_image(data: bytes) -> Image.Image:
+    """Limit format probing to the raster formats advertised by this processor."""
+    return Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "TIFF"))
+
+
 class NemoparseProcessor(Processor):
 
     def __init__(self, endpoint_url="", model_name="nvidia/nemoretriever-parse", sort_by_position=True, output_dir="./",
@@ -105,13 +111,13 @@ class NemoparseProcessor(Processor):
             return None
 
     def _run_single_ocr_pass(self, image, draw_bboxes, temperature, page_number=None):
+        base_image = _open_image(image)
         base64_string = self._encode_image(image)
         base64_image = f"data:image/png;base64,{base64_string}"
 
         # Use the wrapper for image processing with temperature
         bbox_data = self.nemotron_ocr.get_detailed_ocr_results(base64_image, temperature=temperature)
 
-        base_image = Image.open(io.BytesIO(image))
         width, height = base_image.size
 
         # Sort elements by spatial position if enabled
@@ -175,7 +181,7 @@ class NemoparseProcessor(Processor):
         if auto_detect_rotation:
             try:
                 # Convert image bytes to PIL Image for rotation detection
-                pil_image = Image.open(io.BytesIO(image))
+                pil_image = _open_image(image)
                 
                 # Detect rotation angle with fallback handling
                 detected_angle = detect_rotation_angle_with_fallback(
@@ -208,7 +214,7 @@ class NemoparseProcessor(Processor):
 
         if rotation_angle != 0:
             print("Applying rotation")
-            image = rotate_image(Image.open(io.BytesIO(image)), rotation_angle)
+            image = rotate_image(_open_image(image), rotation_angle)
             # Convert back to bytes for processing
             img_byte_arr = io.BytesIO()
             image.save(img_byte_arr, format='PNG')

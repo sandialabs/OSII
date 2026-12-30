@@ -137,7 +137,7 @@ def test_postgres_picker_uses_active_library_without_sidecar_fallback(client, li
         return [dict(file_id="other", filename="Other.txt", source_relpath="New/Other.txt", status=None)]
 
     lib = SimpleNamespace(query=query, folders=lambda: [dict(path="New", folder_id="new")])
-    monkeypatch.setattr(app.state, "postgres_library", lib, raising=False)
+    monkeypatch.setitem(app.state._state, "postgres_library", lib)
     url = "/api/scopes/sources"
     assert client.get(url + "?kind=object&q=other").json()["items"][0]["id"] == "other"
     rows = client.post(url + "/resolve", json={"items": [{"kind": "folder", "id": "new"}]}).json()["items"]

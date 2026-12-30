@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from hashlib import file_digest
 import json
 from math import isfinite, sqrt
@@ -176,8 +177,17 @@ class EmbeddingGemma(Embedder):
 
 
 runtime = LlamaRuntime()
-app = create_processor_app(EmbeddingGemma(runtime))
-app.add_event_handler("shutdown", runtime.close)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        runtime.close()
+
+
+app = create_processor_app(EmbeddingGemma(runtime), lifespan=lifespan)
 
 
 @app.get("/ready")

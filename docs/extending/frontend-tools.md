@@ -251,7 +251,7 @@ Mathpix Markdown locally, including LaTeX mathematics and tables, and always
 provides a Plain text mode. The raw string remains the stored value. Do not add
 a renderer per extractor or send documents to a rendering service. Untrusted
 markup runs in a reusable Web Worker with cancellation and a 12-second timeout;
-source HTML is disabled and final HTML/SVG is sanitized before insertion.
+source HTML is disabled and final HTML/MathML is sanitized before insertion.
 Text views page at 40,000 characters; the grounded editor mounts at most 20
 segments. A markup block split at a section boundary may need Plain text.
 
@@ -261,12 +261,16 @@ candidate. Keep metadata overlays distinct from filesystem facts and extracted
 text. Original-source offsets always name their representation; a rendered DOM
 position is never an original-file character span.
 
-The pinned Mathpix browser bundle contains older transitive parsers with upstream
-npm audit advisories. Disabling source HTML, linkification, and typography avoids
-the affected optional parsing paths; bounded worker execution and final DOMPurify
-sanitization remain required. These controls are not a claim that upstream
-advisories are resolved. Do not move parsing back onto the UI thread or enable
-source HTML in a custom view without reviewing that boundary.
+The dashboard installs from `osii-dashboard/dashboard/package-lock.json`.
+Keep the KaTeX and parse5 overrides in sync with the Markdown plugins. Check
+`npm ls katex parse5` after a clean `npm ci` and run the browser rendering test.
+
+Build the worker from locked markdown-it and KaTeX packages. Precompiled
+vendor bundles can retain vulnerable parsers even when the lockfile is clean.
+Keep source HTML, automatic linkification, external images and trusted TeX
+commands disabled. Test equations, tables and literal markup in the browser.
+The viewer supports dollar and bracket math, Markdown tables and simple
+LaTeX tabular blocks. Use Plain text for unsupported Mathpix extensions.
 
 
 ## Shared workbench layout
