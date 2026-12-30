@@ -308,9 +308,12 @@ def test_pdf_preview_recovers_after_source_returns(isolated_library):
         details = page.get_by_role("button", name="File details", exact=True)
         expect(details).to_have_attribute("aria-expanded", "false")
         page.get_by_role("button", name="Split view", exact=True).click()
+        # Split view remounts the source. Wait for its own failed read before
+        # restoring the file, or the new pane can load it without a retry.
+        expect(page.get_by_role("separator", name="Resize document panes")).to_be_visible()
+        expect(page.get_by_text("ubiquitous, convenient, on-demand network access", exact=False).first).to_be_visible()
         expect(page.get_by_role("alert")).to_contain_text("Original file unavailable")
         expect(page.get_by_role("alert")).to_contain_text(str(source.resolve()))
-        expect(page.get_by_text("ubiquitous, convenient, on-demand network access", exact=False).first).to_be_visible()
 
         disconnected.rename(source)
         page.get_by_role("button", name="Retry", exact=True).click()
@@ -3352,7 +3355,17 @@ def test_full_search_history_and_confirmed_removal(isolated_library):
             }}).ok
         calls = []
         page.on("pageerror", lambda error: calls.append(str(error)))
-        page.on("request", lambda r: calls.append(r.method) if r.method == "DELETE" or urlsplit(r.url).path == "/api/search" else None)
+        deleted = set()
+
+        def record_request(request):
+            resource = urlsplit(request.url).path
+            if request.method == "DELETE":
+                deleted.add(resource)
+                calls.append("DELETE")
+            elif resource in deleted or resource == "/api/search":
+                calls.append(f"{request.method} {resource}")
+
+        page.on("request", record_request)
         page.goto("/search")
         page.get_by_role("button", name="Delete Inspection 23").click()
         confirm = page.get_by_role("dialog", name="Remove this search?")

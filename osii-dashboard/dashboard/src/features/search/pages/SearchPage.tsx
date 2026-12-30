@@ -86,6 +86,9 @@ export function SearchPage() {
 
   const query = initialQuery;
   const hasSearched = Boolean(query.trim());
+  useEffect(() => {
+    if (!hasSearched && !savedId) setSnapshot(undefined);
+  }, [hasSearched, savedId]);
   const scopeSelected = Boolean(scopeKey(effectiveScope).id);
 
   const current = snapshot && snapshot.id === savedId ? snapshot.entry : undefined;
@@ -142,9 +145,9 @@ export function SearchPage() {
   const restore = (entry: SavedSearch, id: string) =>
     runSearch(entry.response.query, entry.response.mode, entry.scope, { id, entry });
   const removed = (id: string) => {
-    if (savedId !== id) return;
-    setSnapshot(undefined);
-    navigate("/search", { replace: true });
+    // The router can defer navigation. Clearing the snapshot first would
+    // trigger a restore of the deleted ID while the old route is still active.
+    if (savedId === id) navigate("/search", { replace: true });
   };
   const handleSearch = () => runSearch(queryInput, mode, effectiveScope);
 
