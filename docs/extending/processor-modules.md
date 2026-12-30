@@ -54,6 +54,10 @@ validates and persists results. See the [enricher contract](../reference/process
 The manifest registers and launches the service; its runtime descriptor remains
 the contract for processing inputs and outputs.
 
+If your processor owns resources such as a model subprocess, pass an async
+context manager to `create_processor_app(processor, lifespan=lifespan)`. Release
+resources in its `finally` block. See the EmbeddingGemma module for an example.
+
 The example automatically defines these deployment overrides:
 
 ```dotenv
@@ -203,7 +207,7 @@ Each project declares its contract tests in `pyproject.toml`:
 
 ```toml
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "httpx>=0.27,<1"]
+dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1"]
 
 [tool.osii.ci]
 paths = ["tests"]

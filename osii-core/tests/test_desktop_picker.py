@@ -17,7 +17,7 @@ FILE_HEADERS = {**HEADERS, "X-OSII-Dialog": "files"}
 
 @pytest.fixture
 def desktop(test_app, monkeypatch):
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "local")
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "local")
     return TestClient(test_app, base_url=HEADERS["Origin"], client=("127.0.0.1", 12345))
 
 
@@ -33,7 +33,7 @@ def test_only_local_dashboard_clicks_can_open_dialog(desktop, test_app, monkeypa
         assert desktop.post(url, headers=headers).status_code == 403
     remote = TestClient(test_app, base_url=HEADERS["Origin"], client=("192.0.2.1", 12345))
     assert remote.post(url, headers=valid).status_code == 403
-    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
+    monkeypatch.setitem(test_app.state._state, "filesystem_mode", "mounted")
     assert desktop.post(url, headers=valid).status_code == 404
 
 

@@ -1,7 +1,7 @@
 {
   "name": "osii-dashboard",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,23 +14,18 @@
     "@emotion/styled": "^11.13.0",
     "@mui/icons-material": "^6.1.1",
     "@mui/material": "^6.1.1",
-    "@refinedev/core": "^4.57.10",
-    "@refinedev/mui": "^6.0.1",
-    "@refinedev/react-hook-form": "^4.8.16",
-    "@refinedev/react-router-v6": "^4.6.2",
     "@tanstack/react-query": "^5.59.0",
     "@tanstack/react-virtual": "^3.15.4",
     "@zip.js/zip.js": "^2.29.0",
-    "csv-parse": "^6.2.1",
-    "dompurify": "3.4.17",
-    "katex": "^0.17.0",
+    "csv-parse": "^7.0.3",
+    "dompurify": "3.5.2",
+    "katex": "^0.19.5",
     "mathpix-markdown-it": "3.0.1",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-hook-form": "^7.53.1",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^6.27.0",
+    "react-router-dom": "^7.18.8",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0"
@@ -38,8 +33,19 @@
   "devDependencies": {
     "@types/react": "^18.3.11",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.7.0",
+    "@vitejs/plugin-react": "^6.4.0",
     "typescript": "^5.6.3",
-    "vite": "^7.3.5"
+    "vite": "^8.4.6"
+  },
+  "overrides": {
+    "rehype-katex": {
+      "katex": "$katex"
+    },
+    "hast-util-from-html": {
+      "parse5": "^8.1.1"
+    },
+    "micromark-extension-math": {
+      "katex": "$katex"
+    }
   }
 }

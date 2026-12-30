@@ -227,6 +227,25 @@ def test_ocr_search_opens_column_and_repeated_table_value(isolated_library):
         assert reopened == saved
 
 
+def test_scientific_markdown_renders_locally_without_source_html(isolated_library):
+    _, source_dir, env = isolated_library
+    source = source_dir / "equations.txt"
+    source.write_text("**Result** $x^2$\n\n<em>Literal markup</em>")
+    extraction = NativeTextExtractor().extract(
+        source_path=source, data_volume_root=source_dir.parent, osii_store=Path(env["OSII_ROOT"]),
+    )
+    with dashboard_page(isolated_library, "scientific-markdown") as page:
+        page.goto(f"/files/{extraction['file_id']}")
+        page.get_by_role("button", name="Split view", exact=True).click()
+        rendered = page.locator(".mathpix-content")
+        expect(rendered.locator("strong")).to_have_text("Result", timeout=15000)
+        expect(rendered.locator("mjx-container svg")).to_be_visible()
+        expect(rendered.locator("em")).to_have_count(0)
+        page.get_by_role("button", name="Render Markdown", exact=True).click()
+        expect(rendered).to_have_count(0)
+        expect(page.get_by_text("**Result** $x^2$", exact=False).last).to_be_visible()
+
+
 def test_pdf_thumbnail_access_denied_and_retry(isolated_library):
     _, source_dir, env = isolated_library
     source = source_dir / SAMPLE.name
@@ -1680,9 +1699,12 @@ def test_queue_finds_and_resumes_paused_work_with_aligned_rows(isolated_library)
         expect(indicator).to_be_visible()
         indicator.click()
         activity.get_by_role("link", name="Open Queue").click()
+        grid = page.get_by_role("table", name="Processing queue")
+        # Wait for navigation before measuring the inline indicator. The
+        # previous page keeps its floating button while the route loads.
+        expect(grid).to_be_visible()
         expect(indicator).to_be_visible()
         assert indicator.bounding_box()["y"] < 150
-        grid = page.get_by_role("table", name="Processing queue")
         row = grid.get_by_role("row", name=re.compile("quarterly-report.txt"))
         expect(row.get_by_text("Read text", exact=True)).to_be_visible()
         expect(grid.get_by_role("link", name="waiting-notes.txt")).to_be_visible()

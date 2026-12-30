@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from starlette.types import Lifespan
 
 from .models import (
     EmbeddingRequest,
@@ -78,12 +79,17 @@ def _install_diagnostics(app: FastAPI, descriptor: ProcessorDescriptor) -> None:
             exc, processor=descriptor.name, phase=request.url.path, runtime="Processor service")})
 
 
-def create_processor_app(processor: Extractor | Synthesizer | Embedder | Enricher) -> FastAPI:
+def create_processor_app(
+    processor: Extractor | Synthesizer | Embedder | Enricher,
+    *,
+    lifespan: Lifespan[FastAPI] | None = None,
+) -> FastAPI:
     from .access_logs import quiet_status_logs
     quiet_status_logs()
     app = FastAPI(
         title=processor.descriptor.display_name,
         version=processor.descriptor.version,
+        lifespan=lifespan,
     )
 
     _install_diagnostics(app, processor.descriptor)

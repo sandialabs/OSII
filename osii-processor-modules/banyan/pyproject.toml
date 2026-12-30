@@ -14,16 +14,16 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     "python-pptx",
     "pandas",
-    "python-dotenv",
+    "python-dotenv>=1.2.2",
     "opencv-python", 
     "numpy",
     "openai",
-    "pillow",
+    "pillow>=13.0.0",
     "pymupdf"
     ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "httpx>=0.27,<1"]
+dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1"]
 marker = ["marker-pdf", "surya-ocr"]
 nemotronparse = ["openai"]
 autorotate = ["pytesseract"]

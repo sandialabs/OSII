@@ -74,7 +74,7 @@ def test_reranker_is_a_core_hook_and_its_order_scores_and_geometry_are_traced(cl
     def rerank(request):
         seen.append(request)
         return [RankedEvidence(e.id,100 if e.file_id=='b' else 0) for e in request.candidates]
-    monkeypatch.setattr(test_app.state,'rag_reranker',rerank,raising=False)
+    monkeypatch.setitem(test_app.state._state, "rag_reranker", rerank)
     r=client.post('/api/chat',json={'query':'q','scope':{'scope_type':'root'},'profile_id':'hybrid-reranked-v1'})
     assert r.status_code==200,r.text
     trace=r.json()['experiment']

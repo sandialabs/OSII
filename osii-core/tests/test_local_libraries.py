@@ -48,6 +48,21 @@ def test_intake_stays_under_each_library_root(client, temp_data_root, temp_osii_
         assert [item["path"] for item in preview.json()["resolved_files"]] == paths[:1]
 
 
+def test_browse_cursor_expires_when_switching_libraries(client, temp_data_root, temp_osii_root):
+    configure_job_store(temp_osii_root)
+    other = temp_data_root.with_name("other-library")
+    other.mkdir()
+    library = client.post("/api/libraries", json={"name": "Other", "path": str(other)}).json()
+    for name in ("first.txt", "second.txt"):
+        (temp_data_root / name).write_text(name)
+    page = client.get("/api/browse/page", params={"path": str(temp_data_root), "limit": 1})
+    cursor = page.json()["cursor"]
+    assert cursor
+    assert client.post(f"/api/libraries/{library['id']}/open").is_success
+    assert client.get("/api/browse/page", params={"cursor": cursor}).status_code == 410
+    assert client.get("/api/browse/page", params={"path": str(other)}).is_success
+
+
 def test_local_intake_rechecks_resolved_paths_when_queueing(client, temp_data_root, tmp_path):
     import pytest
 

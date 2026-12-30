@@ -1,5 +1,5 @@
 def test_source_read_denied_before_first_byte_can_be_retried(client, monkeypatch, tmp_path):
-    import anyio
+    import os
     from osii.api import objects_routes
 
     source = tmp_path / "private.pdf"
@@ -7,15 +7,16 @@ def test_source_read_denied_before_first_byte_can_be_retried(client, monkeypatch
     monkeypatch.setattr(objects_routes, "_source_path", lambda request, file_id: source)
     url = "/api/objects/example/source"
     byte_range = {"Range": "bytes=0-7"}
-    original_open = anyio.open_file
+    # Starlette opens the original as a file descriptor before wrapping it in AnyIO.
+    original_open = os.open
 
-    async def deny_read(path, *args, **kwargs):
+    def deny_read(path, *args, **kwargs):
         if path == source:
             raise PermissionError(str(path))
-        return await original_open(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
     with monkeypatch.context() as denied:
-        denied.setattr(anyio, "open_file", deny_read)
+        denied.setattr(os, "open", deny_read)
         for headers in ({}, byte_range):
             response = client.get(url, headers=headers)
             assert response.status_code == 403

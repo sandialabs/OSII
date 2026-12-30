@@ -40,6 +40,15 @@ def test_processor_contract_distinguishes_queries_from_documents(monkeypatch):
     assert all(item["dimensions"] == DIMENSIONS for item in payload["vectors"])
 
 
+def test_service_shutdown_closes_private_runtime(monkeypatch):
+    closed = []
+    monkeypatch.setattr(runtime, "close", lambda: closed.append(True))
+    with TestClient(app) as client:
+        assert client.get("/health").is_success
+        assert not closed
+    assert closed == [True]
+
+
 def test_missing_assets_do_not_prevent_service_start(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("OSII_EMBEDDINGGEMMA_WEIGHTS", str(tmp_path / "missing.gguf"))
     with TestClient(app) as client:

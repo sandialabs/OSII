@@ -1,5 +1,4 @@
 import base64
-import io
 import json
 import os
 from pathlib import Path
@@ -7,7 +6,6 @@ from osii.expert_context import resolve_expert_context
 
 import pymupdf as fitz
 import requests
-from PIL import Image
 
 from osii.extraction.base import (
     BaseExtractor,
@@ -61,19 +59,14 @@ class PdfDefaultExtractor(BaseExtractor):
             extractor_config.get("nemotron_model", os.getenv("NEMOTRON_MODEL", DEFAULT_NEMOTRON_MODEL))
         )
 
-    def _render_page_image(self, page: fitz.Page) -> Image.Image:
-        pix = page.get_pixmap()
-        mode = "RGB" if pix.alpha == 0 else "RGBA"
-        return Image.frombytes(mode, [pix.width, pix.height], pix.samples)
+    def _render_page_image(self, page: fitz.Page) -> fitz.Pixmap:
+        return page.get_pixmap(colorspace=fitz.csRGB, alpha=False)
 
-    def _image_to_data_url(self, image: Image.Image) -> str:
-        buf = io.BytesIO()
-        image.save(buf, format="PNG")
-        image_bytes = buf.getvalue()
-        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    def _image_to_data_url(self, image: fitz.Pixmap) -> str:
+        image_b64 = base64.b64encode(image.tobytes("png")).decode("ascii")
         return f"data:image/png;base64,{image_b64}"
 
-    def _call_nemotron(self, image: Image.Image, extractor_config: dict | None = None) -> dict:
+    def _call_nemotron(self, image: fitz.Pixmap, extractor_config: dict | None = None) -> dict:
         image_url = self._image_to_data_url(image)
 
         payload = {
@@ -163,11 +156,11 @@ class PdfDefaultExtractor(BaseExtractor):
         self,
         *,
         page_num: int,
-        image: Image.Image,
+        image: fitz.Pixmap,
         boxes: list[dict],
     ) -> list[ExtractionArtifact]:
         artifacts = []
-        width, height = image.size
+        width, height = image.width, image.height
 
         for item in boxes:
             if item.get("type") != "Picture":
@@ -181,9 +174,10 @@ class PdfDefaultExtractor(BaseExtractor):
             if xmax <= xmin or ymax <= ymin:
                 continue
 
-            cropped = image.crop((xmin, ymin, xmax, ymax))
-            buf = io.BytesIO()
-            cropped.save(buf, format="PNG")
+            # Pixmap.copy takes coordinates in the source page's pixel space.
+            rect = fitz.IRect(image.x + xmin, image.y + ymin, image.x + xmax, image.y + ymax)
+            cropped = fitz.Pixmap(image.colorspace, rect, image.alpha)
+            cropped.copy(image, rect)
 
             artifacts.append(
                 ExtractionArtifact(
@@ -191,7 +185,7 @@ class PdfDefaultExtractor(BaseExtractor):
                     kind="image",
                     type="image",
                     extension=".png",
-                    data=buf.getvalue(),
+                    data=cropped.tobytes("png"),
                     source_origin={
                         "source_type": "pdf",
                         "unit_type": "region",
