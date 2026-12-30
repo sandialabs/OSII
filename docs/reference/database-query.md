@@ -1,29 +1,206 @@
-# Read-only database explorer
+# Data Viewer and SQL explorer
 
-Use **Toolbox → Database explorer — read-only** to inspect the PostgreSQL
-library with SQL. Select a table to see its available columns, choose **Use
-table query** to prepare a query, then press **Run SELECT**. Preparing a query
-does not execute it. Results use the existing scrollable, sortable table viewer;
-**Clear** removes the editor text and displayed results.
+Open **Data Viewer** directly below **Queue** in the left menu or from
+**Toolbox**. The local SQLite library opens on **Documents**. No SQL is
+required.
 
-This is a diagnostic for people who know SQL, not an automatic model/agent tool
-or a general database administration console. It needs no extra service.
+## Trace a document
 
-## Availability and permissions
+1. **Documents** shows saved text, summaries and search indexing. Choose a
+   count to see matching files. Counts can overlap. **Excerpt only** finds
+   generated summaries that copied the opening of a file. **Review changes**
+   identifies saved warnings or a change in the source text used for a result.
+   An indexed file has at least one mapped passage. This says nothing about
+   whether every page was readable or every index is current.
+2. Open a filename for current results and actions. An alternate OCR version
+   stays separate from the primary text. **Processing history & technical
+   details** shows the full lineage. Expand a row for IDs, hashes and parent
+   revisions. Follow a run for diagnostics. **Compare results** opens the
+   selected file when a preview exists. Each run saves up to five previews.
+   **Documents** returns to the list with its selection. Use **Refresh
+   inspection** after processing.
+3. To improve results, check files or **Select all matching** (up to 10,000).
+   Open [Processing options](../extending/processing-options.md), review a
+   method and **Try 5 first**. Compare the trial before queuing the remainder.
+   Changing filters or refreshing clears selection. Inspection itself queues
+   nothing. **Replace excerpts** includes other methods by default.
+   Review the selection and model before confirming. **Index text** sends
+   only the selected files' saved text to the configured embedding model.
 
-- **OSII-local:** available only with the explicitly selected
-  PostgreSQL backend. Local remains login-free and loopback
-  only. Normal sidecar installations are unchanged: this tool does not query
-  either the derived sidecar catalog or the separate file-inventory SQLite.
-- **OSII-server:** administrators only, including schema discovery and direct
-  API calls. Readers and curators cannot use the route or its API. Existing
-  session, temporary-password, origin and CSRF checks apply. Administrators also
-  have a **Database explorer** navigation item.
+**Filters** includes processor or model, protected edits, past failures,
+product presence and missing mappings for one index. Search accepts names,
+paths and IDs. **Technical details** in the list shows the processor names
+and result, revision, passage and run counts.
 
-No schema migration or data import is required. Restart Core after updating
-dependencies (`osii[postgres]` locally or `osii[server]` on the server).
+Products count active current results in revision history. Revisions include
+older and archived versions. **Unversioned** means a summary file exists
+without an active revision. The current result can be a protected edit with
+a newer alternative. Its processor and run describe the inherited source.
+A model marked **Target** was requested. A missing model or **Unknown** run
+means the exact evidence was unavailable. OSII never joins by date or filename.
 
-## What can I query?
+A matching hash compares recorded source text with the primary extraction
+digest. A version match alone is weaker. Edited inputs and legacy records
+can be unverified. A file outcome can record a failure followed by a successful
+run. Mapped chunks count index entries across models, including reused chunks.
+They do not establish complete coverage of every page or verify vector bytes.
+
+## Inspect raw records
+
+Use **Inspect record** in file, folder or collection details for a direct
+link. In **Records**, pick a table, search by name, path or
+ID, then select a row. **Related** follows stored keys to other records.
+**Clear record filter** returns to the full table. **Refresh records** reads
+the latest saved values.
+
+**Fields** expands JSON values for reading. **JSON** shows the database row as
+serialized by Core, including nulls and the original strings. **Copy JSON**
+copies that entire row. Use the JSON form for precise large numeric values.
+Record contents may include sensitive document text or paths.
+
+## What you are looking at
+
+| Selected source | Stored records |
+| --- | --- |
+| Local catalog | Files, folders, collections, memberships, text versions, artifact paths, semantic indexes and catalog metadata in `state/catalog.sqlite3` |
+| Product history | Revision manifests in `state/history.sqlite3` when present, including inactive products |
+| Saved scan | File and folder rows in the selected snapshot under `state/scans/`. Choose **Data Viewer** beside the snapshot in **Scanned files**. |
+| Local PostgreSQL | Documents, extractions, chunks, artifacts, collections, datasets, scope products and revisions |
+
+A file can have several related rows. The sidecar catalog is a rebuildable
+index. The evidence and original files live separately. A missing catalog row
+does not establish that a file was deleted. **Library catalog** shows the
+catalog version and generation time. Library products use the root scope.
+PostgreSQL derives folders from paths and has no separate folder row.
+
+Inspection reads local records without opening originals, contacting a model
+or modifying the library. Core builds a temporary SQLite snapshot on demand
+from the catalog, local extraction records, product history, job receipts and
+index mappings. The first load scales with stored evidence. Subsequent requests
+reuse it for up to five minutes per process. Refresh rebuilds it. Concurrent
+writes can appear at different times across stores. Check warnings before
+interpreting zeros. Raw Records and underlying SQL tables remain live.
+
+## Inspection API for local SQLite
+
+- `GET /api/admin/database/documents` returns 50 documents, total, offsets,
+  facets, snapshot time and warnings. The first page includes `overview`
+  counts for the same search, method and index before the status filter.
+  `changed` covers all flagged inputs and `metadata_review` counts the
+  subset flagged for metadata. Rows list successful nonempty alternate
+  extractors in `alternate_readers`. Use `search`, `state`, `method`, `index`,
+  `sort`, `desc` and `offset`. Examples include `state=excerpt`,
+  `state=metadata_review`, `state=missing_run`,
+  `state=with:summary` and `state=without:document_metadata`. A named
+  `index` selects missing mappings for that index.
+- Pass the same filters with `selection=<as_of>` for matching file IDs.
+  An expired snapshot or oversized selection is rejected.
+- `GET /api/admin/database/lineage/{file_id}` returns text, products, indexes
+  and file outcomes. Add `refresh=true` to rebuild either view.
+- Scan snapshots and PostgreSQL keep their independent Records and SQL views.
+
+See [processor provenance](../extending/processor-provenance.md) for the
+evidence each new method must retain.
+
+## Record API for OSII-local
+
+| Request | Result |
+| --- | --- |
+| `GET /api/admin/database/records` | Backend, tables, record keys and storage locations. An optional `scan` UUID selects a Queue snapshot. |
+| `POST /api/admin/database/records/list` | Send `table` with optional `search`, `filters`, `scan` and `offset`. Returns up to 30 labels and keys, plus previous and next offsets. |
+| `POST /api/admin/database/records/row` | Send `table`, the complete `key` from the list, and the same `scan` if applicable. Returns serialized JSON, a version and the next character offset. |
+
+Follow `next` with `start` until it is null. Each response carries up to 65,536
+characters. Only concatenate parts with matching versions. If a row changes
+during inspection, refresh it. The dashboard assembles the row in memory and
+does not persist results. Long values may require substantial browser memory.
+
+The local composition registers these routes with its operator dependency.
+The hosted SQL explorer retains its separate administrator checks. To expose
+another table, declare its key, display fields and allowed columns in
+`osii/domain/storage/record_viewer.py`, add a related link in
+`features/admin/recordLinks.ts` where appropriate, and test the projection
+against a temporary library. Additional columns stay private by default.
+
+## Run a query
+
+Choose **Data Viewer → SQL**. The SQL tab uses the open library or
+the scan selected in **Source**. Record filters do not constrain SQL.
+The table picker shows the available columns. **Use table query** and
+**By file type** replace the editor contents. Only **Run SELECT** or
+Ctrl/⌘ + Enter executes a query. The previous `/admin/database` link still
+opens the editor.
+
+Use a single SELECT. Review the results, sort columns or refine the query.
+Switching back to Records keeps the editor in memory. Changing sources or
+leaving Data Viewer clears it. Queries and results stay out of library history.
+
+## SQLite in OSII-local
+
+The default installation uses Python's SQLite library. No database service,
+migration or new credentials are needed. Five additional read-only tables
+share the inspection snapshot. Join them to `documents` on `file_id`.
+
+| Table | One row per |
+| --- | --- |
+| `document_coverage` | Catalog file with current summary, counts, input flags and past issues |
+| `text_versions` | Extraction variant or legacy canonical text |
+| `product_revisions` | Saved file product revision with origin, input, method and run reference |
+| `file_runs` | Saved file outcome or directly scoped run, including separate embedding status |
+| `embedding_coverage` | File, index, representation and source version with mapped chunk counts |
+
+For example, find current generated results with no recorded run ID.
+
+```sql
+SELECT d.filename, p.product, p.processor, p.model, p.input_state
+FROM documents AS d JOIN product_revisions AS p USING (file_id)
+WHERE p.is_current = 1 AND p.origin = 'generated' AND p.run_id IS NULL
+```
+
+Count catalog files by type with
+
+```sql
+SELECT suffix, COUNT(*) AS files, SUM(size_bytes) AS bytes
+FROM documents
+GROUP BY suffix
+ORDER BY files DESC
+```
+
+Count members of each collection, including empty collections, with
+
+```sql
+SELECT c.name, COUNT(m.file_id) AS files
+FROM collections AS c
+LEFT JOIN collection_documents AS m ON c.id = m.collection_id
+GROUP BY c.id, c.name
+ORDER BY files DESC
+```
+
+The catalog contains file facts and references to extracted text. It cannot
+search inside the separate sidecar files. Query `product_history` for saved
+revision manifests when available. A scan exposes only `files` and `folders`
+from that snapshot. For example, try `SELECT name, bytes FROM files ORDER BY bytes DESC LIMIT 10`.
+
+Core opens the selected database in read-only mode and enables SQLite query-only
+mode. An authorizer restricts access to approved Records fields, the five
+inspection projections and a small set of functions. Raw job payloads and
+diagnostics are excluded. Joins, common aggregates, nonrecursive CTEs
+and JSON field extraction are supported. Use named columns if a physical table
+has private fields. Writes, PRAGMAs, attachments, recursive queries, binary
+results and extension loading are unavailable.
+
+Preview limits are one active SQLite query per process, 16,000 input characters,
+a two-second execution budget checked during SQLite operations, 200 rows, 32
+columns, 2,048 characters per cell and about 1 MB of row data. A warning marks
+incomplete previews. These safeguards limit ordinary mistakes. A large sort or
+a single expensive function can still consume significant resources.
+
+## PostgreSQL
+
+OSII-local uses this query engine when the PostgreSQL backend is explicitly
+selected. OSII-server restricts **Database explorer** and its API to
+administrators. Existing session, temporary-password, origin and CSRF checks
+apply.
 
 The **Schema** panel is the authoritative list for the running library. Only
 existing, explicitly approved columns from these library tables are exposed:
@@ -102,6 +279,8 @@ SQL: operators must configure that logging to their information-handling policy.
 
 ## Reusable Core interface and HTTP boundary
 
+`osii.domain.storage.sqlite_query.SQLiteExplorer(root, scan=None)` uses the
+open library directory. The optional scan ID comes from Queue.
 `osii.domain.storage.database_query.DatabaseExplorer(engine)` accepts an
 existing SQLAlchemy PostgreSQL engine. `schema()` discovers the approved
 projection; `query(sql, limit=100)` returns columns, ordinal-keyed rows, elapsed
@@ -120,8 +299,10 @@ login-free operator boundary. The shared dashboard is only an API client.
 | Run an explicit read-only query | `POST /api/admin/database/query` with `{"sql":"SELECT count(*) FROM documents","limit":100}` |
 
 Server POST requests require the logged-in session cookie and `X-CSRF-Token`.
-Unavailable sidecar mode returns `available=false` on schema discovery and HTTP
-409 on execution. Rejected SQL returns 422, concurrent queries 429, and database
+In OSII-local, append `?scan=<uuid>` to **both** routes to select a saved
+snapshot. A missing database returns 503 and is never created by a query.
+An application without an explorer returns `available=false` and HTTP 409 on
+execution. Rejected SQL returns 422, concurrent queries 429, and database
 errors/timeouts or audit failure 503 with sanitized messages. Raw database errors
 are not returned. There is no query registration as a Processor API capability,
 no direct database access for processor module containers, and no model-driven execution.

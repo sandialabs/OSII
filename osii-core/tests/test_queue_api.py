@@ -48,9 +48,9 @@ def test_slow_shared_drive_does_not_block_health(client, temp_data_root, monkeyp
 
 
 def test_local_folder_selection_includes_files_and_preserves_uploads(
-    client, tmp_path, temp_data_root, temp_upload_root,
+    client, temp_data_root, temp_upload_root,
 ):
-    folder = tmp_path / "Research papers"
+    folder = temp_data_root / "Research papers"
     nested = folder / "reports"
     nested.mkdir(parents=True)
     first = folder / "first.txt"
@@ -64,7 +64,7 @@ def test_local_folder_selection_includes_files_and_preserves_uploads(
     assert browse.status_code == 200
     assert browse.json()["current_path"] == str(folder)
     assert browse.json()["folder_name"] == "Research papers"
-    assert browse.json()["display_path"] == folder.as_posix()
+    assert browse.json()["display_path"] == f"{temp_data_root.name}/{folder.name}"
     payload = {
         "queue_paths": [str(folder), str(uploaded)],
         "exclude_patterns": "reports/*.tmp",
@@ -295,7 +295,7 @@ def test_intake_readiness_reports_bundled_tools(
     monkeypatch.delenv("NEMOTRON_BASE_URL", raising=False)
 
     monkeypatch.setattr(capability_readiness, "discover_remote_processors", lambda **_: [
-        {"name": "toolbox.tesseract-opencv", "kind": "extractor", "base_url": "http://127.0.0.1:8081"},
+        {"name": "local.tesseract-page-ocr", "kind": "extractor", "base_url": "http://127.0.0.1:8080"},
     ])
     response = client.get("/api/intake/readiness")
 
@@ -303,17 +303,19 @@ def test_intake_readiness_reports_bundled_tools(
     payload = response.json()
     native = next(item for item in payload["extractors"] if item["id"] == "native_text")
     assert native["available"] is True
-    ocr = next(item for item in payload["extractors"] if item["id"] == "toolbox.tesseract-opencv")
+    ocr = next(item for item in payload["extractors"] if item["id"] == "local.tesseract-page-ocr")
     assert ocr["available"] is True
-    assert ocr["bundled"] is False
-    assert ocr["origin"]["label"] == "Processor module"
-    assert ocr["origin"]["implementation"].endswith("osii-processor-modules/osii-tesseract")
-    assert ocr["origin"]["manifest"].endswith("processor-module.toml")
+    assert ocr["bundled"] is True
+    assert ocr["origin"]["label"] == "Bundled Core"
+    assert ocr["origin"]["implementation"] == "osii-core/services/local-tesseract"
     assert not any(item["id"] in {"tika", "tika_catchall"} for item in payload["extractors"])
     assert native["origin"]["label"] == "Bundled Core"
     assert native["origin"]["configuration_file"].endswith("processors.toml")
     assert not any(item["id"] == "pdf_default" for item in payload["extractors"])
-    assert payload["synthesizers"] == []
+    # The built-in summary processor stays visible when its bridge is offline.
+    assert [(tool["id"], tool["available"]) for tool in payload["synthesizers"]] == [
+        ("core.file-summary", False)
+    ]
     assert payload["embedders"][0]["available"] is False
 
 
@@ -429,7 +431,7 @@ def test_intake_readiness_hides_compatibility_duplicates_and_labels_model(
     monkeypatch.setattr(
         capability_readiness,
         "_ollama_model_status",
-        lambda model: (True, f"Ollama model {model} is installed."),
+        lambda model, base_url="": (True, f"Ollama model {model} is installed."),
     )
     models = load_models_config()
     models["models"]["base"]["model"] = "llama3.2:3b"
@@ -487,7 +489,7 @@ def test_ollama_adapter_is_not_ready_when_ollama_is_missing(
     monkeypatch.setattr(
         capability_readiness,
         "_ollama_model_status",
-        lambda model: (
+        lambda model, base_url="": (
             False,
             "OSII's adapter is running, but Ollama is not reachable.",
         ),
@@ -623,6 +625,44 @@ def test_run_control_api_pauses_resumes_and_cancels_a_queued_run(
     assert cancelled.json()["status"] == "cancelled"
 
 
+def test_queue_activity_reports_live_stages_without_history(client, temp_data_root, temp_upload_root, temp_osii_root):
+    from osii.domain.processing.jobs import (
+        claim_next_queue_job, complete_queue_job, create_run_record, enqueue_run, register_worker,
+        save_intake_embedding_receipt, save_run,
+    )
+
+    file = temp_data_root / "field-notes.pdf"
+    run = create_run_record([file], temp_data_root, temp_upload_root, osii_root=temp_osii_root)
+    run["processing_flow"] = {"name": "Intermediate"}
+    run["items"][0].update(status="running", display=r"reports\field-notes.pdf", current_step="Read text")
+    save_run(run)
+    enqueue_run(run["id"], {})
+    register_worker("test-worker")
+    job = claim_next_queue_job("test-worker")
+    save_intake_embedding_receipt(run["id"], {"running": ["another-file"]}, job)
+
+    for _ in range(2):
+        waiting = create_run_record([], temp_data_root, temp_upload_root)
+        enqueue_run(waiting["id"], {})
+    assert client.post(f"/api/runs/{waiting['id']}/pause").status_code == 200
+
+    activity = client.get("/api/queue/activity")
+    assert activity.status_code == 200
+    assert activity.json() == {
+        "running": 1, "queued": 1, "paused": 1, "worker_available": True,
+        "runs": [{
+            "run_id": run["id"], "status": "running", "title": "Intermediate",
+            "completed": 0, "total": 1, "embedding": True,
+            "file": "field-notes.pdf", "stage": "Read text",
+        }],
+    }
+
+    complete_queue_job(job["id"])
+    assert client.get("/api/queue/activity").json() == {
+        "running": 0, "queued": 1, "paused": 1, "worker_available": True, "runs": [],
+    }
+
+
 def test_intake_preserves_expert_context_on_the_run(
     client,
     temp_data_root: Path,
@@ -716,7 +756,7 @@ def test_preview_directory_failure_is_actionable(client, temp_data_root, monkeyp
     monkeypatch.setattr(intake_routes, 'expand_queue_to_files', denied)
     response = client.post('/api/resolve', json={'queue_paths': [str(temp_data_root)]})
     assert response.status_code == 503
-    assert 'Browse files' in response.json()['detail']
+    assert 'choose individual files' in response.json()['detail']
     assert 'PermissionError' in response.json()['detail']
     assert 'private platform details' not in response.text
 
@@ -892,6 +932,36 @@ def test_browser_page_limits_inspection_even_with_only_hidden_entries(
     assert connection.responses[0]["entries"] == []
     assert connection.responses[0]["has_more"]
 
+
+
+@pytest.mark.parametrize("tika_in", ["route", "override"])
+def test_worker_uses_native_reader_for_legacy_tika_job(client, temp_data_root, monkeypatch, tika_in):
+    from osii.api import runs_routes
+    from osii.domain.processing.jobs import claim_next_queue_job, get_run
+    from osii.worker import execute_job
+
+    source = temp_data_root / "test.txt"
+    source.write_text("Text from a source queued before Tika was archived.")
+    dispatch = runs_routes.dispatch_extract
+    attempted = []
+
+    def extract(**kwargs):
+        attempted.append(kwargs["extractor_name"])
+        return dispatch(**{**kwargs, "extractor_name": "native_text"})
+
+    monkeypatch.setattr(runs_routes, "dispatch_extract", extract)
+    response = client.post("/api/runs", json={"queue_paths": [str(source)], "workflow": "intake"})
+    assert response.status_code == 200, response.text
+    job = claim_next_queue_job("upgraded-worker")
+    if tika_in == "route":
+        job["payload"]["routes_snapshot"] = [
+            {"name": "old", "extensions": [".txt"], "extractor": "tika", "fallbacks": ["local.native-text"]},
+        ]
+    else:
+        job["payload"]["extractor_overrides"] = {".txt": "tika_catchall"}
+    execute_job(job)
+    assert attempted == ["local.native-text"]
+    assert get_run(response.json()["id"])["items"][0]["status"] == "done"
 
 
 @pytest.mark.parametrize("failed_status", ["error", "partial"])

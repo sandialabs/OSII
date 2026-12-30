@@ -1,3 +1,4 @@
+import { MoreRows } from "../../../components/MoreRows";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Box, Button, Chip, MenuItem, Stack, Tab, Tabs, TextField, Typography } from "@mui/material";
@@ -65,7 +66,7 @@ function Editor({ scope, filename, history, draftKey }: { scope: ScopeDescribeRe
           </Button>
         </li>)}
       </Box>
-      {sourceLimit < sources.length && <Button size="small" onClick={() => setSourceLimit(sourceLimit + 20)}>Show more sources</Button>}
+      {sourceLimit < sources.length && <MoreRows cursor={sourceLimit} load={() => setSourceLimit(sourceLimit + 20)}>Show more sources</MoreRows>}
     </Box>}
     {tab === "edit" && draft ? <>
       {changed ? <Alert severity="warning">The saved wiki changed while this draft was open. Compare the latest text in History, then explicitly rebase your draft.</Alert> : null}

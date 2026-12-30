@@ -2,56 +2,33 @@
 
 **Browse, search, view, and chat with your documents through OSII.**
 
-OSII Dashboard is a local browser-based workbench for exploring personal or project document collections backed by the OSII API. It is designed to make document-centric workflows feel natural: you can browse documents, search across extracted text, inspect source files like PDFs, organize documents into collections, and prepare for future chat workflows grounded in your own data.
+Start from the repository root with `make dev` or `.\scripts\osii.ps1 dev`.
+Open <http://localhost:5173>. Try a [separate demo library](../scripts/demo-data/README.md)
+before working on real files. The dashboard asks Core to run processors;
+it does not extract or index files in the browser.
 
-The dashboard is intentionally modular. It is a standalone frontend that talks to an existing OSII backend API, so it can be used when you want a rich browser experience without forcing every OSII workflow to go through a UI.
+## Toolbox guide
 
-Start the application with `make dev` (Windows: `scripts/osii.ps1 dev`).
-**Setup** manages model connections and processing rules. **Intake** selects
-files and processing steps and starts a reviewed run.
+Choose a question. Each link opens the README beside the relevant tool.
 
-In **Setup**, **Add LLM** opens one connection form, defaulting to an
-OpenAI-compatible endpoint. Ollama is an optional choice in the **Connection**
-dropdown, not a separate setup action. Existing saved connections remain editable.
+| What do I want to do? | Start here |
+| --- | --- |
+| Choose documents, scan a drive or monitor a run | [Intake & Setup and Queue](dashboard/src/features/queue/README.md) |
+| Switch libraries, inspect metadata or build a search index | [Libraries, Analyze Library and Search index](dashboard/src/features/library/README.md) |
+| Read a file, summarize it, suggest metadata or create a wiki | [Files and processing tools](dashboard/src/features/files/README.md) |
+| Compare a scan with its transcription | [OCR Workbench](dashboard/src/features/ocr/README.md) |
+| Find a passage or ask about it | [Search](dashboard/src/features/search/README.md) or [Chat](dashboard/src/features/chat/README.md) |
+| Inspect evidence, counts and charts alongside an answer | [Document Q&A](dashboard/src/features/ask/README.md) |
+| Group files manually or by similarity | [Collection Builder](dashboard/src/features/collections/README.md) or [Explore Topics](dashboard/src/features/topics/README.md) |
+| Plan, check and download a cited draft | [Create a Report](dashboard/src/features/research/README.md) |
+| Find terms, names and phrases, or count table values | [Core tools](../osii-core/osii/enrichment/README.md) |
+| Extract CSV rows, match evidence or use an optional model | [Processor modules](../osii-processor-modules/README.md) |
+| Check a processor or inspect records with read-only SQL | [Services and Data Viewer](dashboard/src/features/admin/README.md) |
 
-In **Intake**, paste a document folder and select **Use folder**, or use **Browse**.
-All matching files are included automatically, including subfolders by default.
-**Include patterns** and **Exclude patterns** are always visible beside the
-selection. Enter one wildcard per line; a blank include field includes all
-files, and exclusions take priority. File-type presets fill the include field.
-You can also uncheck individual files. **Add files from elsewhere** adds uploads without
-clearing the folder. Processing options start collapsed, with defaults selected.
-Starting a run queues a snapshot of the selection; it does not continuously
-watch the folder. Return to Intake to process newly added files.
-
-Select any folder readable by the OSII host process. Connect shared drives
-through the operating system first. Existing artifacts stay in OSII's
-separate data folder; originals stay in place.
-
----
-
-## What you can do
-
-- Browse documents across your indexed corpus
-- Search using semantic, lexical, or hybrid retrieval
-- Explore document embeddings in **Topic explorer**, select points to find related documents, and narrow exploration to folders or collections
-- Reuse or delete up to 20 recent browser-local searches and chat prompts; answers and results are never stored
-- Explore root or collection scopes through saved noun/adjective phrase suggestions
-- Open and inspect documents including source PDFs
-- Browse one folder at a time in a compact list or thumbnail/icon grid, with folders first, name filtering, and name/date/size sorting; subfolder files appear only when you open that subfolder
-- Organize documents into collections
-- Open a collection's collapsed **Enrichments** drawer for its wiki and other products; documents remain visible without an inline wiki or example-enrichment panel
-- Add or remove collection members without touching their originals, and export/import manifest-validated collection OSII packages
-- Apply structured sensitivity-awareness labels, handling notes, and reusable plain-text tags
-- Preview and surgically remove one file's OSII data, with a separate option to delete the writable original too
-- Expand Library Insights on Home to view root-level standard enrichments without loading them into the normal file grid
-- Open root-level derived artifacts only when needed; long lists and wiki content stay within scrollable regions and standard table columns are sortable
-- Rescan the configured source root for moved originals and safely remap exact hash matches without rerunning extraction
-- Select any Ollama model discovered on the configured server independently for embedding, synthesis, and chat
-- Connect AI models in Setup, then open the collapsed Extractors, Synthesizers, Embedders, and Enrichers drawers to inspect methods and settings; file-type routing lives inside Extractors. Bundled model-free methods are labeled as fallbacks.
-- Setup action feedback stays visible in bottom-right notifications; errors stay open until dismissed or replaced by a later result.
-- See worker heartbeat, live logs, safe stale-queue recovery, and failed-run retry controls in Intake Activity
-- Prepare for future document chat workflows
+**Before using AI:** check which connection will receive your data. Native
+text, full-page Tesseract, keyword search and the Core counting tools work
+without a chat model. Search history, conversations and report drafts may
+be kept in the browser; use a separate browser profile for shared demos.
 
 ---
 

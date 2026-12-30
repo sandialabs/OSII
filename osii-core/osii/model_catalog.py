@@ -2,6 +2,7 @@
 import requests
 
 from osii.model_endpoints import endpoint_from_environment
+from osii.openai_transport import request_openai
 
 
 class CatalogError(ValueError):
@@ -9,7 +10,7 @@ class CatalogError(ValueError):
 
 
 def discover_models(base_url: str, api_key: str = "", *, protocol: str = "openai",
-                    capability: str | None = None) -> list[dict]:
+                    capability: str | None = None, advanced: dict | None = None) -> list[dict]:
     """Query a catalog only; never generate text, embeddings, or rerank passages."""
     endpoint = endpoint_from_environment("chat", environment={"OSII_CHAT_BASE_URL": base_url, "OSII_CHAT_API_KEY": api_key})
     if not endpoint.base_url or protocol not in {"openai", "ollama"}:
@@ -24,7 +25,11 @@ def discover_models(base_url: str, api_key: str = "", *, protocol: str = "openai
     models = {}
     for path in paths:
         try:
-            response = requests.get(endpoint.base_url + path, headers=headers, timeout=(3, 12), allow_redirects=False)
+            response = request_openai(
+                requests.get, endpoint.base_url, path, headers=headers,
+                timeout=(3, 12), advanced=advanced if protocol == "openai" else None,
+                allow_redirects=False,
+            )
         except requests.RequestException:
             raise CatalogError("The endpoint could not be reached. Check its address and network access.") from None
         if response.status_code in {401, 403}:

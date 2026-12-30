@@ -114,8 +114,9 @@ def test_source_paths_and_model_prompts_never_define_reference_urls():
 
 
 def test_prompt_and_scope_validation():
+    assert ReportRequest(scope={"scope_type": "root"}, prompt="report").scope.read_scope().kind == "root"
     with pytest.raises(ValueError):
-        ReportRequest(scope={"scope_type": "root"}, prompt="report")
+        ReportRequest(scope={"scope_type": "collection"}, prompt="report")
     with pytest.raises(ValueError):
         request(format="html")
     with pytest.raises(ValueError):
@@ -149,3 +150,60 @@ def test_source_text_that_looks_like_a_citation_remains_quoted_evidence():
     result = write_report(reader, request())
     assert result.sources[0].excerpt.endswith("[[S99]] in it.")
     assert "\\[\\[S99\\]\\]" in result.markdown
+
+
+def test_local_report_keeps_named_sources_and_discards_uncited_prose():
+    cited = write_report(Reader(), request(), lambda _: "Measurement [S1]")
+    assert f"[S1]({cited.sources[0].href})" in cited.markdown
+    result = write_report(Reader(), request(), lambda _: "An unsupported claim", provider="writer",
+                          allow_source_notes=True)
+    assert result.provider == "extractive" and result.model is None
+    assert "unsupported claim" not in result.markdown
+    assert "omitted citations" in result.warnings[0]
+    assert result.sources[0].href in result.markdown
+    with pytest.raises(ReportGenerationError):
+        write_report(Reader(), request(current_markdown="Edited", improvement="Shorten"),
+                     lambda _: "An unsupported draft", allow_source_notes=True)
+
+
+def test_ranked_report_resolves_bibliography_beyond_the_first_page_and_rechecks_membership():
+    class Paged(Reader):
+        def list_documents(self, scope, cursor=None, **kwargs):
+            if cursor:
+                return Page((self.documents[0],), 2)
+            return Page((DocumentRecord("other", "a.pdf", "a.pdf"),), 2, "next")
+
+    result = write_report(Paged(), ReportRequest(
+        scope={"scope_type": "collection", "collection_id": "selected"}, prompt="Find the study"),
+        ranked_ids=["unrelated", "file-a"])
+    assert result.documents_sampled == 1
+    assert {s.file_id for s in result.sources} == {"file-a"}
+    assert "report.txt" in result.markdown and "unrelated" not in result.markdown
+
+
+def test_local_ollama_draft_requires_matching_quoted_evidence_for_every_paragraph():
+    from osii.rag.cited_draft import draft_schema, render_draft
+
+    evidence = [{"id": "S2", "excerpt": "The new office opened in the spring."}]
+    schema = draft_schema(evidence)
+    assert schema["properties"]["paragraphs"]["items"]["properties"]["source"]["enum"] == ["S2"]
+    item = {"source": "S2", "text": "A spring opening.", "quote": "opened in the spring"}
+    valid = json.dumps({"title": "Opening", "paragraphs": [item]})
+    assert render_draft(valid, evidence).endswith("A spring opening. [[S2]]")
+    for invalid in [{"quote": "a different season"}, {"source": "S9"}, {"text": "Wrong [[S3]]"}]:
+        response = json.dumps({"title": "Opening", "paragraphs": [item, {**item, **invalid}]})
+        assert "[[" not in render_draft(response, evidence)
+    assert "[[" not in render_draft("incomplete", evidence)
+
+
+def test_report_passages_prioritize_named_committee_over_generic_vocabulary():
+    from types import SimpleNamespace
+
+    from osii.domain.research import _passages
+
+    intro = "A monthly activity report. "
+    text = intro + "CCC met in May."
+    sections = [SimpleNamespace(char_start=start, char_end=end)
+                for start, end in ((0, len(intro)), (len(intro), len(text)))]
+    rep = SimpleNamespace(text=text, segments=sections)
+    assert _passages(rep, "CCC activity report")[0] == (len(intro), len(text))

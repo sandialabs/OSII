@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 import hashlib
@@ -9,6 +10,8 @@ import json
 from pathlib import Path
 
 from osii.expert_context import frozen_scope_context
+from osii.processor_sdk import processor_operation
+from osii.domain.processing.processor_actions import enricher_action
 from osii.configuration import load_models_config, model_connection, resolve_tool_models
 from osii.domain.artifacts.products import product_provenance, validate_scope
 from osii.domain.processing.jobs import (
@@ -18,12 +21,22 @@ from osii.domain.processing.jobs import (
     get_run,
     save_run,
 )
+from osii.domain.document_metadata import METADATA_ENRICHER
 from osii.domain.processor_settings import merged_processor_settings
 from osii.domain.storage.atomic import atomic_write_text
 from osii.enrichment.common import frozen_scope_inputs, snapshot_scope
 from osii.enrichment.registry import get_enrichers, resolve_enricher
 
 _BINDINGS = ContextVar("tool_model_bindings", default=None)
+
+
+@contextmanager
+def frozen_method_models(processor, bindings, context):
+    token = _BINDINGS.set((processor, bindings, context))
+    try:
+        yield
+    finally:
+        _BINDINGS.reset(token)
 
 
 def frozen_bindings(processor: str) -> dict | None:
@@ -55,18 +68,16 @@ def model_choices(root: Path) -> dict:
 
 
 def tool_catalog(root: Path) -> dict:
+    from osii.domain.processing.table_analysis import MAX_TABLE_BYTES
+    from osii.domain.processing.scope_batches import method_limits
+
     methods = []
     for enricher in get_enrichers():
         descriptor = enricher.describe()
         outputs = descriptor.get("capabilities", {}).get("output_kinds", [])
-        actions = {
-            "wiki_markdown": "wiki.write",
-            "document_metadata": "metadata.suggest",
-            "topics": "topics.model",
-            "recommendations": "documents.recommend",
-            "embedding_projection": "topics.project",
-        }
-        action = next((actions[kind] for kind in outputs if kind in actions), "analyze")
+        operation = processor_operation(descriptor, "enricher")
+        table = descriptor.get("input_product") == "table"
+        action = enricher_action(descriptor)
         try:
             bindings = resolve_tool_models(
                 enricher.name, descriptor.get("model_requirements") or {}, root
@@ -74,22 +85,30 @@ def tool_catalog(root: Path) -> dict:
             error = None
         except ValueError as exc:
             bindings, error = {}, str(exc)
+        try:
+            limits = method_limits(descriptor, {}) if not table else None
+        except ValueError as exc:
+            error = str(exc)
+            limits = method_limits({}, {})
         methods.append(
             {
                 "id": enricher.name,
                 "action": action,
+                "operation": operation,
                 "label": descriptor.get("display_name", enricher.name),
+                "description": descriptor.get("description") or "",
                 "version": descriptor.get("version"),
+                **({"system_prompt": descriptor["system_prompt"]} if descriptor.get("system_prompt") else {}),
                 "scopes": descriptor.get("capabilities", {}).get("scope_types")
                 or ["object", "folder", "collection", "root"],
-                "inputs": ["text"],
+                "inputs": ["table"] if table else ["text"],
                 "outputs": outputs,
                 "config_schema": descriptor.get("config_schema") or {},
                 "model_requirements": descriptor.get("model_requirements") or {},
                 "bindings": bindings,
                 "configuration_error": error,
-                "limits": {"documents": 32, "characters": 100000},
-                "batching": {"whole_scope": True, "documents": 32, "characters": 100000, "reduction": descriptor.get("capabilities", {}).get("batch_reduction", "partitioned")},
+                "limits": {"documents": 0, "characters": 0, "bytes": MAX_TABLE_BYTES} if table else {"documents": limits.documents, "characters": limits.characters},
+                "batching": None if table else {"whole_scope": True, "documents": limits.documents, "characters": limits.characters, "reduction": descriptor.get("capabilities", {}).get("batch_reduction", "partitioned")},
                 "execution": "scope",
                 "resume": "frozen-inputs",
             }
@@ -118,6 +137,7 @@ def tool_catalog(root: Path) -> dict:
         methods.append(
             {
                 "id": identity,
+                "operation": processor_operation(descriptor, kind),
                 "label": descriptor.get("display_name", identity),
                 "version": descriptor.get("version"),
                 "action": {
@@ -157,16 +177,24 @@ def resolve_scope_method(root: Path, processor: str, scope: dict, method_kind: s
         from osii.domain.processing.standalone import SynthesisAction
 
         return SynthesisAction(root, processor, scope)
+    if method_kind == "table":
+        return resolve_enricher(processor, input_product="table")
     if method_kind != "enricher":
         raise ValueError("Unsupported scope operation")
     return resolve_enricher(processor)
 
 
 def submit_tool(root: Path, payload: dict, *, method_kind: str = "enricher") -> dict:
-    if method_kind == "enricher":
+    processor = str(payload.get("enricher_name") or "").strip()
+    # Metadata is one typed suggestion per document. Partitioned table output
+    # would discard its field evidence and bypass the document commit path.
+    if payload.get("input_product") is not None:
+        if method_kind != "enricher":
+            raise ValueError("This method does not accept saved tables")
+        method_kind = "table"
+    if method_kind == "enricher" and processor != METADATA_ENRICHER:
         from osii.domain.processing.scope_batches_local import submit
         return submit(root, payload)
-    processor = str(payload.get("enricher_name") or "").strip()
     if not processor:
         raise ValueError("Choose a tool method.")
     scope = validate_scope(payload.get("scope") or {})
@@ -189,14 +217,26 @@ def submit_tool(root: Path, payload: dict, *, method_kind: str = "enricher") -> 
         }
         for cap, alias in bindings.items()
     }
-    if method_kind == "synthesis":
+    config = merged_processor_settings(root, processor, payload.get("enricher_config"))
+    validate_tool_config(descriptor.get("config_schema") or {}, config)
+    operation = "synthesis" if method_kind == "synthesis" else processor_operation(descriptor, "enricher")
+    if method_kind == "table":
+        from osii.domain.processing.table_analysis import table_snapshot
+
+        snapshot = table_snapshot(root, scope, payload["input_product"], descriptor, config)
+    elif method_kind == "synthesis":
         from osii.domain.processing.standalone import synthesis_inputs
 
         snapshot = synthesis_inputs(root, scope)
     else:
-        snapshot = snapshot_scope(root, scope)
-    config = merged_processor_settings(root, processor, payload.get("enricher_config"))
-    validate_tool_config(descriptor.get("config_schema") or {}, config)
+        if scope["scope_type"] != "object":
+            raise ValueError("Select one file for metadata suggestions.")
+        snapshot = snapshot_scope(root, scope, max_documents=1, max_chars=24000, tail_chars=8000)
+        from osii.domain.document_metadata import generated_metadata_product, read_manual_metadata_product
+
+        revision, product = read_manual_metadata_product(root, scope["file_id"])
+        if revision and generated_metadata_product(product):
+            snapshot["supersedes_generated_metadata"] = revision
     # Freeze expert context at submission, too; retry must not pick up a changed scope note.
     from osii.expert_context import resolve_expert_context
 
@@ -212,15 +252,19 @@ def submit_tool(root: Path, payload: dict, *, method_kind: str = "enricher") -> 
         status="queued",
         workflow="tool",
         tool_id=processor,
+        tool_action=enricher_action(descriptor) if method_kind == "enricher" else method_kind,
+        operation=operation,
         tool_label=descriptor.get("display_name", processor),
         scope=scope,
         model_bindings=bindings,
         model_targets=targets,
-        input_summary={k: v for k, v in snapshot.items() if k != "documents"},
+        input_summary={k: v for k, v in snapshot.items() if k not in {"documents", "table_input"}},
         control_state="running",
     )
     run["items"][0]["display"] = run["tool_label"]
-    if method_kind == "synthesis":
+    if scope["scope_type"] == "object":
+        run["items"][0]["file_id"] = scope["file_id"]
+    if method_kind in {"synthesis", "table"}:
         input_path = root / "state" / "job-inputs" / f"{run['id']}.json"
         atomic_write_text(input_path, json.dumps(snapshot))
         queued_snapshot = {"path": str(input_path.relative_to(root))}
@@ -234,6 +278,7 @@ def submit_tool(root: Path, payload: dict, *, method_kind: str = "enricher") -> 
             "osii_store": str(root),
             "processor": processor,
             "method_kind": method_kind,
+            "operation": operation,
             "descriptor_version": descriptor.get("version"),
             "descriptor_fingerprint": _fingerprint(descriptor),
             "scope": scope,
@@ -312,13 +357,17 @@ def execute_tool(job: dict):
             )
             run["items"][0]["status"] = "running"
             save_run(run)
-            append_log(run_id, "Running tool on saved text inputs.")
+            table = payload.get("method_kind") == "table"
+            append_log(run_id, "Analyzing the saved table." if table else "Running tool on saved text inputs.")
             provenance = {
                 "run_id": run_id,
                 "tool": payload["processor"],
+                "operation": payload.get("operation"),
                 "version": payload.get("descriptor_version"),
                 "scope": payload["scope"],
                 "models": payload.get("model_targets", payload["bindings"]),
+                **({"supersedes_generated_metadata": snapshot["supersedes_generated_metadata"]}
+                   if snapshot.get("supersedes_generated_metadata") else {}),
                 "member_ids": snapshot["member_ids"],
                 **({"processing_revision": snapshot["processing_revision"]} if "processing_revision" in snapshot else {}),
                 "inputs": [
@@ -341,12 +390,17 @@ def execute_tool(job: dict):
                         root, payload["scope"], payload.get("expert_context")
                     ),
                 ):
-                    result = enricher.enrich(
-                        osii_store=root,
-                        scope=payload["scope"],
-                        expert_context=payload.get("expert_context"),
-                        enricher_config=payload["config"],
-                    )
+                    if table:
+                        from osii.domain.processing.table_analysis import analyze_table
+
+                        result = analyze_table(root, job, enricher, snapshot)
+                    else:
+                        result = enricher.enrich(
+                            osii_store=root,
+                            scope=payload["scope"],
+                            expert_context=payload.get("expert_context"),
+                            enricher_config=payload["config"],
+                        )
             finally:
                 _BINDINGS.reset(token)
             if result.get("ok") is False:
@@ -360,6 +414,8 @@ def execute_tool(job: dict):
         run["items"][0].update(
             status="done", enrichment=result.get("result"), error=None
         )
+        if payload.get("operation") == "analysis":
+            run["items"][0]["analysis"] = result.get("result")
         if payload.get("method_kind") == "synthesis":
             run["items"][0]["synthesis"] = result.get("result")
             if payload["scope"]["scope_type"] == "object":
@@ -408,6 +464,10 @@ def validate_tool_config(schema: dict, config: dict):
         }
         if kind in valid and not valid[kind]:
             raise ValueError(f"Invalid value for {name.replace('_', ' ')}")
+        if isinstance(value, str) and (
+            len(value.strip()) < prop.get("minLength", 0) or len(value) > prop.get("maxLength", len(value))
+        ):
+            raise ValueError(f"Check the length of {prop.get('title', name)}")
         if prop.get("enum") and value not in prop["enum"]:
             raise ValueError(f"Choose an available {name.replace('_', ' ')}")
         if isinstance(value, (int, float)) and not isinstance(value, bool):

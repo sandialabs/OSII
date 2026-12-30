@@ -29,7 +29,12 @@ def source_relpath(path: Path, data_volume_root: Path) -> str:
     except ValueError:
         # A basename alone collides when two selected folders contain report.pdf.
         # Keep the original hierarchy; the absolute location is a separate hint.
-        return "external/" + source.as_posix().replace(":", "").lstrip("/")
+        return external_catalog_path(source)
+
+
+def external_catalog_path(path: Path) -> str:
+    """Encode an absolute path in the external catalog namespace."""
+    return "external/" + path.as_posix().replace(":", "").lstrip("/")
 
 
 def derive_osii_base(source_path: Path, data_volume_root: Path, osii_root: Path) -> Path:

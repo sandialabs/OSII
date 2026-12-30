@@ -28,6 +28,7 @@ def save_manifest(
     shared_root: Path,
     upload_root: Path,
     staging: dict | None = None,
+    scan_selection: dict | None = None,
 ) -> Path:
     manifests_dir = osii_root / "manifests"
     manifests_dir.mkdir(parents=True, exist_ok=True)
@@ -37,6 +38,11 @@ def save_manifest(
 
     files_payload = []
     for index, p in enumerate(resolved_files):
+        if scan_selection:
+            member = scan_selection["members"][index]
+            files_payload.append({"path": str(p), "display": member["path"], "size": member["bytes"],
+                                  "sha256": None, "scan_run_id": scan_selection["run_id"], "scan_entry_id": member["id"]})
+            continue
         if staging is not None:
             member = staging["members"][index]
             files_payload.append({"path": str(p), "display": member["path"], "size": member["size_bytes"],

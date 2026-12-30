@@ -20,15 +20,15 @@ export type NavigationItem = {
 };
 const groups: { id: NavigationGroup; label: string }[] = [
   { id: "documents", label: "Library" },
+  { id: "start", label: "Add & Process" },
   { id: "tools", label: "Toolbox" },
-  { id: "start", label: "Add & process" },
   { id: "setup", label: "Configuration" },
 ];
 
 /** Product adapters supply routes and capabilities; this component owns no API or auth. */
 export function WorkbenchNavigation({
   items,
-  selected,
+  selected: current,
   onNavigate,
   availability,
 }: {
@@ -37,6 +37,7 @@ export function WorkbenchNavigation({
   selected: string;
   onNavigate: (id: string) => void;
 }) {
+  const selected = current === "browse" ? "files" : current;
   return (
     <>
       {items.filter(item => item.group === "home").map(({ id, label, icon: Icon }) => <ListItemButton key={id} selected={selected === id} aria-current={selected === id ? "page" : undefined} onClick={() => onNavigate(id)}><Icon fontSize="small" sx={{ mr: 1.5 }} /><ListItemText primary={label} /></ListItemButton>)}
@@ -56,7 +57,7 @@ export function WorkbenchNavigation({
               )}
             >
               {orderedEntries.map(({ id, label, icon: Icon }) => {
-                const state = (group.id === "tools" || id === "browse") ? availability?.[id] : undefined;
+                const state = (group.id === "tools" || id === "ask") ? availability?.[id] : undefined;
                 return <ListItemButton
                   key={id}
                   dense
@@ -70,7 +71,7 @@ export function WorkbenchNavigation({
                   <ListItemText
                     primary={label}
                     secondary={state?.enabled === false ? state.reason : undefined}
-                  primaryTypographyProps={{ variant: "body2", fontWeight: id === group.id ? 700 : undefined }}
+                  primaryTypographyProps={{ variant: "body2", fontWeight: id === group.id || id === "files" || id === "ask" ? 700 : undefined }}
                   />
                 </ListItemButton>;
               })}

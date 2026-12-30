@@ -1,6 +1,7 @@
 // src/hooks/useSearch.ts
 import { useQuery } from "@tanstack/react-query";
 
+import { ApiError } from "../api/client";
 import { search } from "../api/search";
 import type {
   ScopeDescribeRequest,
@@ -14,12 +15,13 @@ export function useSearch(params: {
   topK?: number;
   scope: ScopeDescribeRequest;
   enabled?: boolean;
+  attempt?: string;
 }) {
   const trimmed = params.query.trim();
 
   return useQuery<SearchScopedResponse>({
     queryKey: [
-      "search",
+      "search", params.attempt,
       {
         query: trimmed,
         mode: params.mode ?? "semantic",
@@ -36,6 +38,7 @@ export function useSearch(params: {
         scope: params.scope,
         group_by: "file",
       }),
+    retry: (count, error) => count < 1 && (!(error instanceof ApiError) || error.status >= 500),
     enabled: (params.enabled ?? true) && trimmed.length > 0,
   });
 }

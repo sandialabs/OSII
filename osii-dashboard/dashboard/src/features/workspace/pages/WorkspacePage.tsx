@@ -20,7 +20,7 @@ export function WorkspacePage() {
           Workspace
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          Browse all files in the root scope using compact cards with synthesis hover previews.
+          Browse all files in the root scope using compact cards with summary previews.
         </Typography>
       </Stack>
 

@@ -118,6 +118,7 @@ async def queue_extraction(request: Request, file_id: str, payload: dict):
             "extract_mode": "reprocess",
             "extraction_policy": extraction_policy,
             "extractor_overrides": {extension: extractor_name},
+            "pdf_ocr_mode": payload.get("pdf_ocr_mode"),
             "build_embeddings": False,
         },
     )

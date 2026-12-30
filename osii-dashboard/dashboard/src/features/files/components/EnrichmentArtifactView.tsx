@@ -1,4 +1,6 @@
+import { MoreRows } from "../../../components/MoreRows";
 import { ScopeBatchResults, type BatchProgress } from "./ScopeBatchResults";
+import { buildFileRoute } from "../../../utils/routes";
 import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
 import {
@@ -7,6 +9,10 @@ import {
   Button,
   Checkbox,
   Chip,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogActions,
   Menu,
   MenuItem,
   Paper,
@@ -18,13 +24,18 @@ import {
   TableHead,
   TableRow,
   TableSortLabel,
+  TextField,
   Typography,
 } from "@mui/material";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 import ViewColumnOutlinedIcon from "@mui/icons-material/ViewColumnOutlined";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { useQuery } from "@tanstack/react-query";
+import { getProductHistory, type ProductSelection } from "../../../api/tools";
 import type {
+  ProvenanceRef,
+  ScopeDescribeRequest,
   StandardEnrichmentArtifact,
   StandardEntityListArtifact,
   StandardKnowledgeGraphArtifact,
@@ -75,30 +86,87 @@ function isSourceFileColumn(column: StandardTableArtifact["columns"][number]): b
 }
 
 function initiallyHiddenColumns(artifact: StandardTableArtifact): string[] {
-  const sourceFileColumns = artifact.columns.filter(isSourceFileColumn).map((column) => column.key);
+  // Grouped findings can contain hundreds of names. View rows keeps them accessible.
+  const grouped = artifact.columns.some(column => column.key === "group_total");
+  const sourceFileColumns = artifact.columns.filter(column =>
+    isSourceFileColumn(column) || (grouped && column.key === "members")).map(column => column.key);
   return sourceFileColumns.length < artifact.columns.length ? sourceFileColumns : [];
 }
 
-function TableView({ artifact }: { artifact: StandardTableArtifact }) {
+type Evidence = ProductSelection & { scope: ScopeDescribeRequest };
+
+type RowSelection = { numbers: number[]; value: unknown };
+
+function EvidenceRows({ source, numbers, value, close }: RowSelection & { source: Evidence; close: () => void }) {
+  const history = useQuery({
+    queryKey: ["product-history", source.scope, source.filename],
+    queryFn: () => getProductHistory(source.scope, source.filename),
+  });
+  const data: unknown = history.data?.revisions.find(revision => revision.id === source.revision)?.data;
+  const table = isStandardArtifact(data) && data.artifact_type === "table" ? data : undefined;
+  return <Dialog open onClose={close} fullWidth maxWidth="md" aria-labelledby="evidence-heading">
+    <DialogTitle id="evidence-heading">Source rows · {table?.title ?? source.filename}</DialogTitle>
+    <DialogContent>
+      {history.isPending ? "Loading source…" : table && numbers.every(n => table.rows[n - 1])
+        ? <TableView focus={value} artifact={{
+            ...table, rows: numbers.map(n => table.rows[n - 1]),
+            row_provenance: numbers.map(n => table.row_provenance?.[n - 1] ?? []),
+          }} />
+        : <Alert severity="warning">The cited table revision or rows are unavailable.</Alert>}
+    </DialogContent>
+    <DialogActions><Button onClick={close}>Close</Button></DialogActions>
+  </Dialog>;
+}
+
+export function TableView({ artifact, source, focus, queryTimeMs }: {
+  artifact: StandardTableArtifact; source?: Evidence; focus?: unknown; queryTimeMs?: number;
+}) {
+  const queryResult = queryTimeMs !== undefined;
+  const [selection, select] = useState<RowSelection>();
+  const [filter, setFilter] = useState("");
+  const [limit, setLimit] = useState(100);
+  const sourceLinks = useMemo(() => {
+    const links = new Map<Record<string, unknown>, ProvenanceRef>();
+    artifact.row_provenance?.forEach((refs, index) => {
+      const ref = refs.find(item => item.file_id && item.source_origin?.value === focus)
+        ?? (refs.length === 1 ? refs[0] : undefined);
+      if (ref?.file_id) links.set(artifact.rows[index], ref);
+    });
+    return links;
+  }, [artifact, focus]);
+  // Keep evidence attached to the original row even after sorting.
+  const evidence = useMemo(() => {
+    const byRow = new Map<Record<string, unknown>, number[]>();
+    if (source) artifact.row_provenance?.forEach((refs, index) => {
+      const origin = refs.find(ref => ref.source_origin?.revision === source.revision)?.source_origin;
+      const numbers = origin?.rows;
+      if (Array.isArray(numbers) && numbers.length && numbers.every(n => Number.isInteger(n) && n > 0))
+        byRow.set(artifact.rows[index], numbers);
+    });
+    return byRow;
+  }, [artifact, source]);
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [copyStatus, setCopyStatus] = useState<string>("");
   const [hiddenColumnKeys, setHiddenColumnKeys] = useState<string[]>(() => (
-    initiallyHiddenColumns(artifact)
+    queryResult ? [] : initiallyHiddenColumns(artifact)
   ));
   const [columnsAnchor, setColumnsAnchor] = useState<HTMLElement | null>(null);
   const columnSchema = artifact.columns.map((column) => `${column.key}:${column.label}`).join("|");
   const visibleColumns = artifact.columns.filter((column) => !hiddenColumnKeys.includes(column.key));
   useEffect(() => {
-    setHiddenColumnKeys(initiallyHiddenColumns(artifact));
-  }, [columnSchema]);
+    setHiddenColumnKeys(queryResult ? [] : initiallyHiddenColumns(artifact));
+  }, [columnSchema, queryResult]);
   const rows = useMemo(() => {
-    if (!sortKey) return artifact.rows;
-    return [...artifact.rows].sort((left, right) => {
+    const needle = filter.trim().toLowerCase();
+    const matching = needle ? artifact.rows.filter(row => artifact.columns.some(col =>
+      !hiddenColumnKeys.includes(col.key) && displayValue(row[col.key]).toLowerCase().includes(needle))) : artifact.rows;
+    if (!sortKey) return matching;
+    return [...matching].sort((left, right) => {
       const result = compareValues(left[sortKey], right[sortKey]);
       return sortDirection === "asc" ? result : -result;
     });
-  }, [artifact.rows, sortDirection, sortKey]);
+  }, [artifact, filter, hiddenColumnKeys, sortDirection, sortKey]);
 
   const chooseSort = (key: string) => {
     if (sortKey === key) {
@@ -134,9 +202,12 @@ function TableView({ artifact }: { artifact: StandardTableArtifact }) {
     <Stack spacing={0.75}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
         <Typography variant="caption" color="text.secondary">
-          {rows.length} row{rows.length === 1 ? "" : "s"} · {visibleColumns.length} of {artifact.columns.length} columns. Select a heading to sort.
+          {rows.length} row{rows.length === 1 ? "" : "s"} · {visibleColumns.length} of {artifact.columns.length} columns
+          {queryResult && " · " + queryTimeMs + " ms"}
         </Typography>
-        <Stack direction="row" spacing={0.5}>
+        <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>
+          {artifact.rows.length > 10 && <TextField size="small" label="Filter rows" value={filter}
+            onChange={event => { setFilter(event.target.value); setLimit(100); }} sx={{ maxWidth: 180 }} />}
           <Button
             size="small"
             startIcon={<ViewColumnOutlinedIcon />}
@@ -174,6 +245,7 @@ function TableView({ artifact }: { artifact: StandardTableArtifact }) {
         <Table stickyHeader size="small" aria-label={artifact.title}>
           <TableHead>
             <TableRow>
+              {sourceLinks.size > 0 && <TableCell>Source</TableCell>}
               {visibleColumns.map((column) => (
                 <TableCell key={column.key} sortDirection={sortKey === column.key ? sortDirection : false}>
                   <TableSortLabel
@@ -186,19 +258,35 @@ function TableView({ artifact }: { artifact: StandardTableArtifact }) {
                   </TableSortLabel>
                 </TableCell>
               ))}
+              {evidence.size > 0 && <TableCell>Evidence</TableCell>}
             </TableRow>
           </TableHead>
           <TableBody>
-            {rows.map((row, rowIndex) => (
-              <TableRow key={rowIndex} hover>
+            {rows.slice(0, limit).map((row, rowIndex) => {
+              const ref = sourceLinks.get(row);
+              return <TableRow key={rowIndex} hover>
+                {sourceLinks.size > 0 && <TableCell>{ref?.file_id &&
+                  <Button size="small" href={buildFileRoute({ fileId: ref.file_id, page: ref.page,
+                    charStart: ref.char_start, charEnd: ref.char_end, segmentId: ref.segment_id })}
+                    target="_blank" rel="noopener">{ref.page ? `p. ${ref.page}` : "Open"}</Button>}</TableCell>}
                 {visibleColumns.map((column) => (
-                  <TableCell key={column.key}>{displayValue(row[column.key])}</TableCell>
+                  <TableCell key={column.key} sx={{ maxWidth: 420, overflowWrap: "anywhere" }}>
+                    {queryResult && row[column.key] === null ?
+                      <Typography component="span" variant="caption" color="text.secondary" fontStyle="italic">NULL</Typography>
+                      : Array.isArray(row[column.key]) ? (row[column.key] as unknown[]).map((value, index) =>
+                      <span key={index}>{index > 0 && " · "}{value === focus
+                        ? <mark>{displayValue(value)}</mark> : displayValue(value)}</span>) : displayValue(row[column.key])}
+                  </TableCell>
                 ))}
-              </TableRow>
-            ))}
+                {evidence.size > 0 && <TableCell>{evidence.has(row) &&
+                  <Button size="small" onClick={() => select({ numbers: evidence.get(row) ?? [], value: row.value })}>View rows</Button>}</TableCell>}
+              </TableRow>;
+            })}
           </TableBody>
         </Table>
+      {rows.length > limit && <MoreRows cursor={limit} load={() => setLimit(prev => prev + 100)}>Show more · {limit} of {rows.length}</MoreRows>}
       </TableContainer>
+      {source && selection && <EvidenceRows source={source} {...selection} close={() => select(undefined)} />}
     </Stack>
   );
 }
@@ -315,7 +403,7 @@ const artifactRenderers: Record<StandardEnrichmentArtifact["artifact_type"], (da
   wiki_markdown: data => <WikiView artifact={data as StandardWikiMarkdownArtifact} />,
 };
 
-export function EnrichmentArtifactView({ data, showTitle = true }: { data: unknown; showTitle?: boolean }) {
+export function EnrichmentArtifactView({ data, showTitle = true, source }: { data: unknown; showTitle?: boolean; source?: Evidence }) {
   if (data && typeof data === "object" && "artifact_type" in data && data.artifact_type === "scope_batch_run" && "run_id" in data && typeof data.run_id === "string") {
     return <ScopeBatchResults runId={data.run_id} taskId={"task_id" in data && typeof data.task_id === "string" ? data.task_id : undefined} title={"title" in data && typeof data.title === "string" ? data.title : "Whole-scope results"} progress={data as unknown as BatchProgress} />;
   }
@@ -336,7 +424,7 @@ export function EnrichmentArtifactView({ data, showTitle = true }: { data: unkno
       {"description" in data && data.description ? (
         <Typography color="text.secondary">{data.description}</Typography>
       ) : null}
-      {artifactRenderers[data.artifact_type](data)}
+      {source && data.artifact_type === "table" ? <TableView key={source.revision} artifact={data} source={source} /> : artifactRenderers[data.artifact_type](data)}
     </Stack>
   );
 }

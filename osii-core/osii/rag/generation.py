@@ -13,6 +13,7 @@ def run_chat_completion(
     scope: dict,
     history: list[dict],
     evidence: list[dict],
+    trace_stage=None,
 ) -> str:
     if provider == "extractive":
         useful = [item for item in evidence if (item.get("snippet") or "").strip()]
@@ -41,26 +42,32 @@ def run_chat_completion(
             ),
         },
     ]
-    return run_messages(provider=provider, settings=settings, model=model, messages=messages,
-                        max_tokens=settings.chat_max_tokens)
+    if trace_stage:
+        trace_stage.inputs.update(messages=messages, output_token_limit=settings.chat_max_tokens)
+    from osii.rag.prompts import check_abbreviations
+    answer = run_messages(provider=provider, settings=settings, model=model, messages=messages,
+                          max_tokens=settings.chat_max_tokens)
+    return check_abbreviations(answer, evidence)
 
 
 def run_messages(*, provider: str, settings: ChatSettings, model: str,
-                 messages: list[dict], max_tokens: int) -> str:
+                 messages: list[dict], max_tokens: int, schema: dict | None = None) -> str:
     """Generate a bounded Markdown artifact using the configured chat connection."""
     if provider == "ollama":
-        response = requests.post(
-            f"{settings.ollama_base_url}/api/chat",
-            json={
-                "model": model,
-                "stream": False,
-                "messages": messages,
-                "options": {"num_predict": max_tokens},
-            },
-            timeout=120,
-        )
-        response.raise_for_status()
-        return (response.json().get("message", {}).get("content") or "").strip() or "[EMPTY_MODEL_OUTPUT]"
+        from osii.processors.ollama_context import complete_document_chat, raise_for_context_overflow
+
+        def send(payload):
+            response = requests.post(f"{settings.ollama_base_url}/api/chat", json=payload, timeout=120)
+            raise_for_context_overflow(response)
+            response.raise_for_status()
+            return response.json()
+
+        result = complete_document_chat(send, {
+            "model": model, "stream": False, "messages": messages,
+            **({"format": schema} if schema else {}),
+            "options": {"num_predict": max_tokens, "temperature": 0.1},
+        })
+        return (result.get("message", {}).get("content") or "").strip() or "[EMPTY_MODEL_OUTPUT]"
 
     if provider != "openai":
         raise ValueError(f"Unsupported CHAT_PROVIDER: {provider}")
@@ -98,7 +105,7 @@ def complete_experiment_messages(*, provider: str, settings: ChatSettings, model
             raise RuntimeError("The configured chat endpoint failed; no fallback was attempted") from None
     if provider != "openai":
         raise ValueError("No experiment chat model is configured")
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "X-OSII-No-Retry": "1"}
     if settings.openai_compatible_api_key:
         headers["Authorization"] = f"Bearer {settings.openai_compatible_api_key}"
     try:

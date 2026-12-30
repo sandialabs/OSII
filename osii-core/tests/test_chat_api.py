@@ -24,13 +24,32 @@ def test_chat_api_falls_back_to_extractive(monkeypatch, client, temp_osii_root):
 
     response = client.post(
         "/api/chat",
-        json={"query": "What?", "scope": {"scope_type": "root"}},
+        json={"query": "What?", "scope": {"scope_type": "root"}, "include_trace": True},
     )
 
     assert response.status_code == 200
     assert response.json()["provider"] == "extractive"
     assert response.json()["fallback_used"] is True
     assert response.json()["retrieval_mode"] == "lexical"
+    trace = response.json()["agent_trace"]
+    assert trace["chat_calls"] == 1
+    assert [s["status"] for s in trace["stages"] if s["kind"] == "generation"] == ["error", "completed"]
+    assert trace["stages"][1]["items"][0]["text"] == "grounded evidence"
+
+
+def test_strategy_guide_covers_every_profile_and_opens_its_source(client):
+    catalog = client.get("/api/chat/profiles").json()
+    assert {guide["id"] for guide in catalog["guides"]} == {
+        "default", *(profile["id"] for profile in catalog["profiles"]),
+    }
+    sources = {source["id"]: source["path"] for guide in catalog["guides"] for source in guide["sources"]}
+    for source_id, path in sources.items():
+        result = client.get(f"/api/chat/strategy-source/{source_id}")
+        assert result.status_code == 200
+        body = result.json()
+        assert body["path"] == path
+        assert body["source"].splitlines()[body["line"] - 1].lstrip().startswith(("def ", "PROFILES ="))
+    assert client.get("/api/chat/strategy-source/config").status_code == 404
 
 
 def test_saved_openai_provider_uses_bundled_model_bridge(monkeypatch, temp_osii_root):

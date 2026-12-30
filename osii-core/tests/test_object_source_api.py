@@ -1,3 +1,34 @@
+def test_source_read_denied_before_first_byte_can_be_retried(client, monkeypatch, tmp_path):
+    import anyio
+    from osii.api import objects_routes
+
+    source = tmp_path / "private.pdf"
+    source.write_bytes(b"%PDF-1.4 example")
+    monkeypatch.setattr(objects_routes, "_source_path", lambda request, file_id: source)
+    url = "/api/objects/example/source"
+    byte_range = {"Range": "bytes=0-7"}
+    original_open = anyio.open_file
+
+    async def deny_read(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError(str(path))
+        return await original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as denied:
+        denied.setattr(anyio, "open_file", deny_read)
+        for headers in ({}, byte_range):
+            response = client.get(url, headers=headers)
+            assert response.status_code == 403
+            assert response.json() == {"error": "permission denied reading original file"}
+            assert response.headers["cache-control"] == "no-store"
+            assert "content-range" not in response.headers
+
+    retried = client.get(url, headers=byte_range)
+    assert retried.status_code == 206
+    assert retried.content == b"%PDF-1.4"
+    assert retried.headers["content-range"] == f"bytes 0-7/{source.stat().st_size}"
+
+
 def test_get_object_source_route(client, temp_data_root, temp_osii_root):
     from osii.extraction.common import init_doc_context
     from osii.domain.storage.objects import write_meta_toml

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, FileResponse, JSONResponse
+from starlette.types import Message, Receive, Scope, Send
 
 from osii.domain.artifacts.artifact_staleness import (
     get_artifact_staleness,
@@ -179,7 +180,42 @@ def get_object_thumbnail(request: Request, file_id: str):
     return Response(image, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
 
 
-@router.get("/{file_id}/source", responses={404: {"description": "Original file unavailable"}})
+class _OriginalFileResponse(FileResponse):
+    """Wait for the first read before committing a successful download or range."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # FileResponse emits headers before opening the file. A folder can allow
+        # stat but deny reads, leaving the browser with a truncated 200 or 206.
+        pending: Message | None = None
+        started = False
+
+        async def send_after_read(message: Message) -> None:
+            nonlocal pending, started
+            if message["type"] == "http.response.start":
+                pending = message
+                return
+            if pending is not None:
+                started = True
+                await send(pending)
+                pending = None
+            await send(message)
+
+        try:
+            await super().__call__(scope, receive, send_after_read)
+        except PermissionError:
+            if started:
+                raise
+            await JSONResponse(
+                status_code=403,
+                content={"error": "permission denied reading original file"},
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+
+
+@router.get("/{file_id}/source", responses={
+    403: {"description": "Permission denied reading original file"},
+    404: {"description": "Original file unavailable"},
+})
 def get_object_source(request: Request, file_id: str):
     source_path = _source_path(request, file_id)
     if source_path is None:
@@ -189,7 +225,7 @@ def get_object_source(request: Request, file_id: str):
             headers={"Cache-Control": "no-store"},
         )
 
-    return FileResponse(source_path)
+    return _OriginalFileResponse(source_path)
 
 
 @router.get("/{file_id}/texts/edited")

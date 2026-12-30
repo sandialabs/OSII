@@ -23,7 +23,7 @@ def home_state(
         "No document text yet"
         if not has_text
         else (
-            "Configure an AI model in Setup"
+            "Connect a chat model"
             if can_setup
             else "Ask your administrator to configure an AI model"
         )

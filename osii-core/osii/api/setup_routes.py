@@ -10,6 +10,7 @@ import requests
 
 from osii.api.model_provider_routes import _load, _public, _with_runtime_defaults
 from osii.domain.processing.capability_readiness import intake_capability_readiness
+from osii.domain.processor_models import processor_models
 from osii.configuration import configuration_status
 from osii.domain.processing.source_access import source_access_summary
 
@@ -101,9 +102,9 @@ def _selected_method(readiness: dict[str, Any], kind: str) -> dict[str, Any]:
             if not item.get("available") and kind == "embedder":
                 return {
                     "id": "bm25",
-                    "display_name": "Off — BM25 search remains available",
+                    "display_name": "Off — keyword search remains available",
                     "available": False,
-                    "description": "Connect an embedding model for semantic search. BM25 remains the keyword-search fallback.",
+                    "description": "Connect an embedding model for AI-powered search. Keyword search is always available.",
                     "model": None,
                 }
             return {
@@ -116,7 +117,7 @@ def _selected_method(readiness: dict[str, Any], kind: str) -> dict[str, Any]:
     labels = {
         "extractor": "Python PDF and Office text extractor",
         "synthesizer": "Source excerpt preview — no AI",
-        "embedder": "Off — BM25 search remains available",
+        "embedder": "Off — keyword search remains available",
         "enricher": "Statistics and keywords",
     }
     return {
@@ -129,14 +130,15 @@ def _selected_method(readiness: dict[str, Any], kind: str) -> dict[str, Any]:
 
 
 @router.get("/setup")
-def setup_summary(request: Request):
+def setup_summary(request: Request, include_source: bool = True):
     osii_root = request.app.state.osii_root.resolve()
     readiness_provider=getattr(request.app.state,"intake_readiness",None)
     readiness = readiness_provider(request) if readiness_provider else intake_capability_readiness(osii_root)
-    readiness["source"] = source_access_summary(
-        request.app.state.shared_volume_root, osii_root,
-        configured_kind=getattr(request.app.state, "source_kind", "auto"),
-    )
+    if include_source:
+        readiness["source"] = source_access_summary(
+            request.app.state.shared_volume_root, osii_root,
+            configured_kind=getattr(request.app.state, "source_kind", "auto"),
+        )
     service_control_available, services = _services()
     if not service_control_available:
         services = _health_only_services(readiness)
@@ -146,7 +148,9 @@ def setup_summary(request: Request):
     )
     providers = [_public(item) for item in records]
     extraction_ready = any(item.get("available") for item in readiness["extractors"])
-    embedding = next((item for item in readiness["embedders"] if item.get("id") == readiness["defaults"].get("embedder")), None)
+    selected = readiness["defaults"].get("embedder")
+    embedding = next((item for item in readiness["embedders"]
+                      if item.get("id") == selected or selected in (item.get("aliases") or [])), None)
     embedding_ready = bool(embedding and embedding.get("available") and not embedding.get("lexical") and embedding.get("id") != "local.hashing")
     ai_ready = embedding_ready and bool(readiness.get("language_model", {}).get("available"))
     if not extraction_ready:
@@ -160,7 +164,7 @@ def setup_summary(request: Request):
         headline = "Ready for semantic search. AI chat is optional."
     else:
         overall = "ready_optional"
-        headline = "Complete model setup for semantic search and AI chat"
+        headline = "Complete model setup for AI-powered search and AI chat"
     return {
         "overall_status": overall,
         "headline": headline,
@@ -171,6 +175,7 @@ def setup_summary(request: Request):
             for kind in ("extractor", "synthesizer", "embedder", "enricher")
         },
         "providers": providers,
+        "processor_models": processor_models(osii_root, readiness),
         "services": services,
         "service_control_available": service_control_available,
         "configuration": configuration_status(),
@@ -181,6 +186,21 @@ def setup_summary(request: Request):
 @router.get("/services")
 def list_services():
     return _supervisor_request("GET", "/services")
+
+
+@router.post("/services/{service_id}/test")
+def check_service(service_id: str):
+    """Probe only endpoints registered by the local service supervisor."""
+    services = list_services().get("services", [])
+    service = next((row for row in services if row["id"] == service_id), None)
+    if not service or not service.get("url"):
+        raise HTTPException(404, "Unknown service endpoint")
+    url = service["url"].rstrip("/") + "/" + (service.get("health_path") or "/health").lstrip("/")
+    try:
+        response = requests.get(url, timeout=5, allow_redirects=False)
+        return {"ok": 200 <= response.status_code < 300, "detail": f"HTTP {response.status_code}"}
+    except requests.RequestException as exc:
+        return {"ok": False, "detail": str(exc)}
 
 
 @router.post("/services/{service_id}/{action}")

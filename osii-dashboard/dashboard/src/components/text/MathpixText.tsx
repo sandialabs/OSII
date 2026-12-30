@@ -1,3 +1,4 @@
+import { MoreRows } from "../MoreRows";
 import { useEffect, useState } from "react";
 import { Alert, Box, Button, ButtonGroup, Stack } from "@mui/material";
 import DOMPurify from "dompurify";
@@ -14,18 +15,38 @@ export function MathpixText({
   mode?: "rendered" | "plain";
 }) {
   const [view, setView] = useState<"rendered" | "plain">("rendered");
-  const [page, setPage] = useState(0);
-  const pageSize = 40_000;
-  const count = Math.max(1, Math.ceil(text.length / pageSize));
-  const currentPage = Math.min(page, count - 1);
-  const visibleText = text.slice(
-    currentPage * pageSize,
-    (currentPage + 1) * pageSize,
+  const selected = mode ?? view;
+  const [limit, setLimit] = useState(1);
+  const size = 40_000;
+  useEffect(() => setLimit(1), [text]);
+  return (
+    <Stack spacing={1} sx={{ minWidth: 0 }}>
+      {controls ? (
+        <ButtonGroup size="small" aria-label="Text format">
+          <Button
+            variant={selected === "rendered" ? "contained" : "outlined"}
+            onClick={() => setView("rendered")}
+          >
+            Markdown
+          </Button>
+          <Button
+            variant={selected === "plain" ? "contained" : "outlined"}
+            onClick={() => setView("plain")}
+          >
+            Plain text
+          </Button>
+        </ButtonGroup>
+      ) : null}
+      {Array.from({ length: Math.min(limit, Math.ceil(text.length / size)) }, (_, index) =>
+        <TextSection key={index} visibleText={text.slice(index * size, (index + 1) * size)} selected={selected} />)}
+      {limit * size < text.length && <MoreRows cursor={limit} load={() => setLimit(limit + 1)} />}
+    </Stack>
   );
-  useEffect(() => setPage(0), [text]);
+}
+
+function TextSection({ visibleText, selected }: { visibleText: string; selected: "plain" | "rendered" }) {
   const [html, setHtml] = useState("");
   const [error, setError] = useState(false);
-  const selected = mode ?? view;
   useEffect(() => {
     const controller = new AbortController();
     if (selected !== "rendered") return;
@@ -58,44 +79,7 @@ export function MathpixText({
     return () => controller.abort();
   }, [visibleText, selected]);
   return (
-    <Stack spacing={1} sx={{ minWidth: 0 }}>
-      {controls ? (
-        <ButtonGroup size="small" aria-label="Text format">
-          <Button
-            variant={selected === "rendered" ? "contained" : "outlined"}
-            onClick={() => setView("rendered")}
-          >
-            Markdown
-          </Button>
-          <Button
-            variant={selected === "plain" ? "contained" : "outlined"}
-            onClick={() => setView("plain")}
-          >
-            Plain text
-          </Button>
-        </ButtonGroup>
-      ) : null}
-      {count > 1 ? (
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Button
-            size="small"
-            disabled={currentPage === 0}
-            onClick={() => setPage(currentPage - 1)}
-          >
-            Previous section
-          </Button>
-          <Box>
-            Section {currentPage + 1} / {count}
-          </Box>
-          <Button
-            size="small"
-            disabled={currentPage + 1 === count}
-            onClick={() => setPage(currentPage + 1)}
-          >
-            Next section
-          </Button>
-        </Stack>
-      ) : null}
+    <Box>
       {error ? (
         <Alert severity="info">
           Markup could not be rendered. The original text is shown.
@@ -133,6 +117,6 @@ export function MathpixText({
           dangerouslySetInnerHTML={{ __html: html }}
         />
       )}
-    </Stack>
+    </Box>
   );
 }

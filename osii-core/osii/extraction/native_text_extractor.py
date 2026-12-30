@@ -133,7 +133,7 @@ class NativeTextExtractor(BaseExtractor):
             raise RuntimeError(
                 f"The host-native extractor does not support '{suffix or 'files without an extension'}'. "
                 "Exclude that file type during development or select a compatible extractor "
-                "from Setup to test that extraction path."
+                "in Advanced intake to test that extraction path."
             )
 
         return [

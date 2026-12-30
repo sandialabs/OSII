@@ -337,6 +337,23 @@ embedded file properties and saved suggestions. Unchanged suggestions keep their
 attribution when a metadata form is saved. Document type labels group case-insensitively. Analysis reads the saved store without opening originals or
 calling AI models.
 
+When `library_metadata.review_available` is true, the local sidecar API supports
+reviewing and refreshing inferred fields. All author names follow the same
+source precedence, including suggestions without a supporting quote.
+Intake excludes OSII storage and sidecars by path, independently of author names.
+
+- `GET /api/scopes/metadata-review?field=author` returns up to 100 suggestions
+  with the file path, processor, recorded model, quote, qualifier and a
+  revision for eligible files. Set `label` to inspect a grouped value across
+  all sources. Optional filters are `model` (processor ID when the model is unknown), `only=unquoted|all`
+  and a zero-based `offset`. The response includes chat model choices.
+- `POST /api/scopes/metadata-review/queue` accepts `field`, a chat connection
+  ID in `model`, and a `selected` map of 1–100 file IDs to preview revisions.
+  The server rechecks membership and revisions before submitting each
+  `core.document-metadata` job. Inspect both `queued` (file and run IDs) and
+  `failed` (file ID and reason). The field selects the review group. Each job
+  refreshes the full suggestion record and preserves saved manual edits.
+
 Extractor responses can include literal embedded title and author under
 `document_metadata.file_properties` as strings. Reserve this namespace for
 properties read from the file format itself. Model guesses belong in the

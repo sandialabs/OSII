@@ -18,10 +18,7 @@ function PreviewThumb({
   file: ObjectSummary;
 }) {
   const filename = file.filename ?? file.file_id;
-  const lower = filename.toLowerCase();
-  const isPdf = lower.endsWith(".pdf");
-  const sourceUrl = isPdf ? getObjectSourceUrl(file.file_id) : null;
-  const { thumbnailUrl } = usePdfThumbnail(sourceUrl, Boolean(sourceUrl));
+  const { thumbnailUrl } = usePdfThumbnail(getObjectSourceUrl(file.file_id));
 
   if (thumbnailUrl) {
     return (
@@ -55,11 +52,7 @@ function PreviewThumb({
         flexShrink: 0,
       }}
     >
-      {isPdf ? (
-        <PictureAsPdfOutlinedIcon color="error" fontSize="small" />
-      ) : (
-        <DescriptionOutlinedIcon color="action" fontSize="small" />
-      )}
+      <PictureAsPdfOutlinedIcon titleAccess={filename} color="error" fontSize="small" />
     </Box>
   );
 }
@@ -70,12 +63,16 @@ export function CollectionPreviewStrip({
 }: CollectionPreviewStripProps) {
   const remainder = Math.max(totalCount - files.length, 0);
 
-  if (files.length === 0) {
-    return (
-      <Typography variant="body2" color="text.secondary">
-        No files in this collection yet.
-      </Typography>
-    );
+  if (!files.length) return null;
+  if (!files.every(file => file.filename?.toLowerCase().endsWith(".pdf"))) {
+    return <Stack spacing={0.25}>
+      {files.slice(0, 3).map(file => <Stack key={file.file_id} direction="row" alignItems="center" gap={0.75}>
+        <DescriptionOutlinedIcon color="action" sx={{ fontSize: 15 }} />
+        <Typography variant="caption" noWrap title={file.source_relpath ?? file.filename ?? undefined}>
+          {file.filename ?? file.source_relpath}
+        </Typography>
+      </Stack>)}
+    </Stack>;
   }
 
   return (
@@ -86,7 +83,7 @@ export function CollectionPreviewStrip({
         ))}
 
         {remainder > 0 ? (
-          <Chip label={`+${remainder} more`} size="small" variant="outlined" />
+          <Chip label={`+${remainder.toLocaleString()}`} size="small" variant="outlined" />
         ) : null}
       </Stack>
     </Stack>

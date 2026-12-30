@@ -87,6 +87,14 @@ def run_role(role: str) -> None:
         from osii.worker import main as worker_main
         worker_main()
         return
+    if role == "inventory":
+        from osii.volume.worker import main as inventory_main
+        inventory_main(desktop_root=os.environ["OSII_SOURCE_DIR"])
+        return
+    if role == "example":
+        from .example import prepare_example
+        prepare_example(Path(os.environ["OSII_DESKTOP_DATA_DIR"]))
+        return
     if "socket_share" in bootstrap:
         sock = socket.fromshare(base64.b64decode(bootstrap["socket_share"]))
     else:
@@ -120,7 +128,7 @@ def main() -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     from .supervisor import SERVICES
     parser = argparse.ArgumentParser(description="OSII packaged runtime")
-    parser.add_argument("role", choices=["self-test", "supervisor", "api", "worker", *SERVICES])
+    parser.add_argument("role", choices=["self-test", "supervisor", "api", "worker", "inventory", "example", *SERVICES])
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--fixture-dir", type=Path, help="Self-test only: write a temporary OCR interruption fixture")
     args = parser.parse_args()

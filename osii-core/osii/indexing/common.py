@@ -15,6 +15,7 @@ import tomli_w
 from typing import Any
 
 from osii.model_clients import create_embedding_client
+from osii.openai_transport import ModelRequestLimit
 
 from osii.domain.storage.store import (
     embeddings_chunks_manifest_path,
@@ -233,6 +234,8 @@ def _embed_batch(client: Any, model: str, batch: list[str], retries: int = 3):
     for attempt in range(retries):
         try:
             return client.embed(model=model, texts=batch)
+        except ModelRequestLimit:
+            raise
         except Exception as exc:
             last_exc = exc
             # Processor API preserves provider context errors. A retry cannot
@@ -571,7 +574,7 @@ def _embed_collection_resumable(
                 final_rows.append(row)
             success_since_checkpoint += len(batch_items)
         except Exception as batch_exc:
-            if isinstance(batch_exc, IncompatibleIndexError):
+            if isinstance(batch_exc, (IncompatibleIndexError, ModelRequestLimit)):
                 raise
             # One over-limit or malformed item can reject a provider's whole
             # batch. Isolate the inputs and retain the established truncation
@@ -607,7 +610,7 @@ def _embed_collection_resumable(
                         success_since_checkpoint += 1
                         break
                     except Exception as exc:
-                        if isinstance(exc, IncompatibleIndexError):
+                        if isinstance(exc, (IncompatibleIndexError, ModelRequestLimit)):
                             raise
                         last_exc = exc
                         if not is_context_length_error(exc):

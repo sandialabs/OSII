@@ -22,6 +22,7 @@ from osii.domain.processing.capability_readiness import intake_capability_readin
 from osii.domain.processing.reconcile import reconcile_osii_with_source
 from osii.domain.processing.reconcile_apply import apply_source_path_reconciliation
 from osii.domain.processing.pathing import display_rel, path_within
+from osii.domain.file_visibility import EXCLUDED_MESSAGE, excluded_source, managed_roots, system_file
 from osii.domain.processing.source_access import resolve_intake_path, source_access_summary
 from osii.domain.catalog_db import rebuild_catalog
 
@@ -60,13 +61,16 @@ def _safe_upload_name(filename: str | None) -> str:
 
 def resolve_requested_path(request: Request, raw: str | None) -> Path:
     try:
-        return resolve_intake_path(
+        path = resolve_intake_path(
             raw,
             request.app.state.shared_volume_root,
             request.app.state.upload_originals_root,
             filesystem_mode=getattr(request.app.state, "filesystem_mode", "local"),
             host_root=getattr(request.app.state, "shared_volume_host_path", ""),
         )
+        if excluded_source(path, managed_roots(request.app.state.osii_root)):
+            raise HTTPException(422, EXCLUDED_MESSAGE)
+        return path
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -75,13 +79,24 @@ def resolve_requested_path(request: Request, raw: str | None) -> Path:
         raise HTTPException(status_code=422, detail=f"Cannot open this location: {path_length_help(exc) or exc}") from exc
 
 
-def folder_tree(request: Request, raw: str) -> tuple[Path, tuple[Path, ...]]:
-    from osii.configuration import config_directory
+def require_library_source(request: Request, path: Path) -> None:
+    """Check resolved originals for new local intake. Browsing to create a library stays unrestricted."""
+    if not request.scope.get("library_id"):
+        return
+    state = request.app.state
+    if path.is_relative_to(state.shared_volume_root):
+        return
+    if path.is_relative_to(state.upload_originals_root) and filesystem_path(path).is_file():
+        return
+    raise HTTPException(422, "Choose files inside the open library folder. For another folder, open or add a library in Libraries.")
 
+
+def folder_tree(request: Request, raw: str) -> tuple[Path, tuple[Path, ...]]:
     if not isinstance(raw, str) or not raw.strip():
         raise HTTPException(422, "Choose a folder for this Intake run.")
     path = resolve_requested_path(request, raw)
-    managed = (request.app.state.osii_root, config_directory())
+    require_library_source(request, path)
+    managed = managed_roots(request.app.state.osii_root)
     if not filesystem_path(path).is_dir() or any(path.is_relative_to(root) for root in managed):
         raise HTTPException(422, "Choose a document folder outside OSII's application data and settings.")
     return path, managed
@@ -188,6 +203,7 @@ async def browse_page(
             getattr(request.app.state, "filesystem_mode", "local"),
             getattr(request.app.state, "shared_volume_host_path", ""),
             show_hidden,
+            managed_roots(request.app.state.osii_root),
         )
         result = await browsers.page(token, limit, request.is_disconnected)
     except KeyError as exc:
@@ -234,7 +250,10 @@ def browse(
     exclude_list = parse_patterns(exclude_patterns)
     processed_relpaths = processed_source_relpaths(osii_root)
 
+    managed = managed_roots(osii_root)
     for child in children:
+        if system_file(child.name) or display_path(child) in managed:
+            continue
         if not show_hidden and child.name.startswith("."):
             continue
 
@@ -349,6 +368,7 @@ def resolve_queue(request: Request, payload: dict):
     queue_items = []
     for raw in queue_paths:
         p = resolve_requested_path(request, raw)
+        require_library_source(request, p)
         if filesystem_path(p).exists():
             queue_items.append(
                 {
@@ -371,13 +391,13 @@ def resolve_queue(request: Request, payload: dict):
             shared_root=shared_root,
             upload_root=upload_root,
             excluded_paths=payload.get("excluded_paths", []),
-            follow_file_links=not skipped_roots,
-            skipped_roots=skipped_roots,
+            follow_file_links=not skipped_roots and not request.scope.get("library_id"),
+            skipped_roots=skipped_roots or managed_roots(request.app.state.osii_root),
         )
     except OSError as exc:
         raise HTTPException(status_code=503, detail=(
             f"Could not finish listing this folder ({type(exc).__name__}). "
-            "Check share access or choose individual files using Browse files."
+            "Check share access or choose individual files."
         )) from exc
     if getattr(request.app.state, "filesystem_mode", "local") == "mounted":
         for file in preview["available_files"]:
@@ -422,6 +442,9 @@ async def upload_files(
     filesystem_path(upload_root).mkdir(parents=True, exist_ok=True)
     uploaded = []
 
+    # Check original names before sanitization and the unique storage prefix.
+    if any(excluded_source(upload.filename or "") or system_file(_safe_upload_name(upload.filename)) for upload in files):
+        raise HTTPException(422, EXCLUDED_MESSAGE)
     for upload in files:
         safe_name = _safe_upload_name(upload.filename)
         target = upload_root / f"{uuid.uuid4().hex[:12]}-{safe_name}"
@@ -465,6 +488,10 @@ async def upload_files(
 @router.post("/intake/preflight")
 def test_intake_processors(request: Request, payload: dict):
     """Explicit tiny operation tests; no corpus reads or canonical writes."""
+    return _test_intake_processors(request, payload, {})
+
+
+def _test_intake_processors(request: Request, payload: dict, extractor_settings: dict):
     import base64
     import pymupdf
     from osii.processor_sdk import (
@@ -475,6 +502,8 @@ def test_intake_processors(request: Request, payload: dict):
     from osii.processors.remote import resolve_remote_processor, _model_context, _revoke_model_context
     from osii.domain.processor_settings import merged_processor_settings
     from osii.domain.processing.capability_readiness import embedding_readiness
+    from osii.domain.processing.processor_actions import enricher_action, validate_file_method
+    from osii.processor_sdk import processor_operation
 
     targets = payload.get("processors", [])
     supported_kinds = {"extractor", "synthesizer", "enricher", "embedder"}
@@ -490,8 +519,39 @@ def test_intake_processors(request: Request, payload: dict):
         context = None
         endpoint = None
         remote_environment = None
+        metadata = {"kind": kind}
         try:
+            if kind == "enricher":
+                from osii.enrichment.registry import local_enrichers
+                from osii.domain.processing.table_analysis import sample_table_request
+
+                local = next((item for item in local_enrichers() if item.name == name), None)
+                if local:
+                    descriptor = local.describe()
+                    metadata.update(operation=processor_operation(descriptor, kind).value, action=enricher_action(descriptor))
+                    if target.get("per_file"):
+                        validate_file_method(descriptor, kind)
+                    if descriptor.get("input_product") == "table":
+                        local.enrich(sample_table_request(descriptor, f"preflight-{uuid.uuid4()}"))
+                        detail = "Sample table passed"
+                    else:
+                        # Compatibility processors use sidecars instead of a remote API.
+                        from tempfile import TemporaryDirectory
+                        from osii.domain.storage.objects import write_text_file
+                        with TemporaryDirectory() as directory:
+                            sample = Path(directory).resolve()
+                            write_text_file(sample, "sample", "OSII sample document about local data.")
+                            local.enrich(osii_store=sample, scope={"scope_type": "object", "file_id": "sample"},
+                                         enricher_config=merged_processor_settings(root, name, None))
+                        detail = "Tiny operation passed"
+                    results.append({**metadata, "processor": name, "ok": True, "detail": detail})
+                    continue
             descriptor = resolve_remote_processor(name, kind)
+            metadata["operation"] = processor_operation(descriptor, kind).value
+            if kind == "enricher":
+                metadata["action"] = enricher_action(descriptor)
+            if target.get("per_file"):
+                validate_file_method(descriptor, kind)
             endpoint = descriptor["base_url"]
             client = ProcessorClient(endpoint, timeout=120)
             try:
@@ -501,6 +561,13 @@ def test_intake_processors(request: Request, payload: dict):
             request_id = f"preflight-{uuid.uuid4()}"
             context = _model_context(processor_name=name, descriptor=descriptor, request_id=request_id, osii_root=root)
             config = merged_processor_settings(root, name, {})
+            schema = descriptor.get("config_schema") or {}
+            for key in schema.get("required", []):
+                examples = schema.get("properties", {}).get(key, {}).get("examples")
+                if examples and key not in config:
+                    config[key] = examples[0]
+            if kind == "extractor":
+                config.update(extractor_settings.get(name, {}))
             if kind == "extractor":
                 extensions = descriptor.get("capabilities", {}).get("file_extensions", [])
                 allowed = target.get("extensions") or ["*"]
@@ -514,7 +581,7 @@ def test_intake_processors(request: Request, payload: dict):
                     extension = next((ext for ext in (".pdf", ".txt", ".csv", ".png")
                                       if ext in extensions or "*" in extensions), None)
                 if extension is None:
-                    results.append({"processor": name, "endpoint": endpoint, "ok": None, "detail": "No supported synthetic input for this extractor; no operation was tested", "runtime": remote_environment})
+                    results.append({**metadata, "processor": name, "endpoint": endpoint, "ok": None, "detail": "No supported synthetic input for this extractor; no operation was tested", "runtime": remote_environment})
                     continue
                 media_type = {".pdf": "application/pdf", ".txt": "text/plain", ".csv": "text/csv", ".png": "image/png"}[extension]
                 if extension in {".pdf", ".png"}:
@@ -548,21 +615,24 @@ def test_intake_processors(request: Request, payload: dict):
                     config=config, model_context=context))
                 if not response.vectors:
                     raise ValueError("Embedder returned no vector for the test document")
+            elif kind == "enricher" and descriptor.get("input_product") == "table":
+                client.enrich(sample_table_request(descriptor, request_id, config, context))
             else:
                 operation = client.synthesize if kind == "synthesizer" else client.enrich
                 model = SynthesisRequest if kind == "synthesizer" else EnrichmentRequest
+                scopes = descriptor.get("capabilities", {}).get("scope_types") or ["object"]
                 operation(model(request_id=request_id,
-                    scope=ScopeInput(scope_type="object", scope_id=request_id,
-                        documents=[DocumentInput(filename="osii-test.txt", text="OSII endpoint test document.")]),
+                    scope=ScopeInput(scope_type="object" if "object" in scopes else scopes[0], scope_id=request_id,
+                        documents=[DocumentInput(file_id="sample", filename="osii-test.txt", text="OSII endpoint test document.")]),
                     config=config, model_context=context))
-            results.append({"processor": name, "endpoint": endpoint, "ok": True, "detail": "Tiny operation passed", "runtime": remote_environment})
+            results.append({**metadata, "processor": name, "endpoint": endpoint, "ok": True, "detail": "Tiny operation passed", "runtime": remote_environment})
         except Exception as exc:
-            results.append({"processor": name, "ok": False, "diagnostics": failure(exc, processor=name, phase="preflight", endpoint=endpoint), "runtime": remote_environment})
+            results.append({**metadata, "processor": name, "ok": False, "diagnostics": failure(exc, processor=name, phase="preflight", endpoint=endpoint), "runtime": remote_environment})
         finally:
             _revoke_model_context(context)
     if payload.get("embed"):
         result = embedding_readiness(root)
-        results.append({"processor": "Selected embedding model", "ok": bool(result.get("available")), "detail": result.get("detail"), "result": result})
+        results.append({"kind": "embedder", "operation": "embedding", "processor": "Selected embedding model", "ok": bool(result.get("available")), "detail": result.get("detail"), "result": result})
     return {"results": results, "tested_at": __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat()}
 
 
@@ -609,12 +679,43 @@ def save_processing_flow(request: Request, flow_id: str, payload: dict):
         validate_chunking_settings("sentence_window", size, overlap)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    for key in ("synthesizer_name", "enricher_name"):
-        if key in payload and (not isinstance(payload[key], str) or not payload[key].strip()):
-            raise HTTPException(422, "Select a synthesizer and enricher for all processes")
+    from osii.configuration import configured_tools
+    from osii.domain.processing.processor_actions import builtin_enrichers, enricher_details, validate_file_method
+    from osii.api.processor_admin_routes import _cached_descriptor
+
+    flags = ("run_synthesis", "run_enrichment", "build_embeddings")
+    if any(key in payload and not isinstance(payload[key], bool) for key in flags):
+        raise HTTPException(422, "Each processing step must be on or off.")
+    builtins = builtin_enrichers()
+    tools = configured_tools(request.app.state.osii_root)
+    details = {}
+    for kind, enabled in (("synthesizer", "run_synthesis"), ("enricher", "run_enrichment")):
+        key = kind + "_name"
+        if key not in payload:
+            continue
+        selected = payload[key]
+        if not isinstance(selected, str) or not selected.strip():
+            raise HTTPException(422, f"Select a {kind} for this step.")
+        if not payload.get(enabled, True):
+            continue
+        descriptor = builtins.get(selected)
+        if descriptor is None:
+            for alias, tool in tools.items():
+                if isinstance(tool, dict) and selected in (alias, tool.get("processor_id"), *(tool.get("aliases") or [])):
+                    endpoint = tool.get("runtime", {}).get("endpoint")
+                    descriptor = (_cached_descriptor(endpoint.rstrip("/")) if endpoint else {}) or tool
+                    break
+        if descriptor:
+            try:
+                validate_file_method(descriptor, kind)
+                if kind == "enricher" and descriptor.get("operation"):
+                    details = enricher_details(descriptor)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
     settings = load_tools_config()
     settings.setdefault("processing_flows", {})[flow_id] = {key: payload[key] for key in (
-        "name", "description", "routes", "synthesizer_name", "enricher_name", "chunk_size", "chunk_overlap") if key in payload}
+        "name", "description", "routes", "synthesizer_name", "enricher_name", *flags, "chunk_size", "chunk_overlap") if key in payload}
+    settings["processing_flows"][flow_id].update(details)
     settings.get("processing_flow_tests", {}).pop(flow_id, None)
     save_tools_config(settings)
     return {"flow": get_flow(request.app.state.osii_root.resolve(), flow_id), "warnings": warnings}
@@ -634,17 +735,24 @@ def test_processing_flow(request: Request, flow_id: str):
     for route in flow["routes"]:
         attempts = []
         for name in [route["extractor"], *route.get("fallbacks", [])]:
-            report = test_intake_processors(request, {"processors": [{"name": name, "kind": "extractor",
-                                                                        "extensions": route["extensions"]}], "sample": "nist-cloud-definition"})
+            report = _test_intake_processors(
+                request,
+                {"processors": [{"name": name, "kind": "extractor", "extensions": route["extensions"]}],
+                 "sample": "nist-cloud-definition"},
+                flow.get("extractor_settings", {}),
+            )
             attempts.extend(report["results"])
-        results.append({"step": "extract", "route": route["name"], "extensions": route["extensions"],
+        results.append({"step": "extract", "kind": "extractor", "operation": "extraction", "route": route["name"], "extensions": route["extensions"],
                         "ok": any(item["ok"] is True for item in attempts), "attempts": attempts})
-    for kind, name in (("synthesizer", flow["synthesizer_name"]), ("enricher", flow["enricher_name"])):
-        report = test_intake_processors(request, {"processors": [{"name": name, "kind": kind}]})
-        results.extend({**item, "step": "synthesize" if kind == "synthesizer" else "enrich"} for item in report["results"])
-    if flow.get("build_embeddings", True):
-        embedding_report = test_intake_processors(request, {"embed": True})
-        results.extend({**item, "step": "embed"} for item in embedding_report["results"])
+    for kind, step, flag in (("synthesizer", "synthesize", "run_synthesis"), ("enricher", "enrich", "run_enrichment")):
+        if not flow[flag]:
+            continue
+        name = flow[kind + "_name"]
+        report = _test_intake_processors(request, {"processors": [{"name": name, "kind": kind, "per_file": True}]}, {})
+        results.extend({**item, "step": step} for item in report["results"])
+    if flow["build_embeddings"]:
+        report = _test_intake_processors(request, {"embed": True}, {})
+        results.extend({**item, "step": "embed"} for item in report["results"])
     report = {"fingerprint": flow["fingerprint"], "tested_at": datetime.now(UTC).isoformat(),
               "sample": "NIST cloud-computing definition (PDF page 6) and tiny text samples", "ok": all(item["ok"] is True for item in results), "results": results}
     settings = load_tools_config()

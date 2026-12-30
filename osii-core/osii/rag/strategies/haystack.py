@@ -4,7 +4,7 @@ No document store, tools, model SDK, or corpus is created by this module.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from itertools import islice
 from contextlib import nullcontext
 import os
@@ -75,10 +75,12 @@ class _Retrieve:
             if previous is not None:
                 if previous != evidence:
                     raise StrategyError("An evidence ID changed within this experiment")
-                excluded.append({"id": evidence.id, "reason": "already in context"})
+                if self.trace:
+                    excluded.append({**asdict(evidence), "reason": "already in context"})
                 continue
             if len(state.evidence) >= state.limits.max_evidence or len(evidence.text) > remaining:
-                excluded.append({"id": evidence.id, "reason": "context count or character budget"})
+                if self.trace:
+                    excluded.append({**asdict(evidence), "reason": "context count or character budget"})
                 continue  # Keep original text and offsets intact; never silently truncate evidence.
             state.evidence[evidence.id] = evidence
             remaining -= len(evidence.text)
@@ -86,7 +88,6 @@ class _Retrieve:
         with (self.trace.span("context_selection", "Assemble accumulated context", query=query,
                 input_count=len(retrieved), character_limit=state.limits.max_context_chars) if self.trace else nullcontext()) as stage:
             if stage:
-                from dataclasses import asdict
                 stage.items = [asdict(item) for item in state.evidence.values()]
                 stage.excluded = excluded
                 stage.outputs.update(output_count=len(state.evidence), characters=sum(len(item.text) for item in state.evidence.values()), added_ids=added)

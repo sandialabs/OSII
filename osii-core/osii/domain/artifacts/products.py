@@ -316,6 +316,14 @@ def _commit(root: Path, path: Path, manifest: dict, *, write_compatibility: bool
             raise
 
 
+def check_input_product(root: Path, scope: dict, selection: dict) -> dict:
+    path = product_path(root, scope, selection["filename"])
+    current = read_product(root, path)
+    if not current["current"] or current["current"] != selection["revision"]:
+        raise ValueError("The selected table changed or was removed. Choose the current table and run again.")
+    return current
+
+
 def publish_product(
     root: Path,
     path: Path,
@@ -363,6 +371,8 @@ def publish_product(
                 raise CommitConflict("Processing commit already saved different product data")
             _commit(root, path, manifest)  # Repair a lagging/missing compatibility view.
             return previous
+        if origin == "generated" and provenance.get("input_product"):
+            check_input_product(root, provenance["scope"], provenance["input_product"])
         revision = {
             "id": uuid.uuid4().hex,
             "origin": origin,
@@ -444,13 +454,23 @@ def product_input_state(root: Path, scope: dict, history: dict) -> str:
     if not current:
         return "unknown"
     provenance = current.get("provenance") or {}
+    if selection := provenance.get("input_product"):
+        try:
+            check_input_product(root, scope, selection)
+        except (KeyError, ValueError):
+            return "stale"
+        except OSError:
+            return "unavailable"
+        return "current"
     inputs = provenance.get("inputs")
     if not inputs:
         return "unknown"
     try:
-        if set(provenance.get("member_ids", [])) != set(
-            list_scope_file_ids(root, validate_scope(scope))
-        ):
+        target = validate_scope(scope)
+        selection = (provenance.get("scope") or {}).get("selection")
+        if selection and target["scope_type"] == "root":
+            target["selection"] = selection
+        if set(provenance.get("member_ids", [])) != set(list_scope_file_ids(root, target)):
             return "stale"
         for item in inputs:
             preferred = get_preferred_text_representation(root, item["file_id"])
@@ -460,7 +480,7 @@ def product_input_state(root: Path, scope: dict, history: dict) -> str:
                 preferred["text"].encode()
             ).hexdigest() != item.get("source_sha256"):
                 return "stale"
-    except OSError:
+    except (OSError, ValueError):
         return "unavailable"
     return "current"
 
@@ -519,12 +539,28 @@ def list_editable_products(root: Path, scope: dict) -> list[dict]:
         ):
             continue
         path = product_path(root, scope, name)
-        data = read_product(root, path)["data"]
+        history = read_product(root, path)
+        data = history["data"]
         if data is not None:
+            current = next(r for r in history["revisions"] if r["id"] == history["current"])
+            provenance = current.get("provenance") or {}
+            details = {}
+            if isinstance(data, dict) and data.get("artifact_type") == "table":
+                details = {
+                    "revision": history["current"],
+                    "columns": [
+                        {"key": col["key"], "label": col.get("label") or col["key"]}
+                        for col in data.get("columns") or []
+                        if isinstance(col, dict) and isinstance(col.get("key"), str)
+                    ],
+                    "row_count": len(data["rows"]) if isinstance(data.get("rows"), list) else 0,
+                }
             products.append(
                 {
                     "family": "enrichment",
                     "filename": name,
+                    **details,
+                    **{key: provenance[key] for key in ("operation", "tool") if provenance.get(key)},
                     "title": data.get("title", name)
                     if isinstance(data, dict)
                     else name,

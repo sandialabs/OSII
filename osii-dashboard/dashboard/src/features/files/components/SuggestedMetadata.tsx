@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import HelpOutline from "@mui/icons-material/HelpOutline";
 import { apiJson } from "../../../api/client";
 import type { DocumentMetadata } from "../../../api/documentMetadata";
 const fields = [
@@ -23,6 +24,7 @@ export function SuggestedMetadata(props: {
   metadata?: DocumentMetadata | null;
   fileId?: string;
   canEdit?: boolean;
+  showFields?: boolean;
   request?: MetadataRequest;
   onSaved?: () => void;
 }) {
@@ -33,12 +35,14 @@ function MetadataEditor({
   metadata,
   fileId,
   canEdit = true,
+  showFields = false,
   request = apiJson,
   onSaved,
 }: {
   metadata?: DocumentMetadata | null;
   fileId?: string;
   canEdit?: boolean;
+  showFields?: boolean;
   request?: MetadataRequest;
   onSaved?: () => void;
 }) {
@@ -70,13 +74,13 @@ function MetadataEditor({
       );
     },
   });
-  if (!current && !fileId) return null;
+  if (!current && !fileId && !showFields) return null;
   const populated = fields.filter(name => Boolean(current?.[name]?.value?.trim()));
   return (
     <Stack spacing={1} aria-label="Document metadata">
       <Stack direction="row" justifyContent="space-between" alignItems="center">
         <Typography variant="body2" color="text.secondary">
-          {populated.length
+          {showFields && !fileId ? "Choose a document to see its values." : populated.length
             ? current?.method === "human" ? "Edited metadata" : "Inferred from text"
             : record.isFetching ? "Loading metadata…" : record.isError ? "" : "No document metadata saved."}
         </Typography>
@@ -152,34 +156,27 @@ function MetadataEditor({
           </Typography>
         </>
       ) : (
-        <>
-          {populated.map((name) => (
-            <Stack key={name} spacing={0.25}>
-              <Typography variant="body2">
-                <strong>{label(name)}:</strong> {current?.[name]?.value}
+        <Box component="dl" sx={{ m: 0, display: "grid", columnGap: 2, rowGap: 0.75,
+          gridTemplateColumns: { xs: "minmax(0, 1fr)", sm: "max-content minmax(0, 1fr)" } }}>
+          {(showFields ? fields : populated).map((name) => {
+            const field = current?.[name];
+            const note = field?.qualifier !== field?.value ? field?.qualifier : null;
+            return <Box key={name} sx={{ display: "contents" }}>
+              <Typography component="dt" variant="body2" fontWeight={700}>{label(name)}</Typography>
+              <Typography component="dd" variant="body2" sx={{ m: 0, overflowWrap: "anywhere" }}>
+                {field?.value || "—"}
+                {(note || field?.evidence) && <Tooltip describeChild title={<>
+                  {note && <div>{note}</div>}
+                  {field?.evidence && <div>“{field.evidence}”</div>}
+                </>}>
+                  <IconButton size="small" aria-label={"About " + label(name)} sx={{ p: 0.25 }}>
+                    <HelpOutline sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>}
               </Typography>
-              {current?.[name]?.qualifier ? (
-                <Typography variant="body2" color="text.secondary">
-                  {current[name]?.qualifier}
-                </Typography>
-              ) : null}
-              {current?.[name]?.evidence ? (
-                <Typography
-                  variant="caption"
-                  component="blockquote"
-                  sx={{
-                    m: 0,
-                    pl: 1,
-                    borderLeft: "2px solid",
-                    borderColor: "divider",
-                  }}
-                >
-                  “{current[name]?.evidence}”
-                </Typography>
-              ) : null}
-            </Stack>
-          ))}
-        </>
+            </Box>;
+          })}
+        </Box>
       )}
       {save.isError ? (
         <Alert severity="error">

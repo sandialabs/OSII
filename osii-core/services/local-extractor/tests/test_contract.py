@@ -49,6 +49,31 @@ def test_pdf_extraction_records_embedded_title_and_author():
     }
 
 
+def test_pdf_reader_flags_blank_and_header_only_scans_for_ocr():
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 200), "Short body text")
+        pdf.new_page()
+        page = pdf.new_page()
+        page.insert_text((72, 32), "Folio 3")
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 16, 16), False)
+        image.clear_with(127)
+        page.insert_image(page.rect, pixmap=image)
+        page.set_rotation(90)
+        content = pdf.tobytes()
+    response = client.post("/v1/extract", json={
+        "request_id": "pdf-pages",
+        "document": {"file_id": "scan", "filename": "scan.pdf", "media_type": "application/pdf",
+                     "content_base64": base64.b64encode(content).decode()},
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["document_metadata"]["page_count"] == 3
+    assert result["document_metadata"]["ocr_pages"] == [2, 3]
+    assert [segment["text"] for segment in result["segments"]] == ["Short body text", "Folio 3"]
+
+
 def test_office_extraction_records_only_embedded_title_and_author():
     from io import BytesIO
     from zipfile import ZipFile
@@ -76,3 +101,26 @@ def test_office_extraction_records_only_embedded_title_and_author():
     result = response.json()
     assert result["segments"][0]["text"] == "Native Word text"
     assert result["document_metadata"]["file_properties"] == {"title": "Word title", "author": "Word author"}
+
+
+def test_mixed_pdf_flags_missing_body_but_keeps_short_native_text():
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        image = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 32, 32), False)
+        image.clear_with(180)
+        for caption, y in [("Readable", 400), ("17", 780), ("", 0), ("Title", 40)]:
+            page = pdf.new_page(width=600, height=800)
+            if caption:
+                page.insert_text((72, y), caption)
+            if caption != "Title":
+                page.insert_image((50, 100, 550, 600), pixmap=image)
+        content = pdf.tobytes()
+    response = client.post("/v1/extract", json={
+        "request_id": "mixed", "document": {"file_id": "pdf", "filename": "mixed.pdf",
+            "media_type": "application/pdf", "content_base64": base64.b64encode(content).decode()},
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["document_metadata"]["ocr_pages"] == [2, 3]
+    assert [segment["text"] for segment in result["segments"]] == ["Readable", "17", "Title"]

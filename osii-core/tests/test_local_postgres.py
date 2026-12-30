@@ -209,6 +209,11 @@ def test_postgres_browse_opens_recorded_intake_folders(pg_client, monkeypatch):
     response = client.get("/api/catalog/browse", params={"path": "source", "sort": "size-desc"})
     assert response.status_code == 200, response.text
     assert [(item["name"], item["file_id"]) for item in response.json()["items"]] == [("one.txt", file_id)]
+    libraries = client.get("/api/catalog/libraries").json()["items"]
+    assert libraries[0]["path"] == str(source)
+    response = client.get("/api/catalog/browse", params={"library": libraries[0]["id"]})
+    assert response.status_code == 200, response.text
+    assert [(item["name"], item["file_id"]) for item in response.json()["items"]] == [("one.txt", file_id)]
     assert not (runtime / "state/catalog.sqlite3").exists()
 
 
@@ -543,11 +548,23 @@ def test_queue_pause_cancel_retry_never_starts_another_claim(pg_client, monkeypa
     (source / "one.txt").write_text("Neutron calibration")
     response = client.post("/api/runs", json={"queue_paths": [str(source)]})
     jid = response.json()["id"]
+    assert client.get("/api/queue/activity").json()["queued"] == 1
     assert client.post(f"/api/runs/{jid}/pause").json()["status"] == "paused"
-    assert app.state.postgres_workflow.queue.claim("test") is None
+    assert client.get("/api/queue/activity").json()["paused"] == 1
+    queue = app.state.postgres_workflow.queue
+    assert queue.claim("test") is None
     assert client.post(f"/api/runs/{jid}/resume").json()["status"] == "queued"
-    assert client.post(f"/api/runs/{jid}/cancel").json()["status"] == "cancelled"
-    assert app.state.postgres_workflow.queue.claim("test") is None
+    claim = queue.claim("test")
+    item = {**claim.job.payload["items"][0], "status": "running"}
+    queue.checkpoint(claim.lease, index=0, item=item)
+    activity = client.get("/api/queue/activity").json()
+    assert activity["running"] == 1
+    assert activity["runs"][0]["file"] == "one.txt"
+    assert client.post(f"/api/runs/{jid}/cancel").json()["status"] == "cancel_requested"
+    assert client.get("/api/queue/activity").json()["runs"][0]["status"] == "cancel_requested"
+    queue.finish(claim.lease, outcome="cancelled")
+    assert client.get("/api/queue/activity").json()["runs"] == []
+    assert queue.claim("test") is None
 
 
 def intake(pg_client, monkeypatch, **options):
@@ -1572,3 +1589,26 @@ def test_reextraction_variants_and_promotion_preserve_corrections(
         == "test.better"
     )
     assert (source / "one.txt").read_text() in canonical
+
+
+def test_data_viewer_postgres_full_record(pg_client, local_pg):
+    from sqlalchemy import text
+
+    client, _, _, runtime = pg_client
+    endpoint = "/api/admin/database/records"
+    with local_pg[1].begin() as conn:
+        conn.execute(text("ALTER TABLE documents ADD COLUMN secret text DEFAULT 'excluded'"))
+        conn.execute(text("""INSERT INTO documents
+            (file_id,source_relpath,sha256,filename,media_type,size_bytes,text,metadata)
+            VALUES ('one','path/one.txt','x','one.txt','text/plain',7,:body,'{}')"""), {"body": "α" * 90000})
+    assert client.get(endpoint).json()["backend"] == "postgres"
+    listing = client.post(endpoint + "/list", json={"table": "documents", "search": "ONE.txt"})
+    [item] = listing.json()["rows"]
+    request = {"table": "documents", "key": item["key"]}
+    first = client.post(endpoint + "/row", json=request).json()
+    second = client.post(endpoint + "/row", json={**request, "start": first["next"]}).json()
+    assert first["version"] == second["version"] and second["next"] is None
+    record = json.loads(first["json"] + second["json"])
+    assert record["text"] == "α" * 90000 and record["metadata"] == {} and "secret" not in record
+    assert client.post(endpoint + "/list", json={"table": "settings"}).status_code == 422
+    assert not (runtime / "state/catalog.sqlite3").exists()

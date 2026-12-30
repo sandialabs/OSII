@@ -197,3 +197,27 @@ def test_changed_inputs_retain_batch_results_without_publishing(
     assert LocalBatchStorage(root, run_id).summary()["completed_batches"] == 1
     assert jobs.get_run(run_id)["status"] == "error"
     assert not product_path(root, scope, "batch-results--stats_keywords.json").exists()
+
+
+def test_retry_clears_batch_failure_and_keeps_attempt_history(temp_osii_root, sample_osii_object, monkeypatch):
+    root = temp_osii_root
+    tool = StatsKeywordsEnricher()
+    original = tool.enrich
+    monkeypatch.setattr(tool_actions, "resolve_enricher", lambda _: tool)
+    key = submit(root, {"scope_type": "object", "file_id": sample_osii_object["file_id"]})
+
+    def fail(**kwargs):
+        raise RuntimeError("temporary model failure")
+
+    monkeypatch.setattr(tool, "enrich", fail)
+    job = jobs.claim_next_queue_job("first")
+    with pytest.raises(RuntimeError, match="temporary model failure"):
+        execute_job(job)
+    assert jobs.get_run(key)["items"][0]["error"] == "temporary model failure"
+    # A worker can replay a claim after interruption without a UI retry.
+    monkeypatch.setattr(tool, "enrich", original)
+    execute_job(job)
+    saved = jobs._load_run(key)
+    assert saved["status"] == "done" and not saved["error_phase"]
+    assert saved["items"][0]["status"] == "done" and not saved["items"][0]["error"]
+    assert any("temporary model failure" in line for line in saved["logs"])

@@ -12,7 +12,23 @@ test("hover always exposes inferred fields, uncertainty and source identity",()=
  assert.match(hover,/Date: circa 1940s — Approximate/);assert.match(hover,/verify against the original/);
 });
 
-import { mapPositions,circleMembers,updateSelection } from "../src/features/topics/components/geometry.ts";
+import { mapPositions,circleMembers,updateSelection,labelSides } from "../src/features/topics/components/geometry.ts";
+test("map labels switch sides, yield to focused files and stay within the map", () => {
+ const marks = [
+   {id:"first", x:200, y:100, width:100},
+   {id:"second", x:250, y:100, width:100},
+   {id:"edge", x:780, y:250, width:100},
+   {id:"outside", x:200, y:-20, width:100},
+ ];
+ const sides = labelSides(marks, "", 16, 0);
+ assert.equal(sides.get("first"),"end");
+ assert.equal(sides.get("second"),"start");
+ assert.equal(sides.get("edge"),"end");
+ assert.equal(sides.has("outside"),false);
+ const crowded = [{id:"one",x:20,y:200,width:160},{id:"two",x:20,y:202,width:160}];
+ assert.deepEqual([...labelSides(crowded,"two",16,0)],[["two","start"]]);
+ assert.equal(labelSides(marks,"",16,64).get("first"), "end");
+});
 test("circle selection follows zoomed and panned positions, including its boundary",()=>{
  const points=[{...doc,x:-1,y:0},{...doc,file_id:"b",x:1,y:0}];
  const positions=mapPositions(points,{x:70,y:-20,zoom:2});const a=positions.get("a"),b=positions.get("b");

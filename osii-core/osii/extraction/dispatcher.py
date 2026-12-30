@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from osii.domain.storage.filesystem import resolve_path
+from osii.domain.file_visibility import EXCLUDED_MESSAGE, excluded_source, managed_roots
 from osii.domain.processing.extractor_selection import require_source_type
 
 from osii.extraction.banyan_extractor import PdfDefaultExtractor
@@ -14,7 +16,10 @@ def dispatch_extract(
     osii_store: Path,
     expert_context: str | None = None,
     extractor_config: dict | None = None,
+    pdf_ocr_config: dict | None = None,
 ) -> dict:
+    if excluded_source(resolve_path(source_path), managed_roots(osii_store)):
+        raise ValueError(EXCLUDED_MESSAGE)
     if extractor_name == "native_text":
         extractor = NativeTextExtractor()
     elif extractor_name in {"banyan_ingest", "banyan-extract", "banyan", "pdf_default"}:
@@ -24,7 +29,7 @@ def dispatch_extract(
 
         descriptor = resolve_remote_processor(extractor_name, "extractor")
         require_source_type(source_path, descriptor.get("capabilities") or {}, extractor_name)
-        extractor = RemoteExtractor(descriptor)
+        extractor = RemoteExtractor(descriptor, pdf_ocr_config=pdf_ocr_config)
 
     return extractor.extract(
         source_path=source_path,

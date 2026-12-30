@@ -82,6 +82,10 @@ def embedding_binding(root, descriptor, endpoint):
         connections[capability] = {
             key: value.get(key) for key in ("type", "base_url", "model")
         }
+        if capability == "embedding" and value.get("type") == "openai-compatible":
+            from osii.openai_settings import embedding_settings_digest
+            if digest := embedding_settings_digest(value.get("advanced")):
+                connections[capability]["embedding_options_digest"] = digest
     return text_digest(
         json.dumps(
             {
@@ -408,16 +412,10 @@ class PostgresWorkflow:
         from osii.domain.processing.scope_batches import (
             input_batches,
             coverage,
-            BatchLimits,
+            method_limits,
         )
 
-        limits = BatchLimits(
-            characters=min(
-                100000,
-                int(config.get("max_input_chars", 100000)),
-                int(config.get("window_chars", 100000)),
-            )
-        )
+        limits = method_limits(descriptor.model_dump(mode="json"), config)
         batches = [
             {
                 "id": f"map-{index}",
@@ -1203,6 +1201,13 @@ class PostgresWorkflow:
             if descriptor.capabilities.batch_reduction == "wiki"
             else None
         )
+        if descriptor.capabilities.batch_reduction == "tables":
+            from osii.domain.processing.batch_tables import combine_tables
+
+            final = combine_tables(
+                (row for row in batches if row["phase"] == "map"),
+                descriptor.name, payload["config"],
+            )
         outputs = publication_outputs(
             lease.job_id,
             payload["batch_progress"],

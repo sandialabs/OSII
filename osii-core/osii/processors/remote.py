@@ -1,7 +1,7 @@
 from __future__ import annotations
-from osii.processor_sdk.diagnostics import retry_file_access
+from osii.processor_sdk.diagnostics import redact, retry_file_access
+from osii.processors.pdf_pages import PAGE_OCR, complete_pdf_pages
 
-import hashlib
 import json
 import os
 import urllib.error
@@ -14,12 +14,13 @@ from osii.expert_context import resolve_expert_context
 from typing import Any
 
 from osii.configuration import (
+    ARCHIVED_EXTRACTOR_IDS,
     configured_tools,
     model_connection,
     tool_for_processor,
     resolve_tool_models,
 )
-from osii.model_gateway_tokens import issue_model_gateway_token
+from osii.model_gateway_tokens import connection_fingerprint, issue_model_gateway_token
 
 from osii.processor_sdk import (
     DocumentInput,
@@ -119,7 +120,8 @@ def configured_processor_urls() -> list[str]:
         except (OSError, json.JSONDecodeError):
             endpoints = []
         for endpoint in endpoints:
-            if endpoint.get("enabled") and endpoint.get("base_url"):
+            if (endpoint.get("enabled") and endpoint.get("base_url")
+                    and endpoint.get("id") not in ARCHIVED_EXTRACTOR_IDS):
                 configured.append(str(endpoint["base_url"]).rstrip("/"))
         try:
             providers = json.loads((state_path / "model_providers.json").read_text(encoding="utf-8"))
@@ -164,6 +166,10 @@ def _model_context(
         bindings = resolve_tool_models(processor_name, requirements, osii_root)
     if not bindings:
         return None
+    from osii.domain.artifacts.products import current_product_provenance
+    # A reviewed plan authorizes the chosen destination for the whole run.
+    # Changing an alias between files must never send data to its new endpoint.
+    destinations = current_product_provenance().get("processing_destinations")
     return {
         "gateway_url": os.getenv(
             "OSII_MODEL_GATEWAY_PUBLIC_URL", "http://127.0.0.1:8095/v1"
@@ -172,7 +178,10 @@ def _model_context(
             tool_id=tool_id,
             job_id=request_id,
             bindings=bindings,
-            connection_fingerprints={cap: hashlib.sha256(json.dumps(model_connection(alias, osii_root), sort_keys=True).encode()).hexdigest() for cap, alias in bindings.items()},
+            bind_destination=destinations is not None,
+            connection_fingerprints=destinations if destinations is not None else {
+                cap: connection_fingerprint(model_connection(alias, osii_root))
+                for cap, alias in bindings.items()},
         ),
         "bindings": bindings,
     }
@@ -247,15 +256,29 @@ class RemoteProcessorUnavailable(RuntimeError):
     """A remote operation failed before core began a canonical commit."""
 
 
+def _extractor_client(name: str, address: str) -> ProcessorClient:
+    # Tesseract allows three minutes per page and returns one response for
+    # the entire document. Keep a finite wait for an unresponsive process.
+    if name == PAGE_OCR:
+        return ProcessorClient(address, timeout=15 * 60)
+    return ProcessorClient(address)
+
+
+def _recognize_pdf_pages(request: ExtractionRequest):
+    reader = resolve_remote_processor(PAGE_OCR, "extractor")
+    return _extractor_client(PAGE_OCR, reader["base_url"]).extract(request)
+
+
 class RemoteExtractor:
-    def __init__(self, descriptor: dict[str, Any]) -> None:
+    def __init__(self, descriptor: dict[str, Any], *, pdf_ocr_config: dict | None = None) -> None:
+        self._pdf_ocr_config = pdf_ocr_config
         self._descriptor = descriptor
         self.base_url = descriptor["base_url"]
         self.name = descriptor["name"]
         self.version = descriptor["version"]
         self.display_name = descriptor["display_name"]
         self.description = descriptor["description"]
-        self._client = ProcessorClient(self.base_url)
+        self._client = _extractor_client(self.name, self.base_url)
 
     def describe(self) -> dict[str, Any]:
         return dict(self._descriptor)
@@ -288,7 +311,7 @@ class RemoteExtractor:
             osii_root=osii_store,
         )
         try:
-            response = self._client.extract(ExtractionRequest(
+            request = ExtractionRequest(
                 request_id=request_id,
                 document=DocumentInput(
                     file_id=doc_ctx["file_id"],
@@ -300,7 +323,8 @@ class RemoteExtractor:
                 expert_context=expert_context,
                 config=extractor_config or {},
                 model_context=model_context,
-            ))
+            )
+            response = self._client.extract(request)
         except ProcessorClientError as exc:
             raise RemoteProcessorUnavailable(str(exc)) from exc
         finally:
@@ -322,6 +346,23 @@ class RemoteExtractor:
             if not response.segments:
                 detail = "; ".join(response.warnings) or "Processor returned no text segments."
                 raise RuntimeError(detail)
+            page_error = None
+            page_info = None
+            if (self._pdf_ocr_config is not None and self.name == "local.native-text"
+                    and response.document_metadata.get("ocr_pages")):
+                try:
+                    page_info = complete_pdf_pages(
+                        request, response, self._pdf_ocr_config, _recognize_pdf_pages,
+                    )
+                except (RuntimeError, ValueError, KeyError, OSError) as exc:
+                    # A secondary service failure must never discard the native pages.
+                    page_error = f"{PAGE_OCR} failed. Kept native PDF text. {redact(str(exc))}"
+                    state.warnings.append(page_error)
+                    page_info = {
+                        "reader": PAGE_OCR, "requested": response.document_metadata["ocr_pages"],
+                        "used": [], "failed": True,
+                    }
+                provenance_config["pdf_ocr"] = page_info
             state.units_attempted = len(response.segments)
             for index, segment in enumerate(response.segments, start=1):
                 persist_segment(
@@ -362,7 +403,7 @@ class RemoteExtractor:
                 )
                 state.artifacts_written += 1
             state.warnings.extend(response.warnings)
-            status = "done"
+            status = "partial" if page_error else "done"
         except Exception as exc:
             state.error = str(exc)
             status = "error"
@@ -378,7 +419,10 @@ class RemoteExtractor:
         )
         if state.error:
             raise RuntimeError(state.error)
-        return build_result_dict(doc_ctx)
+        result = build_result_dict(doc_ctx, error=page_error)
+        if page_info:
+            result["pdf_ocr"] = page_info
+        return result
 
 
 class RemoteSynthesizer:
@@ -572,6 +616,33 @@ class ProcessorEmbeddingClient:
         return [by_id[identifier].vector for identifier in identifiers]
 
 
+def invoke_scope_processor(root: Path, tool, request):
+    """Invoke a bounded SDK method with the run's frozen model bindings."""
+    descriptor = tool.describe()
+    if hasattr(tool, "base_url"):
+        context = _model_context(
+            processor_name=tool.name, descriptor=descriptor,
+            request_id=request.request_id, osii_root=root,
+        )
+        try:
+            request.model_context = context
+            response = ProcessorClient(tool.base_url).enrich(request)
+        finally:
+            _revoke_model_context(context)
+    else:
+        response = tool.enrich(request)
+    if (
+        response.request_id != request.request_id
+        or response.processor.name != tool.name
+        or response.processor.version != descriptor["version"]
+        or response.processor.kind != "enricher"
+    ):
+        raise ValueError("Processor returned a mismatched batch result")
+    if len(response.model_dump_json().encode()) > 4_000_000:
+        raise ValueError("Batch output exceeds 4 MB. Use shorter processor output.")
+    return response
+
+
 class RemoteEnricher:
     def __init__(self, descriptor: dict[str, Any]) -> None:
         self._descriptor = descriptor
@@ -593,6 +664,8 @@ class RemoteEnricher:
         expert_context: str | None = None,
         enricher_config: dict | None = None,
     ) -> dict:
+        if self._descriptor.get("input_product"):
+            raise ValueError("Select a saved table in the Analysis tool.")
         texts, _ = collect_scope_texts(osii_store, scope)
         from osii.domain.tool_actions import frozen_expert_context
         frozen, context = frozen_expert_context(self.name)
@@ -656,6 +729,11 @@ class RemoteEnricher:
         if validated.request_id != request_id or validated.processor.name != self.name:
             raise ValueError("Processor returned a response for a different request or tool")
         if scope_type == "object":
+            from osii.domain.artifacts.products import current_product_provenance
+            if current_product_provenance().get("processing_method"):
+                expected = self._descriptor["capabilities"]["output_kinds"]
+                if [item.kind for item in validated.artifacts] != expected:
+                    raise ValueError("This processor did not return the single declared file result.")
             from osii.processor_sdk import EnrichmentRequest
             request = EnrichmentRequest(request_id=request_id, scope=ScopeInput.model_validate(processor_input["scope"]),
                 expert_context=expert_context, config=enricher_config or {})

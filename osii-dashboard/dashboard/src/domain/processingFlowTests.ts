@@ -25,19 +25,20 @@ export function flowTestError(attempt: FlowTestAttempt, copyAction = "Copy repor
   return message.length > 600 ? `${message.slice(0, 600)}… Full details are in ${copyAction}.` : message;
 }
 export function flowStepLabel(step: FlowTestStep): string {
-  if (step.step === "synthesize") return "Generate summaries";
-  if (step.step === "enrich") return "Enrich documents";
-  if (step.step === "embed") return "Build embeddings";
-  if (step.step === "extract") {
+  if (step.action === "wiki.write") return "Create wiki";
+  if (step.operation === "analysis") return "Analyze";
+  if (step.step === "synthesize" || step.kind === "synthesizer" || step.action === "summary.write") return "Generate summaries";
+  if (step.operation === "synthesis") return "Write from sources";
+  if (step.step === "enrich" || step.kind === "enricher") return "Enrich documents";
+  if (step.step === "embed" || step.kind === "embedder") return "Build embeddings";
+  if (step.step === "extract" || step.kind === "extractor") {
     const extensions = step.extensions || [];
     if (extensions.includes("*")) return "Read other file types";
     if (extensions.includes(".pdf") && extensions.includes(".txt")) return "Read documents";
     if (extensions.includes(".pdf") && extensions.includes(".png")) return "Read PDFs and images";
     return extensions.length ? `Read files · ${extensions.slice(0, 3).join(", ")}` : "Read files";
   }
-  if (step.processor?.toLowerCase().includes("embedding")) return "Build embeddings";
-  if (step.processor?.toLowerCase().includes("synthes")) return "Generate summaries";
-  return step.processor?.includes("keywords") || step.processor?.includes("enrich") ? "Enrich documents" : "Processor test";
+  return "Processor test";
 }
 
 /** Put actionable failures first while retaining each check's original number. */

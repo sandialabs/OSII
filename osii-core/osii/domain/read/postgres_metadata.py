@@ -78,9 +78,11 @@ def postgres_document_labels(connection: Connection, file_ids: list[str]) -> dic
     for row in titles:
         metadata = row["manual"] or row["suggested"]
         labels = {"document_metadata": metadata} if metadata else row["synthesis"] or row["legacy"] or {}
-        normalized = synthesis_labels(labels)
         if row["manual"] and row["metadata_sources"]:
-            normalized["metadata_sources"] = row["metadata_sources"]
+            labels["metadata_sources"] = row["metadata_sources"]
+        normalized = synthesis_labels(labels)
+        if labels.get("metadata_sources"):
+            normalized["metadata_sources"] = labels["metadata_sources"]
         elif normalized.get("document_metadata") and not row["manual"]:
             normalized["metadata_processor"] = row["suggestion_processor"] if row["suggested"] else row["synthesis_processor"]
         result[row["file_id"]] = normalized

@@ -39,14 +39,16 @@ def run_profile(question: Question, profile: Profile, *, retrieve: Retriever, de
             if not isinstance(item, Evidence):
                 raise StrategyError("Retriever must return Evidence records")
             if item.id in seen:
-                excluded.append({"id": item.id, "reason": "duplicate identity"})
+                if trace:
+                    excluded.append({**asdict(item), "reason": "duplicate identity"})
                 continue
             seen.add(item.id)
             if characters + len(item.text) <= 64000:
                 candidates.append(item)
                 characters += len(item.text)
             else:
-                excluded.append({"id": item.id, "reason": "candidate text budget"})
+                if trace:
+                    excluded.append({**asdict(item), "reason": "candidate text budget"})
         request = RerankRequest(query, tuple(candidates), top_k=top_k)
         with (trace.span("rerank" if profile.rerank else "candidate_selection",
                          "Rerank candidates" if profile.rerank else "Select candidates", query=query,
@@ -57,7 +59,7 @@ def run_profile(question: Question, profile: Profile, *, retrieve: Retriever, de
                 stage.items = [{**asdict(item), "rank": i, **({"score": scores[item.id]} if item.id in scores else {})}
                                for i, item in enumerate(ranked.evidence, 1)]
                 chosen = {item.id for item in ranked.evidence}
-                stage.excluded = excluded + [{"id": item.id, "file_id": item.file_id,
+                stage.excluded = excluded + [{**asdict(item), **({"score": scores[item.id]} if item.id in scores else {}),
                     "reason": "reranker not selected" if profile.rerank else "candidate count limit"}
                     for item in candidates if item.id not in chosen]
                 stage.outputs.update(output_count=len(ranked.evidence), reranker_called=ranked.applied)

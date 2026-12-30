@@ -110,6 +110,62 @@ output/receipt/checkpoint boundary; sidecars retain resumable file publication
 and separate operational state. Fair scheduling, resource-aware concurrency,
 priority, and full adoption of shared step checkpoints remain later work.
 
+## Local run history
+
+The first open of a library upgrades its SQLite job database in one
+transaction. The API and worker must run the same version. If conversion
+fails, the old receipts remain intact. Correct the reported problem and
+restart. The migration decodes one old run at a time and needs enough
+memory for the largest old record.
+
+| Table | Contents |
+| --- | --- |
+| `queue_jobs`, `queue_inputs` | Worker ownership and queue status, separate from the original job inputs |
+| `runs` | Run status, progress counters and configuration |
+| `run_fields` | Large snapshots such as the original selection and final indexing report |
+| `run_items` | One receipt per position in the original selection, including repeated paths |
+| `run_grid`, `run_patterns` | Queue search keys and shared step facts for file filters and counts |
+| `run_logs` | Ordered events, including identical lines and earlier attempts |
+| `run_diagnostics` | Shared error bodies, Python environments and tracebacks within one run |
+| `intake_embeddings`, `run_embeddings` | Active batch and totals, plus each file's revision, completion or failure |
+
+File checkpoints update one receipt and the counter together. Workers read
+unfinished files in pages and check ownership before publishing progress.
+Retry resets matching failures and retains their diagnostic references.
+Removing a run also removes its private diagnostic dictionary. The existing
+run API reconstructs full reports on request. Log pages read only the requested
+range. The first open also indexes existing file receipts. This requires
+extra disk space. Subsequent checkpoints update the index with the receipt.
+
+Queue and Run details group matching step facts, apply the same stage rules
+to each group, and fetch individual file details for the requested page.
+Text filters and some sorts still scan index entries. Repeated attempts
+share a row in the current view. History lists each attempt separately.
+
+To exercise crash recovery in a temporary library, run from the repository root
+
+```sh
+uv run --package osii --extra dev python osii-core/tests/benchmark_run_store.py --files 500000 --pending 1001
+```
+
+This example seeds 498,999 completed receipts and two events per file. It
+queues 1,001 text files, stops the first worker mid-file, then starts fresh
+workers for recovery and one repaired file. SQLite triggers reject rewrites of successful files.
+This measures queue behavior. OCR, model throughput and network shares
+need separate tests.
+
+
+For a production dashboard check, build the dashboard, install the
+[local browser test prerequisites](../contributing/developer-guide.md)
+and run the following from the repository root in a POSIX shell.
+
+```sh
+OSII_TEST_LARGE_QUEUE=1 uv run --frozen --python 3.12 --package osii --extra dev --with playwright==1.65.2 --with docx2txt==0.9 python -m pytest osii-dashboard/dashboard/tests/test_large_queue_browser.py -q
+```
+
+The test creates an isolated 500,000-file history and exercises both pages,
+including a failed retry and a successful retry after repairing the source.
+
 ## Verification and startup
 
 Use the [isolated PostgreSQL test setup](library-reads.md#verify-parity), adding

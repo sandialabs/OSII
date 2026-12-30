@@ -11,6 +11,7 @@ from osii.domain.processing.extractor_selection import (
     default_extractor_routes, load_extractor_routes,
 )
 from osii.domain.processing.defaults import configured_intake_defaults
+from osii.domain.processing.processor_actions import builtin_enrichers, enricher_details
 from osii.domain.model_provider_config import selected_processor
 
 
@@ -20,6 +21,8 @@ TEXT_LAYER_SAMPLE_PAGE = 5  # physical PDF page 6: the definition, not its cover
 TEXT_LAYER_SAMPLE_ID = "nist-cloud-definition"
 OFFLINE_FLOW_ID = "standalone-offline"
 SEMANTIC_FLOW_ID = "standalone-semantic"
+LEGACY_FLOW_ID = "standalone-legacy"
+FORCE_OCR_FLOW_ID = "standalone-force-ocr"
 
 
 def default_processing_flow_id():
@@ -41,7 +44,7 @@ def processing_flows(root):
     values = {
         "bundled": {"name": "Basic", "description": "Read text from PDFs, Office documents, and text files.",
                     "routes": [{"name": "native-text", "extensions": NATIVE_EXTENSIONS, "extractor": native}], **common},
-        "intermediate": {"name": "Intermediate", "description": "Read document text and use page-by-page Tesseract OCR for scans and images.",
+        "intermediate": {"name": "Intermediate", "description": "Keep PDF text and use Tesseract for scanned pages and images.",
                          "routes": bundled[:-1], **common},
         "advanced-ocr": {"name": "Advanced", "description": "Use Banyan’s Nemotron vision model to read PDF pages and images.",
                          "routes": [
@@ -64,11 +67,26 @@ def processing_flows(root):
         values[OFFLINE_FLOW_ID] = {
             **common,
             "name": "Text and keywords (offline)",
-            "routes": bundled,
+            "routes": bundled[:-1],
             "synthesizer_name": "local.extractive-preview",
             "enricher_name": "local.stats-keywords",
             "build_embeddings": False,
             "editable": False,
+        }
+        values[LEGACY_FLOW_ID] = {
+            **values[OFFLINE_FLOW_ID],
+            "name": "Legacy documents · OCR scans",
+            "description": "Keep native PDF text and use OCR on scanned pages. Build keyword search.",
+        }
+        values[FORCE_OCR_FLOW_ID] = {
+            **values[LEGACY_FLOW_ID],
+            "name": "Legacy documents · Force OCR",
+            "description": "Reprocess the selection and run OCR on every PDF page and supported image.",
+            "routes": [
+                {"name": "legacy-pdf", "extractor": tesseract, "fallbacks": [], "extensions": [".pdf"]},
+                *bundled[1:-1],
+            ],
+            "extractor_settings": {tesseract: {"preserve_pdf_text": False}},
         }
     if default_flow == SEMANTIC_FLOW_ID:
         values[SEMANTIC_FLOW_ID] = {
@@ -81,13 +99,25 @@ def processing_flows(root):
     except OSError:
         sample_hash = "missing"
     result = []
+    builtins = builtin_enrichers()
     for identifier, value in values.items():
         fingerprint = sha256(json.dumps({"sample": [TEXT_LAYER_SAMPLE_ID, sample_hash, TEXT_LAYER_SAMPLE_PAGE], "flow": value, "models": load_models_config(root),
             "settings": settings.get("processor_settings", {}), "startup": settings.get("processor_startup", {}),
+            **({"processor_models": settings["processor_models"]} if settings.get("processor_models") else {}),
             "processors": settings.get("tools", {})}, sort_keys=True).encode()).hexdigest()
         report = settings.get("processing_flow_tests", {}).get(identifier)
-        result.append({"id": identifier, **deepcopy(value), "fingerprint": fingerprint,
-                       "test": report if report and report.get("fingerprint") == fingerprint else None})
+        if not report or report.get("fingerprint") != fingerprint:
+            report = None
+        flow = {"id": identifier, "run_synthesis": True, "run_enrichment": True, "build_embeddings": True,
+                **deepcopy(value), "fingerprint": fingerprint, "test": report}
+        descriptor = builtins.get(flow["enricher_name"])
+        if descriptor:
+            flow.update(enricher_details(descriptor))
+        for step in (report or {}).get("results", []):
+            if step.get("step") == "enrich" and step.get("processor") == flow["enricher_name"] and step.get("operation"):
+                flow.update(enricher_operation=step["operation"], enricher_action=step.get("action"))
+                break
+        result.append(flow)
     return result
 
 
@@ -96,15 +126,21 @@ def get_flow(root, identifier):
 
 
 def flow_payload(flow):
-    from osii.domain.processing.quick_intake import FLOW_ID
+    from osii.domain.processing.quick_intake import SIMPLE_FLOWS
     simple = {"workflow": "intake", "extract_mode": "missing", "extractor_overrides": {},
-              "extraction_policy": "auto", "include_subfolders": False} if flow["id"] == FLOW_ID else {}
-    return {**simple, "run_extraction": True, "synthesizer_name": flow["synthesizer_name"],
-            "enricher_name": flow["enricher_name"], "build_embeddings": flow.get("build_embeddings", True),
+              "extraction_policy": "auto", "include_subfolders": False} if flow["id"] in SIMPLE_FLOWS else {}
+    if flow["id"] == FORCE_OCR_FLOW_ID:
+        simple["extract_mode"] = "reprocess"
+    return {**simple, "run_extraction": True,
+            "synthesizer_name": flow["synthesizer_name"] if flow.get("run_synthesis", True) else None,
+            "enricher_name": flow["enricher_name"] if flow.get("run_enrichment", True) else None,
+            "build_embeddings": flow.get("build_embeddings", True),
             "chunk_size": flow["chunk_size"], "chunk_overlap": flow["chunk_overlap"],
             "processing_flow": deepcopy(flow)}
 
 
 def resolve_requested_flow(root: Path, identifier: str) -> dict | None:
-    from osii.domain.processing.quick_intake import FLOW_ID, flow
-    return flow(root) if identifier == FLOW_ID else get_flow(root, identifier)
+    from osii.domain.processing.quick_intake import SIMPLE_FLOWS, flow
+    if identifier in SIMPLE_FLOWS:
+        return flow(root, identifier)
+    return get_flow(root, identifier)

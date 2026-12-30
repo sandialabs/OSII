@@ -4,6 +4,7 @@ import os
 import stat
 from pathlib import Path
 
+from osii.domain.file_visibility import excluded_source, system_file
 from osii.domain.storage.filesystem import filesystem_path, resolve_path
 
 from osii.domain.storage.store import object_dir
@@ -11,7 +12,7 @@ from osii.domain.artifacts.artifact_staleness import get_artifact_staleness
 from osii.indexing.common import embeddings_mapping_path
 from osii.domain.read.catalog import load_files_catalog
 
-from .extractor_selection import extractor_chain_for_path, load_extractor_routes
+from .extractor_selection import active_extractor_overrides, active_extractor_routes, extractor_chain_for_path, load_extractor_routes
 from .pathing import display_rel, path_within, source_relpath as canonical_source_relpath
 
 
@@ -173,22 +174,22 @@ def add_processing_plan(
     if synthesize:
         steps.append({
             "id": "synthesize",
-            "label": "Generate synthesis",
+            "label": "Summarize",
             "eligible_count": len(available_after_extraction - synthesized),
             "current_count": len(synthesized),
         })
     if embed:
         steps.append({
             "id": "embed",
-            "label": "Build semantic index",
+            "label": "Build search index",
             "eligible_count": len(available_after_extraction - embedded),
             "current_count": len(embedded & unique_file_ids),
-            "scope_note": "The semantic index is rebuilt for the current primary corpus.",
+            "scope_note": "Rebuild the search index from saved library text.",
         })
     if enrich:
         steps.append({
             "id": "enrich",
-            "label": "Run enrichment",
+            "label": "Run enricher",
             "eligible_count": len(available_after_extraction - enriched),
             "current_count": len(enriched),
         })
@@ -212,12 +213,8 @@ def add_extractor_plan(
     extractor_overrides: dict[str, str] | None = None,
     routes_snapshot: list[dict] | None = None,
 ) -> dict:
-    routes = routes_snapshot if routes_snapshot is not None else load_extractor_routes()
-    overrides = {
-        str(extension).lower(): str(extractor)
-        for extension, extractor in (extractor_overrides or {}).items()
-        if extractor
-    }
+    routes = active_extractor_routes(routes_snapshot) if routes_snapshot is not None else load_extractor_routes()
+    overrides = active_extractor_overrides(extractor_overrides)
     groups: dict[tuple[str, str], dict] = {}
 
     for path in resolved_files:
@@ -280,10 +277,12 @@ def _metadata_files(
         directory = pending.pop()
         with os.scandir(filesystem_path(directory)) as entries:
             for entry in entries:
-                if not show_hidden and entry.name.startswith("."):
+                if system_file(entry.name) or (not show_hidden and entry.name.startswith(".")):
                     continue
                 path = directory / entry.name
                 if path in skipped_roots:
+                    continue
+                if os.name == "nt" and os.path.isjunction(entry.path):
                     continue
                 if entry.is_symlink():
                     # Keep the existing explicit file-link behavior. Mounted
@@ -335,6 +334,8 @@ def expand_queue_to_files(
 
     for item in queue_items:
         p = resolve_path(Path(item["path"]))
+        if excluded_source(p, skipped_roots):
+            continue
         target = filesystem_path(p)
         if not target.exists():
             continue
@@ -364,6 +365,8 @@ def expand_queue_to_files(
                 continue
 
             key = str(resolve_path(f) if is_link else f)
+            if is_link and excluded_source(key, skipped_roots):
+                continue
             if key in seen:
                 continue
 

@@ -1,4 +1,4 @@
-// src/api/client.ts
+import { libraryId } from "./librarySession";
 export class ApiError extends Error {
   public readonly status: number;
   public readonly data: unknown;
@@ -17,9 +17,11 @@ export function configureApiClient(value: ApiPolicy) { policy = value; }
 
 type JsonBody = Record<string, unknown> | Array<unknown> | null;
 
-function buildHeaders(init?: HeadersInit): Headers {
+export function buildHeaders(init?: HeadersInit): Headers {
   const headers = new Headers(policy.headers?.());
   new Headers(init).forEach((value, key) => headers.set(key, value));
+  const id = libraryId();
+  if (id) headers.set("X-OSII-Library", id);
   headers.set("Accept", "application/json");
   return headers;
 }

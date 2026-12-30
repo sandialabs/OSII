@@ -181,7 +181,7 @@ class ProcessingCommit:
 
     @property
     def commit_id(self) -> str:
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(["osii-commit-v1", self.file_id, self.operation_id])))
+        return document_commit_id(self.file_id, self.operation_id)
 
     def fingerprint(self) -> str:
         from dataclasses import asdict
@@ -343,3 +343,7 @@ class CommitReceipt:
 
 class ProcessingCommitter(Protocol):
     def commit(self, command: ProcessingCommit | ScopeProcessingCommit, *, checkpoint: JobCheckpoint | None = None) -> CommitReceipt: ...
+
+
+def document_commit_id(file_id: str, operation_id: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(["osii-commit-v1", file_id, operation_id])))

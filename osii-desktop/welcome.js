@@ -5,15 +5,26 @@ let existing = false;
 let ready = false;
 let busy = false;
 
+function showLibraries(value) {
+  byId('workspace-selection').hidden = value;
+  byId('library-selection').hidden = !value;
+  byId('launcher-heading').textContent = value ? 'Open your library' : 'Choose a workspace';
+  byId('launcher-intro').textContent = value
+    ? 'Open a saved library or choose a folder with your documents.'
+    : 'Each workspace opens with an example library you can try.';
+  setBusy(false);
+}
+
 function feedback(error) {
   byId('error').hidden = !error;
+  byId('open-own-fallback').hidden = !error || byId('workspace-selection').hidden;
   byId('error').textContent = error ? String(error.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : '';
 }
 function setBusy(value) {
   busy = value;
   byId('fields').disabled = !ready || busy;
-  for (const button of document.querySelectorAll('.saved-library,.choice')) button.disabled = busy;
-  byId('status').textContent = value ? 'Starting your library…' : ready ? 'Ready. Choose a library to begin.' : 'Starting OSII…';
+  for (const button of document.querySelectorAll('.saved-library,.choice,.workspace')) button.disabled = !ready || busy;
+  byId('status').textContent = value ? 'Opening your workspace…' : ready ? '' : 'Starting OSII…';
 }
 async function open(identifier) {
   feedback(); setBusy(true);
@@ -47,6 +58,15 @@ function mode(value) {
 }
 byId('new-mode').addEventListener('click', () => mode(false));
 byId('existing-mode').addEventListener('click', () => mode(true));
+byId('back-to-workspaces').addEventListener('click', () => { showLibraries(false); feedback(); });
+byId('open-own-fallback').addEventListener('click', () => { showLibraries(true); feedback(); });
+for (const button of document.querySelectorAll('[data-workspace]')) {
+  button.addEventListener('click', async () => {
+    feedback(); setBusy(true);
+    try { await api.openWorkspace(button.dataset.workspace); }
+    catch (error) { feedback(error); setBusy(false); }
+  });
+}
 for (const button of document.querySelectorAll('[data-choose]')) {
   button.addEventListener('click', async () => {
     try { const selected = await api.chooseFolder(); if (selected) byId(button.dataset.choose).value = selected; }
@@ -75,8 +95,9 @@ api.onStatus(async value => {
   }
 });
 // Handles both a fast runtime and returning from an already-open library.
-api.profiles().then(async () => {
-  ready = true; setBusy(false); await refresh();
+api.launcherState().then(async state => {
+  await api.profiles();
+  ready = true; showLibraries(state.choosingLibrary); await refresh();
 }).catch(error => {
   if (!String(error.message).includes('No handler registered')) feedback(error);
 });

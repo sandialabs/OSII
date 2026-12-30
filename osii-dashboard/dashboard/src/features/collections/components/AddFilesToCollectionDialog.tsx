@@ -17,7 +17,7 @@ export function AddFilesToCollectionDialog({ open, onClose, collectionId }: { op
     <DialogTitle>Add files to collection</DialogTitle>
     <DialogContent dividers>
       <Stack spacing={1}>
-        <Typography variant="body2" color="text.secondary">Choose processed files from the OSII sidecar. Adding them never moves or copies the originals.</Typography>
+        <Typography variant="body2" color="text.secondary">Choose files from your library. The originals stay where they are.</Typography>
         {files.isLoading ? <Typography>Loading files…</Typography> : null}
         {files.isError ? <Alert severity="error">Could not load files.</Alert> : null}
         {(files.data?.summaries ?? []).map((file) => <FormControlLabel key={file.file_id} control={<Checkbox checked={selected.includes(file.file_id)} onChange={() => toggle(file.file_id)} />} label={`${file.filename ?? file.file_id}${file.source_relpath ? ` — ${file.source_relpath}` : ""}`} />)}

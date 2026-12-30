@@ -37,7 +37,12 @@ def test_context_budget_exclusions_are_visible_and_original_evidence_remains_int
                          decide=lambda ctx: Decision("abstain"), trace=trace)
     stage = next(s for s in trace.stages if s.kind == "context_selection")
     assert len(result.result.evidence) == 1 and result.result.evidence[0].text == passages[0].text
-    assert stage.excluded == [{"id": "b", "reason": "context count or character budget"}]
+    assert len(stage.excluded) == 1
+    excluded = stage.excluded[0]
+    assert (excluded["id"], excluded["file_id"], excluded["reason"]) == (
+        "b", "file-b", "context count or character budget",
+    )
+    assert excluded["text_truncated"] and excluded["text_characters"] == len(passages[1].text)
     assert stage.items[0]["text_characters"] == 15000
 
 

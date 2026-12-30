@@ -4,15 +4,12 @@ Use this guide for custom retrieval, query decomposition, reranking, context
 selection, or iterative question answering. These extend **Core RAG**, not the
 processor modules. Start in OSII-local; the same contracts transfer to the hosted server.
 
-For the research behind inspecting intermediate searches and evaluating their
-quality, see [Agent traces and evaluation for multi-step RAG](../extending/rag-strategies.md).
-
 ## Boundaries and code locations
 
 Processor modules contain exactly four OSII processor kinds: **extractor, synthesizer,
 enricher, embedder**. A reranker is an optional step in a RAG process. It is not
 a fifth kind and does not need a Processor SDK descriptor or registration in
-Setup's processor list. A RAG pipeline may consume the outputs of those four
+the Services processor list. A RAG pipeline may consume the outputs of those four
 components without becoming a processor itself.
 
 | Location under `osii-core/osii/rag/strategies/` | Responsibility |
@@ -20,6 +17,8 @@ components without becoming a processor itself.
 | `contracts.py` | Questions, evidence, scope, limits, decisions, results, and optional reranking contracts |
 | `haystack.py` | Bounded single-pass and iterative reference pipelines |
 | `reranking.py` | Validate candidate scores and select unchanged original evidence |
+| `selected_passages.py` | Find topic words and rank passages within one selected document |
+| `comprehensive.py` | Review full saved text in sections and combine findings with checked citations |
 | `profiles.py` | Versioned retrieval, reranking, and loop budgets |
 | `experiments.py` | Run a profile over explicit adapters; capture candidate/selected IDs and ranking scores |
 | `decisions.py` | Shared JSON decision prompt and parser, independent of model transport |
@@ -106,6 +105,82 @@ Passing no reranker explicitly preserves candidate order and selects the first
 reranking or choose another model. A broader strategy may implement a declared,
 traceable failure policy. An empty ranking is an explicit result, not a reason
 to restore discarded candidates silently.
+
+## Replace the Document Q&A passage ranker
+
+For a single file or a one-off selection, Core uses the planner’s search
+terms or derives them from the question. It searches the scoped lexical
+index once per distinct query. If a selected file has no index hits, Core
+chunks its preferred saved text in memory. A topic-free overview can still
+use samples. No extra model connection or index build is required.
+
+The default `rank_passages` scores matching terms and adjacent pairs.
+Replace it with a callable that implements the existing `Reranker` contract.
+For example, an application that imports OSII can register an alternative
+before serving requests.
+
+```python
+from osii.api.document_qa import passage_ranker
+from osii.main import app
+from osii.rag.strategies import RankedEvidence, RerankRequest
+
+def custom_rank(request: RerankRequest) -> list[RankedEvidence]:
+    # Illustrative term coverage. Replace this score with your own method.
+    terms = set(request.query.casefold().split())
+    scored = [RankedEvidence(item.id, len(terms.intersection(item.text.casefold().split())))
+              for item in request.candidates]
+    return sorted(scored, key=lambda item: -item.score)[:request.top_k]
+
+app.dependency_overrides[passage_ranker] = lambda: custom_rank
+```
+
+Serve this entry module’s `app` with the usual OSII environment. Removing
+the override restores the default. For an in-tree implementation, the
+provider in `osii/api/document_qa.py` can return the new callable directly.
+Use a local scorer unless the application explicitly authorizes sharing
+candidates with another service.
+
+Each call receives candidates from one authorized file. Long files use
+batches of at most 50 passages, with the previous winners included in the
+next batch. Core validates the returned IDs and scores, keeps the original
+passages, and takes one hit per document before taking a second. A question
+has room for up to 32 passages shared across distinct reads. The results
+flag incomplete coverage. Source selection, storage, citations, model
+routing and processor contracts stay in Core.
+
+Run `osii-core/rag-tests/test_selected_passages.py` and
+`osii-core/tests/test_qa_sources.py` to check scoring, replacement, coverage,
+and scope isolation.
+
+## Replace comprehensive question review
+
+**Examine every file** runs a Core RAG strategy over saved extractor output.
+It needs a chat connection. Embeddings and passage ranking are optional
+elsewhere and cannot exclude text from this review. The four processor
+kinds and their service contracts stay unchanged.
+
+The composition point is `osii.rag.strategies.comprehensive.DEFAULT`.
+To change the prompts or grouping, supply a new `ReviewStrategy` there.
+To change how evidence is read or combined, implement its `examine`
+and `combine` methods. Give every behavior change a new `version`.
+Keep model calls behind the supplied `ask` callback, which binds the
+approved connection and checkpoints validated replies. An examiner must
+return an explicit list for each section, including an empty list when
+no evidence qualifies. Keep exact source offsets and use only citations
+from the current group when combining findings.
+
+The default reviews sections of up to 16,000 characters and retains up
+to four cited findings per section. It combines groups of up to six,
+then combines their answers until one remains. An answer can omit detail.
+The stored evidence table retains all validated findings and includes
+files without findings or readable text. Core computes coverage from the
+section boundaries, independently of the model's answer.
+
+`domain/document_qa/comprehensive.py` owns approval, input verification
+and the Queue lifecycle. `coverage.py` owns per-file accounting, table
+revision publication and paged views. Exercise changes with
+`osii-core/tests/test_qa_comprehensive.py`, including scope isolation,
+interruption and retries. The dashboard uses the same API for all methods.
 
 ## Small standalone example
 
@@ -209,10 +284,9 @@ iterative planning is unavailable until a chat model is selected.
 
 The optional Core callable is `app.state.rag_reranker`. Deployment configuration
 can create it using the [independent endpoint settings](../operations/model-endpoints.md),
-or a Python composition root can supply a `Reranker` callable. The presentational
-`RagExperiments.tsx` components take typed data/callbacks and own no API calls;
-the local Chat panel supplies the client. Hosted PostgreSQL integration remains
-a separate adapter task, with authentication and permission checks preserved.
+or a Python composition root can supply a `Reranker` callable. The dashboard
+renders strategy metadata and execution records from Core. Core owns retrieval,
+model decisions, and the fixed source references shown in the guide.
 The CLI still selects `--strategy` and `--mode`; it has no profile flag.
 
 Comparisons capture question, scope, history, and chat settings once. Each mode
@@ -226,11 +300,24 @@ up to date with every source file. Avoid processing/editing during comparisons.
 The older HTTP search adapter still consumes the API's preview contract; a remote
 full-passage adapter is separate work.
 
-Inspect traces and download comparison JSON in Chat. Chat token usage is reported
-when the provider supplies it; query-embedding and custom reranker token/cost
-accounting are not included. Exports contain retrieved text and should stay
-outside Git. These tools prepare experiments; they do not score answer quality
-or select a strategy automatically for a dataset.
+In **Chat → Chat options**, the question mark beside **RAG strategy** opens
+the strategy guide. Its flow explains the planned stages for every strategy,
+including Configured chat and strategies with missing prerequisites. Under
+**Python source**, open the installed implementation at its definition or copy
+the local path and line for your editor.
+
+**Inspect agent trace** opens the actual execution timeline for each answer
+or comparison result. Select a step to see its inputs, outputs, evidence,
+and exclusions. Follow a document in **Evidence lineage** or use **Open
+source** to navigate to its passage. Iterative runs record each follow-up query
+and the accumulated context. A failed execution can retain the steps captured
+before it stopped.
+
+The local dashboard requests traces with `include_trace: true`. Direct API
+clients can use the same flag on chat and comparison requests. Traces live
+with the current response and can be downloaded as JSON. Exports can contain
+prompts and document excerpts. Experimental chat reports token usage when
+the provider supplies it. Configured chat reports provider attempts and timings.
 
 ## Tests and review expectations
 

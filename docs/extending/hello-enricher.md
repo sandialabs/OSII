@@ -84,13 +84,9 @@ make dev
 
 ## 3. Register and test the processor
 
-1. Open <http://localhost:5173/admin/processors>.
-2. Enter an ID such as `my-domain-enricher`.
-3. Enter your service's display name.
-4. Select kind `enricher`.
-5. Enter its reachable base URL.
-6. Select **Add processor**.
-7. Select **Health**, then **Test**. Both should pass.
+1. Open **Services → Register a processor service**.
+2. Enter the running processor’s base URL and select **Discover and register**.
+3. Check that OSII identifies the processor as an Enricher and select **Test**.
 
 When both OSII and the processor run in containers, use the processor's
 container-network URL rather than `localhost`: the OSII API calls it from a

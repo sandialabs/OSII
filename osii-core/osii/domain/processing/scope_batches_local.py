@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from osii.domain.processing.processor_actions import enricher_action
 from osii.domain.processing.scope_batches import (
     input_batches,
     coverage,
@@ -14,7 +15,7 @@ from osii.domain.processing.scope_batches import (
     request_scope,
     reduction_inputs,
     publication_outputs,
-    BatchLimits,
+    method_limits,
 )
 from osii.domain.processing.jobs import (
     get_run,
@@ -25,6 +26,8 @@ from osii.domain.processing.jobs import (
     honor_run_control,
 )
 from osii.domain.storage.atomic import atomic_write_text
+from osii.processor_sdk import processor_operation
+from osii.processor_sdk.diagnostics import redact
 
 
 def _read(path):
@@ -76,6 +79,13 @@ class LocalBatchStorage:
             row = _read(self.directory / f"{phase}-{level}-{index}.json")
             row["result"] = _read(result_path) if result_path.is_file() else None
             yield row
+
+    def map_results(self):
+        """Read compact checkpoints without loading the frozen input text."""
+        for index in range(self.count("map", 0)):
+            path = self.directory / f"result-map-{index}.json"
+            if path.is_file():
+                yield _read(path)
 
     def count(self, phase, level):
         return self.state()["levels"].get(f"{phase}:{level}", 0)
@@ -235,6 +245,23 @@ class LocalBatchStorage:
         progress = self.summary()
         if progress["processed_characters"] != progress["text_characters"]:
             raise ValueError("Not every saved-text character has completed its batch")
+        if progress["reduction"] == "tables":
+            from osii.domain.processing.batch_tables import combine_tables, locate_pages
+
+            final = combine_tables(
+                (locate_pages(row) for row in self.rows("map", 0)),
+                header["processor"], header["config"],
+            )
+            if honor_run_control(self.run_id):
+                return False
+        study = header.get("study")
+        if study:
+            from osii.domain.document_qa.review import review
+            if len(final["artifacts"]) != 1:
+                raise ValueError("Expected one structured evidence table.")
+            reviewed = review(self, study, final["artifacts"][0]["data"])
+            if reviewed is None:
+                return False
         outputs = publication_outputs(
             self.run_id,
             progress,
@@ -266,11 +293,16 @@ class LocalBatchStorage:
         provenance = {
             "run_id": self.run_id,
             "batch_run_id": self.run_id,
+            **({"system_prompt": header["system_prompt"]} if header.get("system_prompt") else {}),
+            **({"model_targets": get_run(self.run_id).get("model_targets", {})} if header.get("bindings") else {}),
+            **({"config": header["config"]} if progress["reduction"] == "tables" else {}),
             "scope": header["scope"],
             "member_ids": header["member_ids"],
             "inputs": header["source_inputs"],
             "input_summary": progress,
             "tool": header["processor"],
+            "operation": header.get("operation", "enrichment"),
+            "version": header.get("version"),
         }
         from osii.domain.artifacts.products import product_input_state
         from osii.domain.storage.commits import CommitConflict
@@ -297,74 +329,34 @@ class LocalBatchStorage:
                     else output["id"] + ".json"
                 )
                 write_artifact(self.root, directory / name, output["data"])
+            if study:
+                from osii.domain.document_qa.analysis import publish
+                result = publish(self, study, reviewed, provenance)
         run = get_run(self.run_id)
-        run["items"][0].update(status="done", finished_at=datetime.now(UTC).isoformat())
+        if study:
+            run["study_result"] = result
+            run["items"][0]["analysis"] = result.get("counts") or result["evidence"]
+            run["study_progress"] = {"phase": "Complete", "completed": 1, "total": 1}
+        run["items"][0].update(status="done", error=None, finished_at=datetime.now(UTC).isoformat())
         run.update(
             completed=1,
             status="done",
             finished_at=datetime.now(UTC).isoformat(),
             error=None,
+            error_phase=None,
         )
         save_run(run)
 
 
-def submit(root, payload):
-    from osii.domain.tool_actions import (
-        validate_tool_config,
-        _fingerprint,
-        resolve_enricher,
-        resolve_tool_models,
-        model_connection,
-        merged_processor_settings,
-    )
-    from osii.domain.artifacts.products import validate_scope
-    from osii.domain.artifacts.enrichment_artifacts import _scope_enrichment_dir
-    from osii.expert_context import resolve_expert_context
-    from osii.domain.scopes.membership import list_scope_file_ids
+def prepare_batches(root, members, limits, reduction, storage=None):
+    """Use the same input boundaries to estimate a run or freeze it for Queue."""
     from osii.domain.artifacts.text_representations import (
         get_preferred_text_representation,
     )
     from osii.domain.read.docs import get_doc_meta
 
-    scope = validate_scope(payload.get("scope") or {})
-    name = payload["enricher_name"]
-    tool = resolve_enricher(name)
-    descriptor = tool.describe()
-    supported = descriptor.get("capabilities", {}).get("scope_types")
-    if supported and scope["scope_type"] not in supported:
-        raise ValueError("This method does not support the selected scope")
-    config = {
-        **{
-            key: value["default"]
-            for key, value in descriptor.get("config_schema", {})
-            .get("properties", {})
-            .items()
-            if "default" in value
-        },
-        **merged_processor_settings(root, name, payload.get("enricher_config")),
-    }
-    validate_tool_config(descriptor.get("config_schema") or {}, config)
-    bindings = resolve_tool_models(
-        name,
-        descriptor.get("model_requirements") or {},
-        root,
-        payload.get("model_bindings") or {},
-    )
-    members = sorted(set(list_scope_file_ids(root, scope)))
-    if not members:
-        raise ValueError("No documents are in this scope")
-    scope_path = _scope_enrichment_dir(root, scope)[1]
-    run = create_run_record([scope_path], root, root, osii_root=root)
-    run_id = run["id"]
-    storage = LocalBatchStorage(root, run_id)
-    storage.directory.mkdir(parents=True, exist_ok=False)
-    batch_characters = min(
-        100000,
-        int(config.get("max_input_chars", 100000)),
-        int(config.get("window_chars", 100000)),
-    )
     summary = {
-        "batch_characters": batch_characters,
+        "batch_characters": limits.characters,
         "documents": len(members),
         "documents_with_text": 0,
         "documents_without_text": 0,
@@ -374,22 +366,22 @@ def submit(root, payload):
         "completed_documents": 0,
         "processed_characters": 0,
         "reduce_batches": 0,
-        "reduction": descriptor.get("capabilities", {}).get(
-            "batch_reduction", "partitioned"
-        ),
+        "reduction": reduction,
         "phase": "map",
     }
     sources = []
+    sections = {}
 
     def texts():
         for fid in members:
+            file = (get_doc_meta(root, fid) or {}).get("file", {})
             preferred = get_preferred_text_representation(root, fid)
             if preferred is None:
                 summary["documents_without_text"] += 1
                 sources.append(
                     {
                         "file_id": fid,
-                        "filename": fid,
+                        "filename": file.get("filename") or fid,
                         "has_text": False,
                         "full_chars": 0,
                         "source_sha256": None,
@@ -402,8 +394,6 @@ def submit(root, payload):
                 summary["text_characters"] += len(text)
             else:
                 summary["documents_without_text"] += 1
-            meta = get_doc_meta(root, fid) or {}
-            file = meta.get("file", {})
             row = {
                 "has_text": bool(text.strip()),
                 "file_id": fid,
@@ -422,38 +412,113 @@ def submit(root, payload):
             sources.append({k: v for k, v in row.items() if k != "text"})
             yield row
 
+    for index, items in enumerate(
+        input_batches(texts(), limits)
+    ):
+        summary["map_batches"] += 1
+        if reduction == "question":
+            fid = items[0]["file_id"]
+            sections[fid] = sections.get(fid, 0) + 1
+        if storage is None:
+            continue
+        if reduction in {"tables", "question"}:
+            from osii.domain.processing.batch_tables import freeze_pages
+
+            freeze_pages(root, items)
+        _save(
+            storage.directory / f"map-0-{index}.json",
+            {
+                "id": f"map-{index}",
+                "ordinal": index,
+                "phase": "map",
+                "level": 0,
+                "inputs": items,
+                "source_ranges": coverage(items),
+                "result": None,
+                "calls": {},
+            },
+        )
+        _save(
+            storage.directory / f"info-map-{index}.json",
+            {
+                "id": f"map-{index}",
+                "ordinal": index,
+                "phase": "map",
+                "level": 0,
+                "source_ranges": coverage(items),
+            },
+        )
+    if reduction == "question":
+        for source in sources:
+            source["sections"] = sections.get(source["file_id"], 0)
+    return summary, sources
+
+
+def submit(root, payload, *, study=None):
+    from osii.domain.tool_actions import (
+        validate_tool_config,
+        _fingerprint,
+        resolve_enricher,
+        resolve_tool_models,
+        model_connection,
+        merged_processor_settings,
+    )
+    from osii.domain.artifacts.products import validate_scope
+    from osii.domain.artifacts.enrichment_artifacts import _scope_enrichment_dir
+    from osii.expert_context import resolve_expert_context
+    from osii.domain.scopes.membership import list_scope_file_ids
+
+    scope = validate_scope(payload.get("scope") or {})
+    if study and "selection" in payload["scope"] and scope["scope_type"] == "root":
+        # The processor receives its canonical root scope with only these documents.
+        scope["selection"] = payload["scope"]["selection"]
+    name = payload["enricher_name"]
+    tool = resolve_enricher(name)
+    descriptor = tool.describe()
+    supported = descriptor.get("capabilities", {}).get("scope_types")
+    if supported and scope["scope_type"] not in supported:
+        raise ValueError("This method does not support the selected scope")
+    config = {
+        **{
+            key: value["default"]
+            for key, value in descriptor.get("config_schema", {})
+            .get("properties", {})
+            .items()
+            if "default" in value
+        },
+        **merged_processor_settings(root, name, payload.get("enricher_config")),
+    }
+    validate_tool_config(descriptor.get("config_schema") or {}, config)
+    limits = method_limits(descriptor, config)
+    bindings = resolve_tool_models(
+        name,
+        descriptor.get("model_requirements") or {},
+        root,
+        payload.get("model_bindings") or {},
+    )
+    members = sorted(set(list_scope_file_ids(root, scope)))
+    if study:
+        from osii.domain.document_qa.analysis import selection, STRUCTURED
+        if name != STRUCTURED or selection(members)["membership"] != study["membership"]:
+            raise ValueError("The selected documents changed. Ask the question again.")
+    if not members:
+        raise ValueError("No documents are in this scope")
+    scope_path = _scope_enrichment_dir(root, scope)[1]
+    run = create_run_record([scope_path], root, root, osii_root=root)
+    run_id = run["id"]
+    storage = LocalBatchStorage(root, run_id)
+    storage.directory.mkdir(parents=True, exist_ok=False)
     try:
-        for index, items in enumerate(
-            input_batches(texts(), BatchLimits(characters=batch_characters))
-        ):
-            _save(
-                storage.directory / f"map-0-{index}.json",
-                {
-                    "id": f"map-{index}",
-                    "ordinal": index,
-                    "phase": "map",
-                    "level": 0,
-                    "inputs": items,
-                    "source_ranges": coverage(items),
-                    "result": None,
-                    "calls": {},
-                },
-            )
-            _save(
-                storage.directory / f"info-map-{index}.json",
-                {
-                    "id": f"map-{index}",
-                    "ordinal": index,
-                    "phase": "map",
-                    "level": 0,
-                    "source_ranges": coverage(items),
-                },
-            )
-            summary["map_batches"] += 1
+        summary, sources = prepare_batches(
+            root, members, limits,
+            descriptor.get("capabilities", {}).get("batch_reduction", "partitioned"),
+            storage,
+        )
         if not summary["map_batches"]:
             raise ValueError("Read document text before running this tool")
         context = resolve_expert_context(root, scope, payload.get("expert_context"))
         header = {
+            **({"study": study} if study else {}),
             "summary": summary,
             "levels": {"map:0": summary["map_batches"]},
             "scope": scope,
@@ -461,9 +526,12 @@ def submit(root, payload):
             "source_inputs": sources,
             "processor": name,
             "title": descriptor.get("display_name", name),
+            "operation": processor_operation(descriptor, "enricher"),
+            "version": descriptor.get("version"),
             "config": config,
             "bindings": bindings,
             "expert_context": context,
+            "system_prompt": descriptor.get("system_prompt"),
             "descriptor_fingerprint": _fingerprint(descriptor),
             "model_fingerprints": {
                 cap: _fingerprint(model_connection(alias, root))
@@ -475,7 +543,10 @@ def submit(root, payload):
             status="queued",
             workflow="tool",
             tool_id=name,
-            tool_label=header["title"],
+            tool_action=enricher_action(descriptor),
+            tool_label=header["title"] if not study else "Document Q&A · " + study["study"]["kind"],
+            operation="analysis" if study else header["operation"],
+            **({"study_question": study["question"]} if study else {}),
             scope=scope,
             control_state="running",
             batch_progress=summary,
@@ -517,7 +588,7 @@ def _execute(job):
     )
     from osii.enrichment.common import frozen_scope_inputs
     from osii.domain.artifacts.enrichment_artifacts import capture_batch_outputs
-    from osii.processor_sdk import ProcessorClient, EnrichmentRequest
+    from osii.processor_sdk import EnrichmentRequest
 
     root = Path(job["payload"]["osii_store"])
     run_id = job["run_id"]
@@ -525,8 +596,18 @@ def _execute(job):
         return
     storage = LocalBatchStorage(root, run_id, job)
     header = storage.header()
+    if (header.get("study") or {}).get("kind") == "question":
+        from osii.domain.document_qa.comprehensive import execute_review
+        return execute_review(storage, header)
     tool = resolve_enricher(header["processor"])
-    if _fingerprint(tool.describe()) != header["descriptor_fingerprint"]:
+    descriptor = tool.describe()
+    if "operation" not in header:
+        # A pre-operation job can resume across the descriptor annotation.
+        # Preserve the old title and compare all execution fields as before.
+        descriptor = {key: value for key, value in descriptor.items() if key != "operation"}
+        if "display_name" in descriptor:
+            descriptor["display_name"] = header["title"]
+    if _fingerprint(descriptor) != header["descriptor_fingerprint"]:
         raise ValueError("The selected tool changed; start a new run")
     model_targets = {}
     for cap, alias in header["bindings"].items():
@@ -558,7 +639,7 @@ def _execute(job):
         )
         try:
             if hasattr(tool, "base_url"):
-                from osii.processors.remote import _model_context, _revoke_model_context
+                from osii.processors.remote import invoke_scope_processor
 
                 request = EnrichmentRequest(
                     request_id=f"{run_id}:{row['id']}",
@@ -571,28 +652,7 @@ def _execute(job):
                     config=header["config"],
                     expert_context=header["expert_context"],
                 )
-                context = _model_context(
-                    processor_name=header["processor"],
-                    descriptor=tool.describe(),
-                    request_id=request.request_id,
-                    osii_root=root,
-                )
-                try:
-                    request.model_context = context
-                    response = ProcessorClient(tool.base_url).enrich(request)
-                    if (
-                        response.request_id != request.request_id
-                        or response.processor.name != header["processor"]
-                        or response.processor.version != tool.describe()["version"]
-                    ):
-                        raise ValueError("Processor returned a mismatched batch result")
-                    if len(response.model_dump_json()) > 4_000_000:
-                        raise ValueError(
-                            "Batch output exceeds 4 MiB; use shorter processor output"
-                        )
-                    return response
-                finally:
-                    _revoke_model_context(context)
+                return invoke_scope_processor(root, tool, request)
             with (
                 frozen_scope_inputs(root, header["scope"], row["inputs"]),
                 capture_batch_outputs() as outputs,
@@ -640,6 +700,7 @@ def _execute(job):
         run.update(status="error", error=str(exc), error_phase="tool")
         run["items"][0].update(status="error", error=str(exc))
         save_run(run)
+        append_log(run_id, f"Batch attempt failed: {redact(str(exc))}")
         raise
 
 

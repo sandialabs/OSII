@@ -32,8 +32,9 @@ def tokenize(text: str) -> list[str]:
 
 class StatsKeywordsEnricher(BaseEnricher):
     name = "stats_keywords"
-    display_name = "Stats Keywords Enricher"
-    description = "Computes a simple frequency-based keyword list from preferred text."
+    operation = "analysis"
+    display_name = "Keyword frequencies"
+    description = "Count frequent words across the selection."
     version = "1.0"
 
     def enrich(

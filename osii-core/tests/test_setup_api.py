@@ -39,7 +39,7 @@ def test_setup_summary_treats_offline_baseline_as_ready(client, monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["overall_status"] == "ready_optional"
-    assert payload["headline"] == "Complete model setup for semantic search and AI chat"
+    assert payload["headline"] == "Complete model setup for AI-powered search and AI chat"
     assert payload["extraction_ready"] is True
     assert payload["ai_ready"] is False
     assert payload["methods"]["synthesizer"]["display_name"] == "Source excerpt preview — no AI"
@@ -148,3 +148,33 @@ def test_language_readiness_accepts_ollama_latest_name_and_handles_unreachable_e
     result = language_model_readiness(temp_osii_root)
     assert result["available"] is False
     assert "Not reachable" in result["detail"]
+
+
+def test_service_checks_do_not_open_document_folders(client, monkeypatch):
+    from osii.api import setup_routes
+
+    monkeypatch.setattr(setup_routes, "source_access_summary", lambda *_a, **_kw: 1 / 0)
+    monkeypatch.setattr(setup_routes, "intake_capability_readiness", lambda _: _offline_readiness())
+    monkeypatch.setattr(setup_routes, "_services", lambda: (False, []))
+    result = client.get("/api/admin/setup?include_source=false")
+    assert result.status_code == 200
+    assert "source" not in result.json()["readiness"]
+
+
+def test_service_probe_only_tests_registered_health_paths(client, monkeypatch):
+    from types import SimpleNamespace
+    from osii.api import setup_routes
+
+    service = {"id": "bridge", "url": "http://127.0.0.1:8888", "health_path": "/health"}
+    monkeypatch.setattr(setup_routes, "list_services", lambda: {"services": [service]})
+    called = []
+
+    def probe(url, **options):
+        called.append((url, options))
+        return SimpleNamespace(status_code=503)
+
+    monkeypatch.setattr(setup_routes.requests, "get", probe)
+    assert client.post("/api/admin/services/other/test").status_code == 404
+    response = client.post("/api/admin/services/bridge/test", json={"url": "http://example.invalid"})
+    assert response.json() == {"ok": False, "detail": "HTTP 503"}
+    assert called == [("http://127.0.0.1:8888/health", {"timeout": 5, "allow_redirects": False})]

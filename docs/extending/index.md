@@ -6,7 +6,7 @@ how a tool connects to Core-owned embeddings through a typed API.
 
 For retrieval, reranking, or iterative question-answering ideas, use the
 [Core RAG strategy authoring guide](rag-strategies.md). RAG extensions are separate
-from the four processor kinds below.
+from the processor contracts below.
 
 An OSII processor is a small HTTP service that performs one specialized task.
 It receives a self-contained, validated request and returns grounded text or a
@@ -23,21 +23,38 @@ list or `.env.example` edit is required. Follow the
 Declare offline tests in `[tool.osii.ci]` in the module pyproject.
 Existing `toolbox.*` processor IDs remain stable for saved-route compatibility.
 
-## Choose a processor kind
+For per-file trials and follow-up runs, see
+[Processing options](processing-options.md). A compatible processor appears
+in the shared panel through its descriptor.
 
-| You need to… | Kind | Typical input | Output |
-|---|---|---|---|
-| Recover the canonical text or source structure | **Extractor** | Source bytes and metadata | Text segments and source-derived artifacts |
-| Explain or summarize existing grounded text | **Synthesizer** | An object, folder, collection, or root scope | Grounded Markdown and citations |
-| Convert identified text into vectors | **Embedder** | Ordered IDs and text | Vectors in the same order |
-| Add domain-specific structured knowledge | **Enricher** | Existing text and scope metadata | Tables, graphs, entities, or wiki Markdown |
+See [Processor provenance](processor-provenance.md) for the evidence needed
+to trace an output back to its source in Data Viewer.
 
-Use an extractor when your parser defines what the source fundamentally says.
-Use an enricher when it adds a specialist interpretation alongside canonical
-text. For example, recovering text from a laboratory PDF is extraction;
-turning that recovered text into an experiment-results table or LLM wiki is
-enrichment. The exact output boundary is summarized in
-[canonical Processor API outputs](../reference/processor-api/canonical-outputs.md).
+## Add a processor
+
+Choose the **operation** by the question your processor answers. Choose the
+**kind** by the API it needs. A table can hold source data, enriched evidence
+or calculated findings.
+
+| Operation | Question | API kind and working example |
+| --- | --- | --- |
+| Extraction | What does the source contain? | [Extractor](../reference/processor-api/extraction.md) |
+| Enrichment | Which attributes or relationships can we identify? | [Enricher](hello-enricher.md) |
+| Analysis | Which patterns emerge from the evidence? | [Enricher with analysis](../reference/processor-api/analysis.md) |
+| Synthesis | How do we explain the evidence? | [Synthesizer](../reference/processor-api/synthesis.md) or an enricher for a structured wiki |
+| Embedding | How do we represent meaning for retrieval? | [Embedder](../reference/processor-api/embedding.md) |
+
+**Where to work**
+
+- **New method** — create a folder in `osii-processor-modules/`. Keep the
+  implementation, [manifest](processor-modules.md) and offline tests together.
+- **New input or operation** — start in `osii-core/osii/processor_sdk/models.py`
+  with `ProcessorOperation` and `ProcessorDescriptor`. Check catalog and durable
+  dispatch in `osii-core/osii/domain/tool_actions.py`, then the Queue and
+  Toolbox in `osii-dashboard/dashboard/src/features/`. Test compatibility with
+  existing descriptors and histories. See `osii-core/tests/test_analysis.py`.
+- **New visualization** — follow the [frontend guide](frontend-tools.md).
+  Reuse existing renderers for [standard products](../reference/processor-api/standard-artifacts.md).
 
 ## The extension path
 
@@ -49,12 +66,11 @@ enrichment. The exact output boundary is summarized in
 4. Implement the one method for its processor kind.
 5. Test representative, redistributable examples locally.
 6. Add its [module manifest](processor-modules.md), then restart `make dev`.
-7. Find it in **Setup**; configure any model bindings and processing settings.
+7. Find it in **Services** and configure any model bindings and processing settings.
 8. Use **Health** to test liveness and **Test** to validate the v1 contract.
 9. Run it against an ingested file and inspect the result in the dashboard.
 
-For services deployed independently, **Setup → Advanced & diagnostics → Custom
-Processor API services** can register an existing endpoint manually. Enter only
+For services deployed independently, **Services → Register a processor service** can register an existing endpoint manually. Enter only
 the base URL reachable by Core; OSII appends descriptor and operation paths.
 Manifest discovery manages local module startup; remote deployments remain explicit.
 

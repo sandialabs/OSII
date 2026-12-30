@@ -11,10 +11,18 @@
 <body>
   <main>
     <header><div class="brand">OSII<span>STANDALONE</span></div><p class="eyebrow">YOUR FILES. YOUR EVIDENCE.</p></header>
-    <h1>Open your library.</h1>
-    <p class="intro">Keep the evidence. Grow the intelligence.</p>
+    <h1 id="launcher-heading">Choose a workspace</h1>
+    <p id="launcher-intro" class="intro">Each workspace opens with an example library you can try.</p>
     <div id="status" role="status" aria-live="polite">Starting OSII…</div>
     <div id="error" role="alert" hidden></div>
+    <button id="open-own-fallback" type="button" hidden>Open my library</button>
+    <section id="workspace-selection" class="workspace-grid" aria-label="Workspaces">
+      <button class="workspace" data-workspace="legacy"><strong>Legacy Documents</strong><span>Read scans with OCR and review the saved text.</span></button>
+      <button class="workspace" data-workspace="inventory"><strong>Collection Inventory</strong><span>See what is in a large folder without reading file contents.</span></button>
+      <button class="workspace" data-workspace="business"><strong>Business Intelligence</strong><span>Build dashboards from document evidence.</span></button>
+    </section>
+    <div id="library-selection" hidden>
+    <button id="back-to-workspaces" type="button">Back to workspaces</button>
     <section id="saved-section" hidden aria-labelledby="saved-heading"><h2 id="saved-heading">Your libraries</h2><div id="saved"></div></section>
     <section class="panel" aria-labelledby="library-heading">
       <div class="section-heading"><h2 id="library-heading">Choose a library</h2><button class="help" id="help" aria-label="About libraries and included capabilities">?</button></div>
@@ -35,12 +43,13 @@
         </fieldset>
       </form>
     </section>
+    </div>
     <footer><span>Extraction, OCR and keyword search work offline.</span><button id="diagnostics">Export diagnostics</button><button id="desktop-options" hidden>Desktop options</button><span id="version"></span></footer>
   </main>
   <dialog id="help-dialog" aria-labelledby="help-title"><h2 id="help-title">A library keeps your work</h2>
     <p>OSII reads original documents where they are. A new library stores extracted text, provenance, collections and processing state separately on local disk.</p>
     <p>To continue existing work, choose its .osii folder. Optionally select its configuration folder to reuse model connections and settings. Stop the other OSII application first.</p>
-    <p>PDF, DOCX, PPTX, XLSX, common text formats and full-page OCR are included. Semantic search and AI answers use a model connection you can add later in Setup.</p>
+    <p>PDF, DOCX, PPTX, XLSX, common text formats, OCR, and semantic search work offline. Connect a language model in Setup for generated answers and research reports.</p>
     <p>This installer does not include Java/Tika, PostgreSQL or specialist processor runtimes. Existing external processors can be connected through Setup. Dataset text extraction is included; specialist dataset analysis is separate.</p>
     <button id="close-help" class="primary">Got it</button>
   </dialog>

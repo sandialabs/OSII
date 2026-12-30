@@ -4,16 +4,29 @@ from math import isfinite
 
 import requests
 
+from osii.openai_transport import request_openai
 
-def probe_model(base_url: str, protocol: str, token: str, model: str, capability: str) -> dict:
+
+def probe_model(base_url: str, protocol: str, token: str, model: str, capability: str, *, advanced: dict | None = None) -> dict:
     ollama = protocol == "ollama"
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     path = ("/api/embed" if ollama else "/embeddings") if capability == "embedding" else ("/api/chat" if ollama else "/chat/completions")
     body = {"model": model, "input": ["OSII connection test"]} if capability == "embedding" else {
         "model": model, "messages": [{"role": "user", "content": "Reply OK."}],
         **({"stream": False, "options": {"num_predict": 8}} if ollama else {"max_tokens": 8})}
+    # Reasoning models may need more than eight tokens to produce a visible reply.
+    if not ollama and capability == "chat":
+        chat = (advanced or {}).get("chat", {})
+        if chat.get("reasoning_effort") or chat.get("token_parameter") == "max_completion_tokens":
+            body["max_tokens"] = 256
     try:
-        response = requests.post(base_url.rstrip("/") + path, headers=headers, json=body, timeout=(3, 20))
+        if ollama:
+            response = requests.post(base_url.rstrip("/") + path, headers=headers, json=body, timeout=(3, 20))
+        else:
+            response = request_openai(
+                requests.post, base_url.rstrip("/"), path, payload=body,
+                headers=headers, timeout=(3, 20), advanced=advanced,
+            )
         response.raise_for_status()
         result = response.json()
         if capability == "embedding":

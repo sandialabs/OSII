@@ -53,7 +53,10 @@ def frozen_scope_inputs(osii_root: Path, scope: dict, documents: list[dict]):
         _SCOPE_INPUTS.reset(token)
 
 
-def snapshot_scope(osii_root: Path, scope: dict, *, max_documents: int = 1000, max_chars: int = 200000) -> dict:
+def snapshot_scope(
+    osii_root: Path, scope: dict, *, max_documents: int = 1000,
+    max_chars: int = 200000, tail_chars: int = 0,
+) -> dict:
     """Freeze membership and bounded, disclosed excerpts from canonical sidecars."""
     file_ids = sorted(set(list_scope_file_ids(osii_root, scope)))
     if not file_ids:
@@ -76,13 +79,17 @@ def snapshot_scope(osii_root: Path, scope: dict, *, max_documents: int = 1000, m
         path = osii_root / preferred["path"]
         info = path.stat()
         count = min(len(text), allowance)
-        excerpt = text[:count]
+        tail = min(max(0, tail_chars), count) if count < len(text) else 0
+        spans = [{"start": 0, "end": count - tail}]
+        if tail:
+            spans.append({"start": len(text) - tail, "end": len(text)})
+        excerpt = "".join(text[span["start"]:span["end"]] for span in spans)
         documents.append({"file_id": file_id, "representation": preferred["name"],
                           "kind": preferred["kind"], "path": preferred["path"], "text": excerpt,
                           "source_sha256": hashlib.sha256(text.encode()).hexdigest(),
                           "extraction_id": preferred.get("extraction_id"),
                           "size": info.st_size, "mtime_ns": info.st_mtime_ns,
-                          "full_chars": len(text), "retained_spans": [{"start": 0, "end": count}],
+                          "full_chars": len(text), "retained_spans": spans,
                           "truncated": count < len(text)})
     if not documents:
         raise ValueError("Read document text before running this tool.")

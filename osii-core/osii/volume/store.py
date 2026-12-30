@@ -128,6 +128,11 @@ def database_path(osii_root: Path | None = None) -> Path:
     root = osii_root or Path(os.getenv("OSII_ROOT", "./data_volume/.osii"))
     # Honor an explicitly configured pilot database without migrating it.
     configured = os.getenv("OSII_INVENTORY_DB", "") or os.getenv("OSII_VOLUME_DB", "")
+    # A pilot inventory belongs only to the original workspace.
+    if configured and osii_root is not None and root.resolve() != Path(
+        os.getenv("OSII_ROOT", "./data_volume/.osii")
+    ).expanduser().resolve():
+        configured = ""
     return (
         Path(configured or root / "state" / "inventory.sqlite3").expanduser().resolve()
     )
@@ -373,13 +378,15 @@ class VolumeStore:
             )
         return self.source(source_id)
 
-    def new_scan(self, source_id: int, options: ScanOptions | None = None) -> int:
+    def new_scan(self, source_id: int, options: ScanOptions | None = None, *, desktop=False) -> int:
         source = self.source(source_id)
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute(
-                "SELECT 1 FROM runs WHERE kind='scan' AND source_id=? AND status IN ('queued','running','paused')",
-                (source_id,),
+                    """SELECT 1 FROM runs WHERE kind='scan' AND source_id=?
+                    AND status IN ('queued','running','paused')
+                    AND (? = 0 OR json_extract(payload,'$.desktop') = 1)""",
+                    (source_id, desktop),
             ).fetchone():
                 raise ValueError(
                     "Resume or cancel the existing scan before starting another"
@@ -393,6 +400,7 @@ class VolumeStore:
                         {
                             **(options or ScanOptions()).model_dump(),
                             "source_generation": source["generation"],
+                            **({"desktop": True} if desktop else {}),
                         }
                     ),
                     now,
@@ -794,21 +802,28 @@ class VolumeStore:
                 raise ValueError(f"Cannot {action} a {state} run")
         return self.run(run_id)
 
-    def claim(self, owner: str) -> dict | None:
+    def claim(self, owner: str, *, desktop_root: str | None = None) -> dict | None:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             now = time.time()
+            scope = ""
+            values = ()
+            if desktop_root is not None:
+                scope = """ AND kind='scan' AND json_extract(payload,'$.desktop') = 1
+                    AND source_id IN (SELECT id FROM sources WHERE root=?)"""
+                values = (desktop_root,)
             # Exactly one active coordinator across scanner/processor processes.
             if conn.execute(
-                "SELECT 1 FROM runs WHERE owner IS NOT NULL AND lease_until>?", (now,)
+                "SELECT 1 FROM runs WHERE owner IS NOT NULL AND lease_until>?" + scope, (now, *values),
             ).fetchone():
                 return None
             conn.execute(
-                "UPDATE runs SET status=CASE WHEN status='running' THEN 'queued' ELSE status END,owner=NULL,lease_until=NULL WHERE owner IS NOT NULL AND lease_until<=?",
-                (now,),
+                "UPDATE runs SET status=CASE WHEN status='running' THEN 'queued' ELSE status END,owner=NULL,lease_until=NULL WHERE owner IS NOT NULL AND lease_until<=?" + scope,
+                (now, *values),
             )
             row = conn.execute(
-                "SELECT * FROM runs WHERE status='queued' AND owner IS NULL ORDER BY id LIMIT 1"
+                "SELECT * FROM runs WHERE status='queued' AND owner IS NULL" + scope + " ORDER BY id LIMIT 1",
+                values,
             ).fetchone()
             if not row:
                 return None

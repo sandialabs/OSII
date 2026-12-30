@@ -102,7 +102,7 @@ class Supervisor:
         self.log.info(json.dumps(row))
         self.events.setdefault(service, deque(maxlen=100)).append(row)
 
-    def environment_for(self, profile: dict, ports: dict[str, int]) -> dict[str, str]:
+    def child_environment(self) -> dict[str, str]:
         # Never inherit deployment flags, provider credentials or PYTHONPATH
         # from a source checkout. Proxy/certificate settings remain explicit OS
         # integration options; Windows system trust is enabled in each child.
@@ -121,15 +121,22 @@ class Supervisor:
             paths.extend(core / "services" / name for name in
                          ("local-extractor", "local-tesseract", "local-synthesizer", "local-embedder", "local-enricher", "model-provider-bridge"))
             env["PYTHONPATH"] = os.pathsep.join(map(str, paths))
-        runtime = self.profiles.directory / "profiles" / profile["id"]
+        env.update(PYTHONUNBUFFERED="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        return env
+
+    def environment_for(self, profile: dict, ports: dict[str, int]) -> dict[str, str]:
+        env = self.child_environment()
+        runtime = Path(profile["library"]).parent if profile.get("example") else (
+            self.profiles.directory / "profiles" / profile["id"]
+        )
         modules = runtime / "modules"
         modules.mkdir(exist_ok=True)
         bridge = f"http://127.0.0.1:{ports['model-bridge']}"
         processors = [f"http://127.0.0.1:{port}" for name, port in ports.items() if name in SERVICES and name != "model-bridge"]
         processors += [bridge + f"/{provider}/{kind}" for provider in ("ollama", "openai") for kind in ("embedder", "synthesizer")]
         env.update({
-            "PYTHONUNBUFFERED": "1", "OSII_STANDALONE": "1", "OSII_STORAGE_BACKEND": "sidecar",
-            "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+            "OSII_DESKTOP_LIBRARY_NAME": profile["name"],
+            "OSII_STANDALONE": "1", "OSII_STORAGE_BACKEND": "sidecar",
             "OSII_RUNTIME_DIR": str(runtime), "OSII_ROOT": profile["library"], "OSII_CONFIG_DIR": profile["config"],
             "OSII_ENV_FILE": str(Path(profile["config"]) / "secrets.env"), "OSII_ACTIVE_PROFILE": profile["id"],
             "OSII_ALLOW_LOCAL_CONFIG_WRITES": "true", "OSII_PROCESSOR_MODULES_DIR": str(modules),
@@ -146,6 +153,8 @@ class Supervisor:
             "OSII_PREVIEW_URL": f"http://127.0.0.1:{ports['synthesizer']}",
             "OSII_ENRICHER_URL": f"http://127.0.0.1:{ports['enricher']}",
         })
+        if profile.get("example"):
+            env["OSII_DESKTOP_EXAMPLE"] = "1"
         if "embeddinggemma" in ports:
             from osii_embeddinggemma import MODEL_ID, PROCESSOR_ID
             engine, model = embedding_assets()
@@ -231,13 +240,39 @@ class Supervisor:
         phase = self.phases.get(service.id, "process_starting")
         raise RuntimeError(f"The bundled {service.id} process did not become ready within {int(timeout)} seconds ({last_problem}; {phase}).")
 
-    def start(self, identifier: str) -> dict:
+    def open_example_profile(self) -> dict:
+        from .example import example_profile
+
+        directory = self.profiles.directory
+        if profile := example_profile(directory):
+            return profile
+        # Native libraries can block on the Windows CRT while the supervisor is
+        # reading commands. Initialize the bundled documents in an owned helper.
+        self.environment = self.child_environment()
+        self.environment["OSII_DESKTOP_DATA_DIR"] = str(directory)
+        example = Service("example")
+        try:
+            self.spawn(example)
+            deadline = time.monotonic() + 45
+            while example.process.poll() is None and time.monotonic() < deadline:
+                if self.stopping.wait(0.1):
+                    raise RuntimeError("Example preparation was cancelled.")
+            if example.process.returncode == 0 and (profile := example_profile(directory)):
+                return profile
+            self.record("example", "startup_failed", exit_code=example.process.returncode)
+            raise RuntimeError("OSII could not prepare the example library. Try again or open your own library.")
+        finally:
+            self.stop(example)
+            self.environment = {}
+
+    def start(self, identifier: str, *, example=False, inventory=False) -> dict:
         if self.profile:
             raise ValueError("Close the current library before opening another.")
-        profile = self.profiles.get(identifier)
+        profile = self.open_example_profile() if example else self.profiles.get(identifier)
         root, source = Path(profile["library"]), Path(profile["source"])
         require_local(root)
-        validate_source(source, root)
+        if not inventory or source.is_dir():
+            validate_source(source, root)
         self.library_lock = LibraryLock(root).acquire()
         reserved: dict[str, socket.socket] = {}
         try:
@@ -250,6 +285,9 @@ class Supervisor:
             ports = {name: sock.getsockname()[1] for name, sock in reserved.items()}
             self.token = secrets.token_urlsafe(48)
             self.environment = self.environment_for(profile, ports)
+            inventory_only = inventory and not source.is_dir()
+            if inventory_only:
+                self.environment["OSII_DESKTOP_INVENTORY_ONLY"] = "1"
             self.environment.update(OSII_SERVICE_SUPERVISOR_URL=f"http://127.0.0.1:{ports['control']}",
                                     OSII_SERVICE_SUPERVISOR_TOKEN=secrets.token_urlsafe(48))
             self.profile = profile
@@ -265,11 +303,15 @@ class Supervisor:
             for name in (*service_names, "api"):
                 if name != "embeddinggemma":
                     self.wait_ready(self.services[name])
-            worker = self.services["worker"] = Service("worker")
-            self.spawn(worker)
+            inventory_worker = self.services["inventory"] = Service("inventory")
+            self.spawn(inventory_worker)
+            if not inventory_only:
+                worker = self.services["worker"] = Service("worker")
+                self.spawn(worker)
             self.stopping.wait(0.25)
             self.check_processes()
-            return {"url": self.services["api"].url, "token": self.token, "profile": profile}
+            return {"url": self.services["api"].url, "token": self.token, "profile": profile,
+                    "inventoryOnly": inventory_only}
         except BaseException:
             self.close_library()
             raise
@@ -437,7 +479,9 @@ def serve(directory: Path) -> int:
                         raise ValueError("Invalid library selection")
                     result["result"] = supervisor.profiles.create(**fields)
                 elif action == "open_profile":
-                    result["result"] = supervisor.start(str(payload.get("profile_id", "")))
+                    result["result"] = supervisor.start(str(payload.get("profile_id", "")), inventory=payload.get("inventory") is True)
+                elif action == "open_example":
+                    result["result"] = supervisor.start("", example=True)
                 elif action == "close_library":
                     supervisor.close_library()
                     result["result"] = {"closed": True}

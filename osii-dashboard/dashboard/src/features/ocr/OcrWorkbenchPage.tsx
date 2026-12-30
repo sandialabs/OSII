@@ -1,6 +1,8 @@
+import { ToolHistory, useRecentView } from "../../components/discovery/ToolHistory";
+import { ToolTitle } from "../../components/workbench/ToolWorkspace";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   Alert, Autocomplete, Button, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, Divider, IconButton, LinearProgress, MenuItem, Paper, Stack, TextField, Typography,
@@ -11,10 +13,8 @@ import { getIntakeReadiness, getProcessingRun } from "../../api/queue";
 import type { ProcessingRun } from "../../api/types";
 import { useObjectExtractionJob } from "../../hooks/useObjectExtractionJob";
 import { useObject } from "../../hooks/useObject";
-import { ocrSourceTypes, sourceCompatibility } from "../../domain/fileCompatibility";
-import { ocrWorkbench } from "../../domain/workbench";
+import { ocrSourceTypes, sourceCompatibility, sourceExtension } from "../../domain/fileCompatibility";
 import { LocationBrowser, type PickedFile } from "../../components/discovery/LocationBrowser";
-import { LibraryFlow } from "../../components/workbench/LibraryFlow";
 import { buildFileRoute, buildRunRoute } from "../../utils/routes";
 import { DocumentReadingPane } from "../files/components/DocumentReadingPane";
 import { ExtractionVersions } from "../files/components/ExtractionVersions";
@@ -45,9 +45,11 @@ export function OcrWorkbenchPage() {
   const runItem = run.data?.items?.[0];
   const fileId = params.get("file_id") ?? (runItem?.status === "done" ? runItem.file_id : "") ?? "";
   const readiness = useQuery({ queryKey: ["intake", "readiness"], queryFn: getIntakeReadiness, staleTime: 30_000 });
-  const files = useQuery({
+  const files = useInfiniteQuery({
     queryKey: ["ocr", "catalog", fileSearch],
-    queryFn: ({ signal }) => findCatalogFiles(fileSearch, signal),
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) => findCatalogFiles(fileSearch, signal, pageParam),
+    getNextPageParam: (page, _, previous) => page.next_cursor === previous ? undefined : page.next_cursor,
     enabled: pickerOpen,
     staleTime: 30_000,
   });
@@ -58,22 +60,23 @@ export function OcrWorkbenchPage() {
   });
   const readyFile = current.data?.meta.file;
   const file = readyFile ?? (picked ? { filename: picked.name, mime: picked.mime ?? null } : undefined);
-  const options = (files.data?.items ?? []).map(item => ({
+  const options = (files.data?.pages.flatMap(page => page.items) ?? []).map(item => ({
     id: item.file_id,
     label: item.source_relpath || item.filename || item.file_id,
   }));
   const selected = options.find(item => item.id === fileId) ?? (fileId ? { id: fileId, label: readyFile?.filename ?? fileId } : null);
+  useRecentView("ocr", fileId && readyFile ? {
+    title: readyFile.filename || "OCR Workbench", source: { kind: "object", id: fileId },
+    to: "/tools/ocr?file_id=" + encodeURIComponent(fileId),
+  } : undefined);
   const canLeave = () => !editing || window.confirm("Discard unsaved text edits?");
 
   return (
-    <Stack spacing={2.5} sx={{ maxWidth: 1200, mx: "auto" }}>
-      <Stack spacing={0.5}>
-        <Stack direction="row" alignItems="center" spacing={1}>
-          <Typography component="h1" variant="h4" fontWeight={750}>OCR Workbench</Typography>
-          <IconButton aria-label="About OCR Workbench" onClick={() => setHelpOpen(true)}><HelpOutline /></IconButton>
-        </Stack>
-        <Typography color="text.secondary">One file · Run OCR or correct saved text</Typography>
-        <LibraryFlow {...ocrWorkbench.flow} />
+    <Stack spacing={1.5} sx={{ maxWidth: 1200, mx: "auto" }}>
+      <Stack direction="row" alignItems="center" gap={0.5}>
+        <ToolTitle title="OCR Workbench" icon="ocr" />
+        <IconButton size="small" aria-label="About OCR Workbench" onClick={() => setHelpOpen(true)}><HelpOutline fontSize="small" /></IconButton>
+        <ToolHistory tool="ocr" disabled={editing} />
       </Stack>
       <Paper variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1.5}>
@@ -84,7 +87,11 @@ export function OcrWorkbenchPage() {
               open={pickerOpen} onOpen={() => setPickerOpen(true)}
               onClose={() => { setPickerOpen(false); setFileSearch(""); }}
               onInputChange={(_, value, reason) => { if (reason === "input" || reason === "clear") setFileSearch(value.trim()); }}
-              noOptionsText={files.data?.next_cursor ? "Search by filename to narrow the results" : "No files found"}
+              ListboxProps={{ onScroll: ({ currentTarget: list }) => {
+                if (files.hasNextPage && !files.isFetching && list.scrollHeight - list.scrollTop - list.clientHeight < 160)
+                  void files.fetchNextPage();
+              } }}
+              noOptionsText={files.isError ? "Could not load files" : "No files found"}
               onChange={(_, item) => { if (canLeave()) { setPicked(undefined); setParams(item ? { file_id: item.id } : {}); } }}
               renderInput={input => <TextField {...input} label="Choose a library file" size="small" />}
               sx={{ flex: 1 }}
@@ -98,7 +105,7 @@ export function OcrWorkbenchPage() {
           />
           {files.isError && <Alert severity="warning" action={<Button onClick={() => void files.refetch()}>Retry</Button>}>Could not load library files.</Alert>}
           {readiness.isError && <Alert severity="error" action={<Button onClick={() => void readiness.refetch()}>Retry</Button>}>Could not check OCR methods.</Alert>}
-          {readiness.isSuccess && !methods.length && <Alert severity="info" action={<Button component={Link} to="/admin/processors">Setup</Button>}>No OCR method is configured.</Alert>}
+          {readiness.isSuccess && !methods.length && <Alert severity="info" action={<Button component={Link} to="/services#processors-heading">Services</Button>}>No OCR method is configured.</Alert>}
           {fileId && current.isPending && <LinearProgress aria-label="Loading selected file" />}
           {fileId && current.isError && <Alert severity="error">Could not load the selected file. {current.error.message}</Alert>}
           {(file || runId) && <OcrDocument key={fileId || picked?.path || runId} fileId={fileId} file={file}
@@ -131,12 +138,14 @@ function OcrDocument({ fileId, file, picked, run, sourceActive, methods, catalog
 }) {
   const [params, setParams] = useSearchParams();
   const [methodId, setMethodId] = useState("");
+  const [pdfMode, setPdfMode] = useState<"missing_text" | "all_pages">("missing_text");
   const [page, setPage] = useState(1);
   const [segmentId, setSegmentId] = useState<string | null>(null);
   const client = useQueryClient();
   const runId = params.get("run_id") ?? "";
   const variantId = params.get("extraction_id") ?? "";
   const method = methods.find(item => item.id === methodId && item.available) ?? methods.find(item => item.available);
+  const hasPdfMode = sourceExtension(file?.filename) === ".pdf" && method?.id === "local.tesseract-page-ocr";
   const versions = useQuery({ queryKey: ["objects", fileId, "extractions"], queryFn: () => getObjectExtractions(fileId), enabled: Boolean(fileId) });
   const refreshFile = () => Promise.all([
     client.invalidateQueries({ queryKey: ["objects", fileId] }),
@@ -184,10 +193,16 @@ function OcrDocument({ fileId, file, picked, run, sourceActive, methods, catalog
           <MenuItem value="" disabled>Choose a ready method</MenuItem>
           {methods.map(item => <MenuItem key={item.id} value={item.id} disabled={!item.available}>{item.display_name}{item.available ? "" : " · unavailable"}</MenuItem>)}
         </TextField>}
+        {hasPdfMode && <TextField select label="PDF pages" size="small" value={pdfMode} disabled={running}
+          onChange={event => setPdfMode(event.target.value as typeof pdfMode)}>
+          <MenuItem value="missing_text">Pages without text</MenuItem>
+          <MenuItem value="all_pages">Force OCR on every page</MenuItem>
+        </TextField>}
         <Button variant="contained" disabled={!method || !sourceActive || running || run.isError || editing}
           onClick={() => {
             if (!method) return;
-            queue.mutate({ extractor_name: method.id, extraction_policy: "save_variant" }, {
+            queue.mutate({ extractor_name: method.id, extraction_policy: "save_variant",
+              pdf_ocr_mode: hasPdfMode ? pdfMode : undefined }, {
               onSuccess: job => {
                 setPage(1);
                 setSegmentId(null);
@@ -201,7 +216,7 @@ function OcrDocument({ fileId, file, picked, run, sourceActive, methods, catalog
       </Stack>
       {file && !sourceActive && <Alert severity="warning">Original file is unavailable.</Alert>}
       {file && catalogLoaded && !methods.length && <Alert severity="info">No OCR method accepts this file type.</Alert>}
-      {methods.length > 0 && !method && <Alert severity="warning" action={<Button component={Link} to="/admin/processors">Setup</Button>}>{methods[0].detail || "No compatible OCR method is ready."}</Alert>}
+      {methods.length > 0 && !method && <Alert severity="warning" action={<Button component={Link} to="/services#processors-heading">Services</Button>}>{methods[0].detail || "No compatible OCR method is ready."}</Alert>}
       {queue.isError && <Alert severity="error">{queue.error.message}</Alert>}
       {run.isError && <Alert severity="warning" action={<Button onClick={() => void run.refetch()}>Retry status</Button>}>Could not check this OCR run.</Alert>}
       {runId && status && <Stack spacing={1}>

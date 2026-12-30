@@ -1,7 +1,5 @@
-import { ToolContext } from "../../../components/workbench/ToolContext";
 // src/features/chat/pages/ChatPage.tsx
 import { useMemo } from "react";
-import { Stack, Typography } from "@mui/material";
 import { useSearchParams } from "react-router-dom";
 
 import type { ScopeDescribeRequest } from "../../../api/types";
@@ -42,16 +40,5 @@ export function ChatPage() {
     [searchParams],
   );
 
-  return (
-    <Stack spacing={2.5}>
-      <Stack spacing={0.5}>
-        <Typography variant="h5" fontWeight={700}>
-          Chat
-        </Typography>
-        <ToolContext id="chat" />
-      </Stack>
-
-      <ChatPanel scope={scope} />
-    </Stack>
-  );
+  return <ChatPanel key={JSON.stringify(scope)} scope={scope} />;
 }

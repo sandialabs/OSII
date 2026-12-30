@@ -1,5 +1,6 @@
 """One-folder runtime. Build from the monorepo root on the target OS."""
 from pathlib import Path
+from osii.rag.strategies.profiles import STRATEGY_SOURCE
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 root = Path(SPECPATH).parent
@@ -11,6 +12,9 @@ hidden.append("osii_embeddinggemma.main")
 for service in services:
     hidden += collect_submodules(service)
 data = collect_data_files("osii") + collect_data_files("bm25s")
+# The strategy guide displays these specific source files beside its traces.
+for filename, _ in STRATEGY_SOURCE.values():
+    data.append((str(root / "osii-core" / "osii" / filename), str(Path("osii") / Path(filename).parent)))
 for file in ("nist-cloud-computing.pdf", "README.md"):
     data.append((str(root / "scripts" / "demo-data" / file), "scripts/demo-data"))
 for package in ("osii", "jsonschema", "jsonschema_specifications", "referencing", "tqdm"):

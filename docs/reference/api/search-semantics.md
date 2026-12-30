@@ -160,22 +160,32 @@ When rendering search results:
 
 ## Dashboard history and suggestions
 
-The dashboard's recent searches are convenience state, not an API or canonical
-OSII artifact. It stores at most 20 entries under the versioned browser key
-`osii.activity-history.v1`. A search entry contains only the query, timestamp,
-scope identifiers, and requested mode. Repeating an identical query in the
-same scope moves it to the top with the newest requested mode. Users can remove
-one entry or clear the list.
+In OSII-local, **View all** and **History** open the active library's
+[saved work](../catalog.md#local-tool-history) across all sources. Search
+records each submission, including repeats and failures. Opening a saved
+result does not run a search. Use **Run again** for fresh results.
+Filter by query, report prompt or chat question, including follow-ups.
 
-Chat prompts use the same browser-local store and limit but never store model
-answers, citations, providers, or retrieved text. Selecting an old prompt only
-prefills the input; it never sends a request automatically. If browser storage
-is disabled or corrupt, Search and Chat behave normally with empty history.
+To remove one entry, select its trash icon and confirm. Removing a chat
+deletes the whole saved conversation. Removing a report deletes its saved
+draft. Source documents and processing records stay intact.
 
-Scope suggestions come from the canonical
-`keywords--noun_adjective_ngrams.json` enrichment. The dashboard reads up to
-six ranked phrases and launches hybrid search in the same root or collection
-scope. BM25 remains the backend fallback when semantic retrieval is
+In Chat, select a conversation in **History** to resume it with its original
+source. Choose **Reuse** to copy a question into the current chat instead.
+For a conversation with follow-ups, select the question you want. The source
+stays selected and the question remains editable until you press **Send**.
+Older browser shortcuts appear in the same dialog. Hosted sessions without
+local library history keep up to 20 prompts in this browser.
+
+Chat, Search and Reports show built-in examples for the task. Opening
+these tools makes no model request for suggestions. Choosing a question
+or report idea fills the draft. Selecting an example search runs it.
+
+**Search → Explore by keyword** reads up to six terms from the selected
+source’s saved keyword enrichment. These terms can be normalized, and
+batch samples have no overall rank. They are useful search hints but may
+never appear verbatim in the documents. Selecting a term starts hybrid
+search in the current scope, with BM25 fallback if semantic retrieval is
 unavailable. No history or suggestion state is exported with `.osii`.
 
 

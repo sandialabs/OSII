@@ -22,6 +22,7 @@ class ChatRequest(BaseModel):
     history: list[ChatTurn] = Field(default_factory=list)
     top_k: int | None = Field(default=None, ge=1, le=50)
     profile_id: str = Field(default="default", max_length=100)
+    include_trace: bool = False
 
 
 class CitationModel(BaseModel):
@@ -47,6 +48,7 @@ class ChatResponse(BaseModel):
     profile_id: str = "default"
     model: str | None = None
     experiment: dict[str, Any] | None = None
+    agent_trace: dict[str, Any] | None = None
 
 
 class CompareRequest(BaseModel):
@@ -54,6 +56,7 @@ class CompareRequest(BaseModel):
     scope: ScopeModel
     history: list[ChatTurn] = Field(default_factory=list, max_length=12)
     profile_ids: list[str] = Field(default_factory=lambda: ["lexical-v1", "hybrid-v1"], min_length=2, max_length=3)
+    include_trace: bool = False
 
     @field_validator("profile_ids")
     @classmethod
@@ -68,6 +71,7 @@ class ComparedRun(BaseModel):
     status: Literal["ok", "error"]
     response: ChatResponse | None = None
     error: str | None = None
+    agent_trace: dict[str, Any] | None = None
 
 
 class ComparisonResponse(BaseModel):

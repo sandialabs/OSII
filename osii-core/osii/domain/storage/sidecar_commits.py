@@ -194,7 +194,9 @@ class SidecarProcessingCommitter:
                     records.append({"id": artifact.id, "kind": artifact.kind, "type": artifact.media_type,
                         "path": name, "source_origin": artifact.source_origin})
                 (stage / "manifest.jsonl").write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in records) + "\n", encoding="utf-8")
-                provenance = {"provenance": {"status": "done", "pipeline_version": "osii-v1-draft", "generated_utc": datetime.now(UTC).isoformat()},
+                page_info = command.provenance.get("pdf_ocr")
+                status = "partial" if isinstance(page_info, dict) and page_info.get("failed") else "done"
+                provenance = {"provenance": {"status": status, "pipeline_version": "osii-v1-draft", "generated_utc": datetime.now(UTC).isoformat()},
                     "extractor": {"name": response.processor.name, "version": response.processor.version},
                     "config": {**command.request.config, **command.provenance, "commit_id": command.commit_id,
                                "expert_context": command.request.expert_context, "expert_context_supplied": bool(command.request.expert_context)},
@@ -252,6 +254,7 @@ class SidecarProcessingCommitter:
             "commit_fingerprint": command.fingerprint(),
             "input_extraction_id": command.input_revision.representation_id,
             "input_text_sha256": command.input_revision.text_sha256,
+            **({"model": response.metadata["model"]} if isinstance(response.metadata.get("model"), str) else {}),
             "processor": response.processor.model_dump(mode="json"), "config": command.request.config,
             "expert_context": command.request.expert_context}
         with product_provenance(provenance):

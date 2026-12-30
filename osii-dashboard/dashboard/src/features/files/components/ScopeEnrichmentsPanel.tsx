@@ -19,14 +19,20 @@ type Product = {
   filename: string;
   title: string;
   artifact_type?: string;
+  tool?: string;
+  operation?: string;
 };
 export function ScopeEnrichmentsPanel({
   scope,
+  openFile,
   showActions = true,
+  embedded = false,
   filter,
 }: {
   scope: ScopeDescribeRequest;
   showActions?: boolean;
+  embedded?: boolean;
+  openFile?: string | null;
   filter?: (product: Product) => boolean;
 }) {
   const query = useQuery({
@@ -42,9 +48,7 @@ export function ScopeEnrichmentsPanel({
       : item.artifact_type !== "wiki_markdown" || item.filename.endsWith(".md")) ?? [];
   return (
     <Stack spacing={2}>
-      <Typography variant="h6" fontWeight={700}>
-        Saved products
-      </Typography>
+      {!embedded && <Typography variant="h6" fontWeight={700}>Saved products</Typography>}
       {showActions ? <ToolActionPanel scope={scope} /> : null}
       {query.isLoading ? <Typography>Loading products…</Typography> : null}
       {query.isError ? (
@@ -54,17 +58,20 @@ export function ScopeEnrichmentsPanel({
         </Alert>
       ) : null}
       {!query.isLoading && !query.isError && !products.length ? (
-        <Alert severity="info">No other saved products for this scope.</Alert>
+        embedded ? <Typography variant="body2" color="text.secondary">No results saved for this selection yet.</Typography>
+          : <Alert severity="info">No other saved products for this scope.</Alert>
       ) : null}
       {products.map((item) => (
         <Accordion
           key={`${item.family}:${item.filename}`}
+          defaultExpanded={openFile === item.filename || (embedded && !openFile && products.length === 1)}
           variant="outlined"
           disableGutters
           slotProps={{ transition: { unmountOnExit: true } }}
         >
           <AccordionSummary expandIcon={<ExpandMoreOutlinedIcon />}>
             <Typography fontWeight={650}>{item.title}</Typography>
+            {item.operation === "analysis" && <Typography variant="caption" color="text.secondary" sx={{ ml: 1, alignSelf: "center" }}>Analysis</Typography>}
           </AccordionSummary>
           <AccordionDetails>
             <DerivedProductEditor

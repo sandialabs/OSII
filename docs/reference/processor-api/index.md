@@ -1,41 +1,22 @@
-# The four processor APIs
+# Five operations, four processor APIs
 
-OSII's four processor building blocks are **extractors, synthesizers,
-embedders, and enrichers**. Each answers a different question about your
-documents. You can use their Python interfaces directly, or expose the same
-code as a service that Core calls.
+An **operation** describes the purpose. A processor’s **kind** selects its
+Python interface and HTTP endpoint. The [extension guide](../../extending/index.md#add-a-processor)
+shows where to add a module.
 
-Start with the question you want to answer:
-
-| Your question | Processor | Receives | Returns |
+| Operation | Input | Typical result | Contract |
 | --- | --- | --- | --- |
-| What does this source contain? | [Extractor](extraction.md) | One document's bytes | Grounded text segments and optional source artifacts |
-| What does this evidence tell us? | [Synthesizer](synthesis.md) | Text from an explicit scope | Markdown and citations |
-| How can we compare these texts numerically? | [Embedder](embedding.md) | Identified text inputs | A vector for each input, in order |
-| What useful knowledge can we add? | [Enricher](enrichment.md) | Text from an explicit scope | Tables, graphs, entities, or a cited wiki |
-
-Each linked Markdown file is one operation's specification: endpoint, paired
-JSON examples, typed fields/defaults, edge cases, errors, and a compliance
-checklist first; a small working Python implementation follows. You can review
-the contract without assembling a tutorial. None of the teaching examples
-needs a model, a running Core, or containers.
+| Extraction | Source bytes | Grounded text and source data | [Extractor](extraction.md) |
+| Enrichment | Existing evidence | Attributes, entities, relationships | [Enricher](enrichment.md) |
+| [Analysis](analysis.md) | Extracted text or a versioned table | Comparisons, counts, trends | [Enricher](enrichment.md) |
+| Synthesis | Scoped evidence | Explanations, reports, wikis | [Synthesizer](synthesis.md) or [Enricher](enrichment.md) for structured artifacts |
+| Embedding | Identified text inputs | Ordered vectors | [Embedder](embedding.md) |
 
 For shared envelopes and deployment behavior, read
 [the shared contract](#the-shared-contract) and
 [errors and transport limits](#errors-and-transport-limits).
 To assess backend stability, start with
 [what is enforced today](#backend-review-what-is-enforced-today).
-
-## Why four separate building blocks?
-
-Reading a document, summarizing its evidence, representing text numerically,
-and adding specialist knowledge are different responsibilities. Keeping them
-separate lets you improve one method without rewriting the rest of OSII.
-
-For example, an OCR extractor reads a scanned report. A synthesizer prepares a
-cited overview. An enricher turns reported measurements into a comparison
-table. An embedder can support vector retrieval when that method is useful.
-They do not all have to run, and they do not form a mandatory four-step pipeline.
 
 The useful boundary is **explicit input → understandable computation → typed
 output**. Core chooses the source or scope, supplies the evidence, integrates
@@ -109,11 +90,10 @@ from the relevant page to exercise the endpoint.
 | `POST /v1/extract`, `/v1/synthesize`, `/v1/embed`, or `/v1/enrich` | The one operation matching the processor kind |
 
 These are **processor** endpoints. Core's own API normally runs on port
-8511; these four operation routes are not Core REST routes. A larger host can
+8511; these four processor routes are not Core REST routes. A larger host can
 mount several processor apps at separate base paths.
 
-Once it works locally, register the running service under **Setup → Advanced &
-diagnostics → Register running processor**. Enter its base URL, not the
+Once it works locally, register the running service under **Services → Register a processor service**. Enter its base URL, not the
 operation path. When Core runs in a container, host loopback is the container
 itself: use a reachable container service name or `host.containers.internal`
 for a processor on the workstation. A host-only server bound to
@@ -146,6 +126,9 @@ Every response contains this object; `GET /v1/descriptor` returns it directly.
 | `display_name` | string | Yes | Human-readable method name |
 | `description` | string | Yes | What it does, including experimental/model-backed limits |
 | `kind` | string | Yes | `extractor`, `synthesizer`, `embedder`, or `enricher` |
+| `operation` | string | Optional, defaults by kind | `extraction`, `enrichment`, `analysis`, `synthesis` or `embedding`. Enrichers may declare analysis or synthesis. |
+| `system_prompt` | string | Optional | Public model instructions, up to 16,000 characters. OSII-local records them with generated scope revisions. Never include secrets. |
+| `input_product` | string | Optional | `table` selects a saved revision for analysis. Omit for text. |
 | `capabilities` | Capability | No; empty lists | Advertised input/scope/output suitability |
 | `config_schema` | object | No; `{}` | JSON Schema for non-secret settings |
 | `model_requirements` | object | No; `{}` | Keys `chat`/`embedding`; values `required`/`optional` |
@@ -156,6 +139,12 @@ Every response contains this object; `GET /v1/descriptor` returns it directly.
 declaration, not proof of universal support. The helper checks the class's
 descriptor kind at startup; capabilities are descriptive, not enforced input
 filters.
+
+Scope jobs honor `capabilities.max_batch_documents` (1–32, default 32) and
+`capabilities.batch_reduction` (`partitioned`, `wiki` or `tables`). Set the
+document limit to 1 when a method must never mix sources in one request.
+For [combined evidence tables](enrichment.md#combine-evidence-tables), each
+window must return the same set of tables even if none contain matches.
 
 `config_schema` describes a settings form. The helper does not enforce it
 against `request.config`, insert its defaults, or validate the schema itself.
@@ -330,7 +319,7 @@ These are review recommendations, **not implemented changes**:
 2. Define an optional OCR quality/location convention with score method,
    granularity, missing/unknown values, and coordinate frame. Preserve old
    stored output; missing confidence must not become “certain.”
-3. Define completeness rules and limits for all four operations, including
+3. Define completeness rules and limits for all four contracts, including
    empty extraction/embedding and partial results.
 4. Add semantic checks for finite vectors, source membership, and character
    spans. Decide whether claim-level citation links need a future contract.

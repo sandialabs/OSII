@@ -1,9 +1,7 @@
 name: Publish documentation
 
 on:
-  # Pages is not enabled for this repository. Documentation validation remains
-  # in CI; publishing is an explicit administrative action until Pages is
-  # approved and configured by the organization.
+  # CI validates the docs. Publish manually from main after review.
   workflow_dispatch:
 
 permissions:

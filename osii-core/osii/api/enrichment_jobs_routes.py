@@ -13,7 +13,13 @@ def tools(request: Request):
     return tool_catalog(request.app.state.osii_root.resolve())
 
 
+class ProductSelection(BaseModel):
+    filename: str = Field(min_length=1, max_length=1024)
+    revision: str = Field(min_length=1, max_length=128)
+
+
 class ToolSubmission(BaseModel):
+    input_product: ProductSelection | None = None
     enricher_name: str = Field(min_length=1, max_length=200)
     scope: dict
     expert_context: str | None = Field(default=None, max_length=20000)

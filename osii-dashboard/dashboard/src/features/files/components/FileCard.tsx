@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Box, Card, CardActionArea, Stack, Typography } from "@mui/material";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import { UnexpectedResponseException } from "pdfjs-dist";
 import type { FileCardModel } from "../../../domain/files";
 import {
   defaultFileDisplay,
@@ -34,7 +36,7 @@ export function formatModifiedDate(value: string | null) {
 
 function Thumbnail({ file }: { file: FileCardModel }) {
   const pdf = file.mime === "application/pdf";
-  const { thumbnailUrl } = usePdfThumbnail(
+  const { thumbnailUrl, error } = usePdfThumbnail(
     pdf ? getObjectSourceUrl(file.fileId) : null,
     pdf && file.previewAvailable,
   );
@@ -49,6 +51,7 @@ function Thumbnail({ file }: { file: FileCardModel }) {
     <Box
       aria-label={image ? "Document thumbnail" : "Text thumbnail"}
       sx={{
+        position: "relative",
         height: 180,
         width: "100%",
         overflow: "hidden",
@@ -88,6 +91,15 @@ function Thumbnail({ file }: { file: FileCardModel }) {
         >
           {file.textPreview || file.synthesisPreview || "No saved text yet"}
         </Box>
+      )}
+      {error instanceof UnexpectedResponseException && error.status === 403 && (
+        <LockOutlinedIcon
+          titleAccess="Original PDF access denied"
+          sx={{
+            position: "absolute", right: 6, top: 6, zIndex: 1, fontSize: 23, p: 0.4,
+            color: "warning.dark", bgcolor: "background.paper", borderRadius: 1,
+          }}
+        />
       )}
     </Box>
   );
@@ -138,6 +150,7 @@ export function FileCard({
       }}
     >
       <CardActionArea
+        data-list-item={file.fileId}
         onClick={() => onOpen(file.fileId)}
         aria-label={`Open file ${label}`}
         sx={{

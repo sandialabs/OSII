@@ -1,12 +1,15 @@
 # Develop an OSII processor
 
-Start with the [hello table enricher](hello-enricher.md), then copy the closest
+Start with the [operation guide](index.md#add-a-processor), the
+[table analysis example](../reference/processor-api/analysis.md) or the [hello table enricher](hello-enricher.md), then copy the closest
 small implementation from `osii-core/processor-sdk/examples/`.
 
 The extension API is included in OSII. From the monorepo root, install it with
 `python -m pip install ./osii-core` in your Python environment. After publication
 to your package registry, use `python -m pip install osii`. Import from
 `osii.processor_sdk`; existing `osii_processor_sdk` imports remain compatible.
+
+Follow the [provenance checklist](processor-provenance.md) for every new processor.
 
 ## Choose the boundary first
 
@@ -15,7 +18,7 @@ to your package registry, use `python -m pip install osii`. Import from
 | Extractor | Convert source bytes into canonical text segments and source-derived artifacts | Interpret or summarize the extracted corpus |
 | Synthesizer | Produce grounded Markdown over existing text | Reparse original source files |
 | Embedder | Map identified text inputs to vectors in order | Change text or canonical persistence |
-| Enricher | Produce structured derived artifacts over existing text | Write directly into `.osii` |
+| Enricher | Return typed enrichment, analysis or synthesis products over supplied evidence | Write directly into `.osii` |
 
 A specialist table parser is usually an extractor when its output defines the
 document's canonical text. It is an enricher when it adds structured table
@@ -132,8 +135,8 @@ Model Gateway using a short-lived token. Self-contained processors use
 
 ## Expose settings without dashboard code
 
-Setup renders `config_schema` as a generic settings form under **Advanced &
-diagnostics**. String and multiline
+Open a processor in **Services** to see the settings form generated from
+`config_schema`. String and multiline
 prompt fields, numbers, integers, Booleans, and enums require no custom
 frontend implementation. Saved non-secret defaults live in
 `.osii/state/processor_settings.json`; explicit values in an API request take
@@ -161,15 +164,14 @@ page region or visually mapping table columns.
 
 ## Register and verify
 
-Start the service, then use **Setup → Advanced & diagnostics → Custom Processor
-API services**. Paste only the service base URL and select **Discover and
+Start the service, then use **Services → Register a processor service**. Paste only the service base URL and select **Discover and
 register**. OSII reads the descriptor and shows its kind,
 scopes, outputs, and model requirements. Choose a model connection when one is
 required. **Health** verifies liveness and **Descriptor** checks the contract.
 
 Registration persists in the active `processors.toml`; it does not launch the
 service or change extraction routes. For a new extractor, choose it under
-**Extractors → Extraction routing** and save the rules. Follow the
+**Intake & Setup → Advanced → Browse flows** and save the rules. Follow the
 [developer startup checklist](../operations/runbook-development.md#connect-an-optional-tool-or-your-own-processor)
 for the complete flow or `.env`-based discovery.
 

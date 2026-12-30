@@ -1,6 +1,40 @@
 import type { TopicPoint } from "../types";
 export type Position = { x: number; y: number };
 export type SelectionMode = "replace" | "add" | "remove";
+
+type LabelCandidate = Position & { id: string; width: number };
+
+/** Place labels beside representative marks. Hidden labels never remove dots or selection targets. */
+export function labelSides(
+  marks: LabelCandidate[],
+  focused: string,
+  fontSize: number,
+  thumbnailSize: number,
+) {
+  const dx = thumbnailSize / 2 || 9;
+  const dy = thumbnailSize * 0.65 || 9;
+  const occupied = marks.map(({ x, y }) => ({
+    left: x - dx, right: x + dx, top: y - dy, bottom: y + dy,
+  }));
+  const sides = new Map<string, "start" | "end">();
+  // Give the focused file first choice. Try the opposite side before hiding a label.
+  for (const { id, x, y, width } of [...marks].sort((a, b) =>
+    Number(b.id === focused) - Number(a.id === focused))) {
+    const top = y - fontSize * 0.7, bottom = y + fontSize * 0.7;
+    if (top < 0 || bottom > 480 || x < 0 || x > 800) continue;
+    for (const rightSide of [x < 400, x >= 400]) {
+      const left = rightSide ? x + dx + 5 : x - dx - 5 - width;
+      const right = left + width;
+      if (left < 3 || right > 797) continue;
+      if (id !== focused && occupied.some(box =>
+        left < box.right && right > box.left && top < box.bottom && bottom > box.top)) continue;
+      occupied.push({ left, right, top, bottom });
+      sides.set(id, rightSide ? "start" : "end");
+      break;
+    }
+  }
+  return sides;
+}
 export function mapPositions(
   points: readonly TopicPoint[],
   view: { x: number; y: number; zoom: number },

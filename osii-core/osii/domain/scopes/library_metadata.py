@@ -34,6 +34,11 @@ def _saved_field(field, labels, file_properties):
     return suggestion, source
 
 
+def field_label(field, value):
+    label = " ".join(value.split())
+    return label.casefold().capitalize() if field == "document_type" else label
+
+
 class LibraryMetadata:
     def __init__(self, source_root):
         self.source_root = str(source_root)
@@ -54,9 +59,7 @@ class LibraryMetadata:
         for field, groups in self.fields.items():
             value, source = _saved_field(field, labels, file_properties)
             if isinstance(value, str) and value.strip():
-                label = " ".join(value.split())
-                if field == "document_type":
-                    label = label.casefold().capitalize()
+                label = field_label(field, value)
                 groups[label][source] += 1
 
     def _field_summary(self, groups):

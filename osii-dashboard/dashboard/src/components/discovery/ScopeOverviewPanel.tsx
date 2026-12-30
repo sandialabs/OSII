@@ -154,11 +154,10 @@ export function ScopeOverviewPanel({ scope }: { scope: ScopeDescribeRequest }) {
             </Box>
             <Typography variant="caption" color="text.secondary">
               Sizes recorded for {data.size_known_count} of {data.file_count}{" "}
-              files; averages exclude missing sizes.{" "}
-              {data.processing.indexed_count} files have current semantic
-              vectors for the selected model; {data.processing.synthesis_count}{" "}
+              files. Averages exclude missing sizes.{" "}
+              {data.processing.indexed_count} files are ready for AI-powered search. {data.processing.synthesis_count}{" "}
               have summaries and {data.processing.enrichment_count} have
-              enrichments.
+              saved artifacts.
             </Typography>
             {data.library_metadata && <LibraryMetadataPanel data={data.library_metadata} fileCount={data.file_count} />}
             {data.file_count === 0 ? (

@@ -36,6 +36,56 @@ def validate_source(source: Path, library: Path) -> None:
         raise ValueError("Choose separate folders for original documents and OSII library data.")
 
 
+def _supported_job_schema(connection: sqlite3.Connection) -> bool:
+    """Check the queue read-only. Core upgrades older stores after the library opens."""
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1, 2):
+        return False
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+
+    def columns(table: str) -> set[str]:
+        return {row[0] for row in connection.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+
+    if not {"runs", "queue_jobs"} <= tables or not {"id", "data_json", "updated_at"} <= columns("runs"):
+        return False
+    queue = columns("queue_jobs")
+    if not {"id", "run_id", "status", "created_at", "started_at", "finished_at", "error"} <= queue:
+        return False
+    if version == 0:
+        # Core renames payload_json and adds claim_generation during migration.
+        if "payload_json" not in queue or {"options_json", "claim_generation"} & queue:
+            return False
+    elif not {"options_json", "claim_generation", "worker_id", "heartbeat_at"} <= queue or "payload_json" in queue:
+        return False
+    if version or "intake_embeddings" in tables:
+        if not {"run_id", "progress_json"} <= columns("intake_embeddings"):
+            return False
+
+    # Reject partial upgrades in either direction, including new tables with an old version marker.
+    layouts = {
+        1: {
+            "queue_inputs": {"job_id", "payload_json"},
+            "run_items": {"run_id", "ordinal", "status", "data_json"},
+            "run_logs": {"run_id", "ordinal", "message"},
+            "run_fields": {"run_id", "name", "data_json"},
+            "run_diagnostics": {"id", "run_id", "digest", "data_json"},
+            "run_embeddings": {"run_id", "file_id", "completed_order", "revision_json", "failure_json"},
+        },
+        2: {
+            "run_patterns": {"pattern", "run_id", "facts"},
+            "run_grid": {"run_id", "ordinal", "pattern", "name", "location", "display",
+                         "file_id", "finished", "started", "original", "identity"},
+        },
+    }
+    for introduced, layout in layouts.items():
+        for table, required in layout.items():
+            if (table in tables) != (version >= introduced):
+                return False
+            if table in tables and not required <= columns(table):
+                return False
+    return True
+
+
 def check_library(root: Path, *, existing: bool) -> None:
     require_local(root)
     if existing:
@@ -65,9 +115,7 @@ def check_library(root: Path, *, existing: bool) -> None:
         if jobs.exists():
             try:
                 with closing(sqlite3.connect(jobs.as_uri() + "?mode=ro", uri=True)) as connection:
-                    required = {"id", "run_id", "payload_json", "status", "worker_id", "heartbeat_at"}
-                    columns = {row[1] for row in connection.execute("PRAGMA table_info(queue_jobs)")}
-                    if not required.issubset(columns) or connection.execute("PRAGMA user_version").fetchone()[0] != 0:
+                    if not _supported_job_schema(connection):
                         raise ValueError("This job database uses an unsupported schema. Open it with its matching OSII-local version first.")
             except sqlite3.DatabaseError as exc:
                 raise ValueError("The job database cannot be opened. No library data was replaced.") from exc

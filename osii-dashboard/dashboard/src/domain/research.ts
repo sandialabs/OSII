@@ -3,7 +3,7 @@ export type ReportSource = {
   representation_id: string; text_sha256: string; char_start: number; char_end: number;
   excerpt: string; page: number | null; segment_id: string | null; href: string;
 };
-export type ReportScope = { scope_type: "collection"; collection_id: string } | { scope_type: "object"; file_id: string };
+export type ReportScope = { scope_type: "root" } | { scope_type: "collection"; collection_id: string } | { scope_type: "object"; file_id: string };
 export type ReportFormat = "markdown" | "mathpix";
 export type ResearchReport = {
   markdown: string; sources: ReportSource[]; warnings: string[]; provider: string;

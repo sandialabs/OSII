@@ -1,243 +1,157 @@
-import { CollectionProcessingStatus } from "../components/CollectionProcessingStatus";
-// src/features/collections/pages/CollectionPage.tsx
+import { ListHistory, useListState } from "../../../components/ListHistory";
+import { AccentPicker } from "../../library/LibraryStyle";
 import { useEffect, useState } from "react";
 import {
-  Alert,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Stack,
-  TextField,
-  Typography,
+  Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
+  IconButton, ListItemIcon, Menu, MenuItem, Stack, TextField, Tooltip, Typography,
 } from "@mui/material";
-import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
-import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
-import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
-import ChatOutlinedIcon from "@mui/icons-material/ChatOutlined";
-import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
-import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
+import {
+  AddOutlined, AssessmentOutlined, AutoStoriesOutlined, ChatOutlined, DeleteOutline,
+  DownloadOutlined, EditOutlined, FactCheckOutlined, MoreHoriz, QueryStatsOutlined,
+  SearchOutlined, StorageOutlined, SummarizeOutlined,
+} from "@mui/icons-material";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { useBrowsingScope } from "../../../app/providers/BrowsingScopeProvider";
-import {
-  useCollection,
-  useDeleteCollection,
-  useUpdateCollection,
-} from "../../../hooks/useCollections";
-import { CollectionFileGrid } from "../components/CollectionFileGrid";
-import { ScopeEnrichmentsPanel } from "../../files/components/ScopeEnrichmentsPanel";
+import { AskSources } from "../../../components/discovery/AskSources";
+import { rememberSource } from "../../../components/discovery/sources";
 import { PageBreadcrumbs } from "../../../components/workbench/PageBreadcrumbs";
+import { useCollection, useDeleteCollection, useUpdateCollection } from "../../../hooks/useCollections";
 import { buildCollectionRoute } from "../../../utils/routes";
+import { recordLink } from "../../admin/recordLinks";
 import { AddFilesToCollectionDialog } from "../components/AddFilesToCollectionDialog";
-import { ScopeSection } from "../../../components/discovery/ScopeSection";
-import { ScopeOverviewPanel } from "../../../components/discovery/ScopeOverviewPanel";
+import { CollectionFileGrid } from "../components/CollectionFileGrid";
+import { CollectionHeader } from "../components/CollectionHeader";
 
 export function CollectionPage() {
-  const { collectionId } = useParams<{ collectionId: string }>();
+  const { collectionId = "" } = useParams();
+  return <ListHistory key={collectionId}><CollectionDetails collectionId={collectionId} /></ListHistory>;
+}
+
+function CollectionDetails({ collectionId }: { collectionId: string }) {
   const navigate = useNavigate();
   const { setCollectionScope } = useBrowsingScope();
+  const { data, isLoading, isError, error } = useCollection(collectionId);
+  const collection = data?.collection;
+  const update = useUpdateCollection(collectionId);
+  const remove = useDeleteCollection();
 
-  const { data, isLoading, isError, error } = useCollection(
-    collectionId ?? "",
-    Boolean(collectionId),
-  );
-
-  const updateMutation = useUpdateCollection(collectionId ?? "");
-  const deleteMutation = useDeleteCollection();
-
-  const [editOpen, setEditOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [dialog, setDialog] = useState<"edit" | "delete" | "add" | null>(null);
   const [name, setName] = useState("");
+  const [color, setColor] = useState("");
   const [description, setDescription] = useState("");
-  const [addFilesOpen, setAddFilesOpen] = useState(false);
+  const [expanded, setExpanded] = useListState("description", false);
+  const close = () => setDialog(null);
 
   useEffect(() => {
-    if (data?.collection) {
-      setCollectionScope(data.collection.id, data.collection.name);
+    if (collection) {
+      rememberSource({ kind: "collection", id: collection.id });
+      setCollectionScope(collection.id, collection.name);
     }
-  }, [data?.collection, setCollectionScope]);
+  }, [collection, setCollectionScope]);
 
-  const breadcrumbs = <PageBreadcrumbs parents={[{ label: "Collections", to: "/collections" }]}
-    current={data?.collection.name ?? "Collection"} />;
-  if (!collectionId || !data) return (
+  if (!collection) return (
     <Stack spacing={1.5}>
-      {breadcrumbs}
+      <PageBreadcrumbs parents={[{ label: "Collections", to: "/collections" }]} current="Collection" />
       {isLoading ? <Typography>Loading collection…</Typography>
         : isError ? <Alert severity="error">Failed to load collection. {error.message}</Alert>
         : <Alert severity="info">Collection not found.</Alert>}
     </Stack>
   );
 
-  const handleOpenEdit = () => {
-    setName(data.collection.name);
-    setDescription(data.collection.description ?? "");
-    setEditOpen(true);
-  };
-
-  const handleSave = async () => {
-    await updateMutation.mutateAsync({
-      name: name.trim(),
-      description: description.trim() || null,
-    });
-    setEditOpen(false);
-  };
-
-  const handleDelete = async () => {
-    await deleteMutation.mutateAsync(collectionId);
-    setDeleteOpen(false);
-    navigate("/collections");
-  };
-
-  const handleSearchCollection = () => {
-    navigate(
-      `/search?scope_type=collection&collection_id=${encodeURIComponent(collectionId)}&mode=semantic`,
-    );
-  };
-
-  const handleChatCollection = () => {
-    navigate(
-      `/chat?scope_type=collection&collection_id=${encodeURIComponent(collectionId)}`,
-    );
-  };
-
+  const path = buildCollectionRoute(collection.id);
+  const scope = { scope_type: "collection", collection_id: collection.id } as const;
+  const query = new URLSearchParams(scope);
+  const count = collection.document_count;
+  const about = collection.description?.trim();
   return (
-    <>
-      <Stack spacing={3}>
-        {breadcrumbs}
-        <Stack
-          direction={{ xs: "column", md: "row" }}
-          spacing={1.5}
-          justifyContent="space-between"
-          alignItems={{ xs: "flex-start", md: "center" }}
-        >
-          <Stack spacing={0.5}>
-            <Typography component="h1" variant="h5" fontWeight={700}>
-              {data.collection.name}
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {data.collection.description || "No description"}
-            </Typography>
-          </Stack>
-
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            <Button component={Link} to={buildCollectionRoute(collectionId) + "/wikis"} variant="outlined">Wikis</Button>
-            <Button variant="contained" onClick={() => navigate(`/research?collection_id=${encodeURIComponent(collectionId)}`)}>Write research report</Button>
-            <Button
-              variant="outlined"
-              startIcon={<SearchOutlinedIcon />}
-              onClick={handleSearchCollection}
-            >
-              Search
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<ChatOutlinedIcon />}
-              onClick={handleChatCollection}
-            >
-              Chat
-            </Button>
-            <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={() => setAddFilesOpen(true)}>
-              Add Files
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<DownloadOutlinedIcon />}
-              component="a"
-              href={`/api/collections/${encodeURIComponent(collectionId)}/export`}
-            >
-              Export
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<EditOutlinedIcon />}
-              onClick={handleOpenEdit}
-            >
-              Edit
-            </Button>
-            <Button
-              variant="outlined"
-              color="error"
-              startIcon={<DeleteOutlineOutlinedIcon />}
-              onClick={() => setDeleteOpen(true)}
-            >
-              Delete
-            </Button>
-          </Stack>
+    <Stack spacing={1.5}>
+      <CollectionHeader collection={collection} actions={
+        <Stack direction="row" gap={0.5} alignItems="center" flexWrap="wrap" sx={{
+          "& .MuiButton-root": { textTransform: "none" },
+          "& .MuiButton-startIcon": { display: { xs: "none", sm: "inherit" } },
+        }}>
+          {count > 0 && <AskSources scope={scope} label="Ask a question" />}
+          <Button component={Link} to={path + "/wikis"} size="small" color="inherit"
+            startIcon={<AutoStoriesOutlined />}>Wikis</Button>
+          <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={() => setDialog("add")}>
+            Add files
+          </Button>
+          <Tooltip title="Collection actions">
+            <IconButton size="small" aria-label="Collection actions" aria-haspopup="menu" aria-expanded={!!anchor}
+              onClick={event => setAnchor(event.currentTarget)}><MoreHoriz /></IconButton>
+          </Tooltip>
         </Stack>
+      }>
+        {about && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
+          {about.length <= 150 || expanded ? about : about.slice(0, 150).trimEnd() + "…"}
+          {about.length > 150 && <Button size="small" color="secondary" aria-expanded={expanded}
+            sx={{ py: 0, minWidth: 0, textTransform: "none" }} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "Show less" : "Show more"}
+          </Button>}
+        </Typography>}
+      </CollectionHeader>
 
-        <CollectionProcessingStatus collectionId={collectionId} />
-        <ScopeSection key={collectionId} id={`collection:${collectionId}:overview`} title="At a glance"><ScopeOverviewPanel scope={{ scope_type: "collection", collection_id: collectionId }} /></ScopeSection>
+      <CollectionFileGrid key={collection.id} collection={collection} />
 
-        <ScopeSection key={`${collectionId}:products`} id={`collection:${collectionId}:products`} title="Other products">
-          <ScopeEnrichmentsPanel scope={{ scope_type: "collection", collection_id: collectionId }} />
-        </ScopeSection>
-        <Typography variant="h6" fontWeight={700}>Documents</Typography>
-        <CollectionFileGrid collectionId={collectionId} />
-      </Stack>
+      <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} onClick={() => setAnchor(null)}
+        MenuListProps={{ dense: true, "aria-label": "Collection actions" }}
+        anchorOrigin={{ horizontal: "right", vertical: "bottom" }} transformOrigin={{ horizontal: "right", vertical: "top" }}>
+        <MenuItem component={Link} to={path + "/overview"}><ListItemIcon><QueryStatsOutlined /></ListItemIcon>Collection overview</MenuItem>
+        <MenuItem component={Link} to={path + "/results"}><ListItemIcon><AssessmentOutlined /></ListItemIcon>Saved results</MenuItem>
+        <MenuItem component={Link} to={path + "/processing"}><ListItemIcon><FactCheckOutlined /></ListItemIcon>Processing status</MenuItem>
+        <Divider />
+        <MenuItem component={Link} to={`/search?${query}&mode=semantic`}><ListItemIcon><SearchOutlined /></ListItemIcon>Search collection</MenuItem>
+        <MenuItem component={Link} to={`/chat?${query}`}><ListItemIcon><ChatOutlined /></ListItemIcon>Chat</MenuItem>
+        <MenuItem component={Link} to={`/research?collection_id=${encodeURIComponent(collectionId)}`}>
+          <ListItemIcon><SummarizeOutlined /></ListItemIcon>Write research report
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => {
+          update.reset();
+          setName(collection.name);
+          setColor(collection.color ?? "");
+          setDescription(collection.description ?? "");
+          setDialog("edit");
+        }}><ListItemIcon><EditOutlined /></ListItemIcon>Edit collection</MenuItem>
+        <MenuItem component="a" href={`/api${path}/export`}><ListItemIcon><DownloadOutlined /></ListItemIcon>Export collection</MenuItem>
+        <MenuItem component={Link} to={recordLink("collections", { id: collectionId })}><ListItemIcon><StorageOutlined /></ListItemIcon>Inspect record</MenuItem>
+        <MenuItem sx={{ color: "error.main" }} onClick={() => { remove.reset(); setDialog("delete"); }}>
+          <ListItemIcon><DeleteOutline color="error" /></ListItemIcon>Delete collection
+        </MenuItem>
+      </Menu>
 
-      <Dialog open={editOpen} onClose={() => setEditOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Edit Collection</DialogTitle>
+      {dialog === "add" && <AddFilesToCollectionDialog open onClose={close} collectionId={collectionId} />}
+      <Dialog open={dialog === "edit"} onClose={close} fullWidth maxWidth="sm">
+        <DialogTitle>Edit collection</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
-            <TextField
-              fullWidth
-              label="Name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <TextField
-              fullWidth
-              label="Description"
-              multiline
-              minRows={3}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-
-            {updateMutation.isError ? (
-              <Alert severity="error">
-                {updateMutation.error instanceof Error
-                  ? updateMutation.error.message
-                  : "Failed to update collection."}
-              </Alert>
-            ) : null}
+            <TextField label="Name" value={name} onChange={event => setName(event.target.value)} />
+            <TextField label="Description" multiline minRows={3} value={description} onChange={event => setDescription(event.target.value)} />
+            <AccentPicker value={color} onChange={setColor} />
+            {update.isError && <Alert severity="error">{update.error.message}</Alert>}
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setEditOpen(false)}>Cancel</Button>
-          <Button
-            variant="contained"
-            onClick={() => void handleSave()}
-            disabled={!name.trim() || updateMutation.isPending}
-          >
-            Save
-          </Button>
+          <Button onClick={close}>Cancel</Button>
+          <Button variant="contained" disabled={!name.trim() || update.isPending}
+            onClick={() => update.mutate({ name: name.trim(), description: description.trim(), color }, { onSuccess: close })}>Save</Button>
         </DialogActions>
       </Dialog>
 
-      <AddFilesToCollectionDialog open={addFilesOpen} onClose={() => setAddFilesOpen(false)} collectionId={collectionId} />
-
-      <Dialog open={deleteOpen} onClose={() => setDeleteOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>Delete Collection</DialogTitle>
+      <Dialog open={dialog === "delete"} onClose={close} fullWidth maxWidth="xs">
+        <DialogTitle>Delete collection?</DialogTitle>
         <DialogContent dividers>
-          <Typography variant="body2">
-            Are you sure you want to delete <strong>{data.collection.name}</strong>?
-          </Typography>
+          <Typography>This removes <strong>{collection.name}</strong> and its saved results. The original files stay in your library.</Typography>
+          {remove.isError && <Alert severity="error">{remove.error.message}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDeleteOpen(false)}>Cancel</Button>
-          <Button
-            variant="contained"
-            color="error"
-            onClick={() => void handleDelete()}
-            disabled={deleteMutation.isPending}
-          >
-            Delete
-          </Button>
+          <Button onClick={close}>Cancel</Button>
+          <Button variant="contained" color="error" disabled={remove.isPending}
+            onClick={() => remove.mutate(collectionId, { onSuccess: () => navigate("/collections") })}>Delete</Button>
         </DialogActions>
       </Dialog>
-    </>
+    </Stack>
   );
 }

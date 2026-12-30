@@ -243,7 +243,13 @@ def apply_reconciliation(
             applied["active_marked"] += 1
 
     if rebuild_folders:
-        resolved_files = [p.resolve() for p in data_root.rglob("*") if p.is_file()]
+        from osii.domain.file_visibility import managed_roots
+        from osii.domain.processing.reconcile import scan_source_files
+
+        resolved_files = scan_source_files(
+            data_root=data_root, include_patterns=[], exclude_patterns=[],
+            show_hidden=True, managed=managed_roots(osii_root),
+        )
 
         root_folder_id = get_or_create_folder_id(osii_root, "")
         write_root_toml(

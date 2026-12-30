@@ -19,8 +19,9 @@ export async function getObject(fileId: string): Promise<ObjectAggregate> {
   return apiJson<ObjectAggregate>(`/api/objects/${encodeURIComponent(fileId)}`);
 }
 
-export function findCatalogFiles(text: string, signal?: AbortSignal) {
+export function findCatalogFiles(text: string, signal?: AbortSignal, cursor?: string) {
   const params = new URLSearchParams({ limit: "100", text });
+  if (cursor) params.set("cursor", cursor);
   return apiJson<{
     items: { file_id: string; filename: string; source_relpath: string; mime: string | null }[];
     next_cursor: string | null;
@@ -65,13 +66,13 @@ export async function getObjectExtractionArtifacts(
   );
 }
 
-export async function queueObjectExtraction(
-  fileId: string,
-  payload: {
-    extractor_name: string;
-    extraction_policy: "make_primary" | "save_variant";
-  },
-): Promise<ProcessingRun> {
+export type ExtractionJob = {
+  extractor_name: string;
+  extraction_policy: "make_primary" | "save_variant";
+  pdf_ocr_mode?: "missing_text" | "all_pages";
+};
+
+export async function queueObjectExtraction(fileId: string, payload: ExtractionJob): Promise<ProcessingRun> {
   return apiJson<ProcessingRun>(
     `/api/objects/${encodeURIComponent(fileId)}/extractions`,
     { method: "POST", json: payload },

@@ -11,13 +11,23 @@ follow your organization's software approval policy. The delivered artifact's
    an administrator prompt. The full payload is included; installation and
    baseline operation do not require an internet connection.
 2. Open **OSII Standalone** from the Start menu.
-3. Choose **Create library**, enter a name and select the document folder.
-   A connected mapped drive or UNC path is supported for documents.
-4. Select **Create and open library**. Open **Intake & Setup**, connect and
-   test a language model, then add documents. OSII tests the included
-   EmbeddingGemma model when it opens the library.
-5. Select **Process files** and open the run report. When processing finishes,
-   choose **Semantic** in Search options to search by meaning.
+3. Choose a workspace. The example library opens automatically with the
+   bundled *NIST Definition of Cloud Computing* PDF and a scan of one page.
+4. Use **Open my library** to choose a saved library or select your own document
+   folder. A connected mapped drive or UNC path is supported for documents.
+   Use **Open example** to return to your separately saved example library.
+
+| Workspace | Start here | Processing choice |
+| --- | --- | --- |
+| Legacy Documents | OCR Workbench opens the example scan. Review the original and run OCR. | Tesseract keeps native PDF text and OCRs pages without text. Choose **Force OCR on every page** to re-read the whole PDF. The same choices are available for batches in Advanced Intake. |
+| Collection Inventory | Browse file names, folders, sizes, dates, and formats. | **Scan file details** reads filesystem metadata. Choose files and send them to Intake when you need their contents. |
+| Business Intelligence | Filter and arrange the worked dashboard, and follow citations to the example. | Choose a collection, add tools, and connect a language model for new model-backed analysis. |
+
+Use the **Workspace** selector to change views within an active library. On a
+personal library, this changes the tools in view without starting processing.
+
+The tour opens once per desktop profile. To see it again, go to
+**Intake & Setup → Advanced → Replay welcome tour**.
 
 On an Apple Silicon Mac with macOS 15 or newer, open the Mac pilot disk image
 and drag **OSII Standalone** into Applications. The pilot is ad hoc signed and
@@ -25,17 +35,23 @@ has no Apple notarization. macOS can require [approval on first launch](https://
 The app stores libraries and settings in `~/Library/Application Support/OSII Standalone`.
 
 The installer includes the text-only EmbeddingGemma 2 model and its CPU
-runtime. For offline processing, choose **Advanced → Advanced intake**, then
-**Text, keywords and semantic search** or **Text and keywords (offline)**.
-An existing saved embedding connection keeps precedence and can be tested
-from Intake & Setup.
+runtime. **Simple** intake uses the tested embedding model on its own when
+there is no language model. Turn off **Use models** to read text only.
+In **Advanced**, select **Text, keywords and semantic search** or **Text and
+keywords (offline)** for local previews and enrichment. An existing saved
+embedding connection keeps precedence and can be tested from Intake & Setup.
+
+Use **Open my library** to switch libraries. Standalone locks the selected
+library and limits file selection to its document folder. If OSII-local has
+several libraries, open the particular library directory you want. Its saved
+selection for the browser remains unchanged.
 
 Do not install Python, uv, Node, Java, Tesseract, Podman or Docker for this app.
 Ollama is separately installed and managed only when you choose to use it.
 The application does not mount shares or store their Windows credentials.
 
-Close the window to stop OSII and its helpers. The Library menu returns to the
-library chooser; only one library is open at a time.
+Close the window to stop OSII and its helpers. Use **Open my library** to return
+to the library chooser. One library is open at a time.
 
 ## Continue an existing library
 
@@ -52,9 +68,11 @@ you next change the product. Include the database when backing up an existing
 library, and close OSII before copying it.
 
 The `.osii` directory and its SQLite files must be on local disk. Documents can
-remain on a share. Unsupported inventory or job schemas are rejected with a
-message; the app does not migrate or replace them. Use the matching source
-version and its explicit backup/migration workflow before trying again.
+remain on a share. Back up the library with OSII closed before upgrading.
+Core upgrades supported older job databases on opening, preserving queued
+work and run history. Older versions may no longer read the upgraded queue.
+An unsupported inventory or job schema blocks opening the library. Use the
+matching source version and its backup or migration workflow before trying again.
 
 This branch's source launcher and desktop app share a library ownership lock.
 Older OSII-local versions do not understand that lock and must be stopped
@@ -71,9 +89,9 @@ manually before switching applications.
 | Preserved product interfaces | Browsing, collections, editing, provenance, reports and exports; Topic Explorer retains its existing requirements |
 | Not bundled | Java/Tika, PostgreSQL, Banyan, OpenCV region OCR, specialist dataset analysis, Haystack, Ollama and generative LLM weights |
 
-Background discovery follows the shared beta workflow and is archived.
-Existing inventory records stay readable in their original SQLite database.
-Use direct Intake for new batches.
+Collection Inventory scans the attached folder into the local inventory SQLite
+database. It keeps completed observations if a scan is interrupted. Existing
+inventory records stay readable. Full-text processing goes through Intake.
 
 Existing external Processor API services can be registered in Setup. The
 installer does not download or install their dependencies. MCP is not started
@@ -87,6 +105,7 @@ New application data lives under `%LOCALAPPDATA%\OSII`:
 - `libraries/<id>/.osii`: canonical library and local operational state.
 - `profiles/<id>/config`: model/processor settings and separately stored keys.
 - `profiles/<id>/uploads`: explicitly uploaded originals.
+- `example`: the bundled documents, example library, and its saved dashboards.
 - `logs`: bounded structured lifecycle logs.
 
 An explicitly opened existing library stays in its original location.

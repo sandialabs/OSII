@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { ProgressiveList } from "../../../components/MoreRows";
+import { ToolTitle } from "../../../components/workbench/ToolWorkspace";
+import { searchLabel } from "../../../domain/searchLabels";
+import { WorkHistory, useSaveWork } from "../../../components/discovery/WorkHistory";
+import { libraryId } from "../../../api/librarySession";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -9,7 +14,6 @@ import {
   DialogTitle,
   IconButton,
   CircularProgress,
-  MenuItem,
   Stack,
   TextField,
   Tooltip,
@@ -17,69 +21,92 @@ import {
 } from "@mui/material";
 import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
-import AutoAwesomeOutlinedIcon from "@mui/icons-material/AutoAwesomeOutlined";
+import LocalOfferOutlinedIcon from "@mui/icons-material/LocalOfferOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
-import { createSearchParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { createSearchParams, Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import type { ScopeDescribeRequest, SearchMode } from "../../../api/types";
-import { useCollections } from "../../../hooks/useCollections";
+import type { ScopeDescribeRequest, SearchMode, SearchScopedResponse } from "../../../api/types";
+import { ScopePicker } from "../../../components/discovery/ScopePicker";
+import { AskSources } from "../../../components/discovery/AskSources";
+import { scopeKey } from "../../../components/discovery/sources";
 import { useSearch } from "../../../hooks/useSearch";
 import { buildFileRoute } from "../../../utils/routes";
 import { toSearchResultModel, type SearchResultModel } from "../../../domain/search";
 import { SearchResultCard } from "../components/SearchResultCard";
 import { RecentActivity } from "../../../components/discovery/RecentActivity";
-import { ScopeSuggestions } from "../../../components/discovery/ScopeSuggestions";
+import { KeywordExplorer, ScopeSuggestions } from "../../../components/discovery/ScopeSuggestions";
 import { useActivityHistory } from "../../../hooks/useActivityHistory";
 import type { ActivityHistoryEntry } from "../../../utils/activityHistory";
 
-import { ToolContext } from "../../../components/workbench/ToolContext";
 import { SearchModeSelect } from "../components/SearchModeSelect";
 
 function coerceMode(value: string | null): SearchMode {
   if (value === "semantic" || value === "lexical" || value === "hybrid") {
     return value;
   }
-  return "lexical";
+  return "hybrid";
 }
 
+type SavedSearch = { scope: ScopeDescribeRequest } & (
+  { failed?: false; response: SearchScopedResponse } |
+  { failed: true; response: Pick<SearchScopedResponse, "query" | "mode"> }
+);
+
 export function SearchPage() {
+  const saved = useSaveWork<SavedSearch>("search");
+  const written = useRef("");
+  const location = useLocation();
+  const [snapshot, setSnapshot] = useState<{ id: string; entry: SavedSearch; fresh?: boolean; error?: string }>();
+  const savedId: string | undefined = location.state?.savedSearch;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const recentSearches = useActivityHistory("search");
 
   const initialQuery = searchParams.get("q") ?? "";
   const initialMode = coerceMode(searchParams.get("mode"));
-  const submittedCollection = searchParams.get("scope_type") === "collection" ? searchParams.get("collection_id") ?? "" : "";
+  const submitted = useMemo<ScopeDescribeRequest>(() => {
+    switch (searchParams.get("scope_type")) {
+      case "collection": return { scope_type: "collection", collection_id: searchParams.get("collection_id") ?? "" };
+      case "folder": return { scope_type: "folder", folder_id: searchParams.get("folder_id") ?? "" };
+      case "object": return { scope_type: "object", file_id: searchParams.get("file_id") ?? "" };
+      default: return { scope_type: "root" };
+    }
+  }, [searchParams]);
 
   const [queryInput, setQueryInput] = useState(initialQuery);
   const [mode, setMode] = useState<SearchMode>(initialMode);
-  const [scopeType, setScopeType] = useState(submittedCollection ? "collection" : "root");
-  const [collectionId, setCollectionId] = useState(submittedCollection);
+  const [effectiveScope, setScope] = useState(submitted);
   const [panel, setPanel] = useState<"options" | "keywords" | "history" | null>(null);
-  const { data: collectionsData } = useCollections(panel === "options");
 
   useEffect(() => {
     setQueryInput(initialQuery);
     setMode(initialMode);
-    setScopeType(submittedCollection ? "collection" : "root");
-    setCollectionId(submittedCollection);
-  }, [initialQuery, initialMode, submittedCollection]);
+    setScope(submitted);
+  }, [initialQuery, initialMode, submitted]);
 
-  const searchScope = (id: string): ScopeDescribeRequest =>
-    id ? { scope_type: "collection", collection_id: id } : { scope_type: "root" };
-  const effectiveScope = searchScope(scopeType === "collection" ? collectionId : "");
   const query = initialQuery;
   const hasSearched = Boolean(query.trim());
-  const scopeSelected = scopeType !== "collection" || Boolean(collectionId);
-  const keywordScope = scopeSelected ? effectiveScope : searchScope(submittedCollection);
+  const scopeSelected = Boolean(scopeKey(effectiveScope).id);
 
-  const { data, isLoading, isError, error } = useSearch({
-    query,
-    mode: initialMode,
-    scope: searchScope(submittedCollection),
-    topK: 12,
-    enabled: hasSearched,
+  const current = snapshot && snapshot.id === savedId ? snapshot.entry : undefined;
+  const showingSaved = current && !snapshot?.fresh;
+  const { data: live, isLoading, isError, error, isFetching } = useSearch({
+    query, mode: initialMode, scope: submitted, topK: 12, attempt: location.key,
+    enabled: hasSearched && !!scopeKey(submitted).id && !savedId && !searchParams.has("saved"),
   });
+  const data = current ? current.failed ? undefined : current.response : live;
+  useEffect(() => {
+    if (!libraryId() || savedId || !query || isFetching || (!live && !isError) || written.current === location.key) return;
+    // Record a submission once. Back and reload reopen the snapshot. A
+    // deliberate repeat of the same terms gets its own history entry.
+    written.current = location.key;
+    const entry: SavedSearch = live && !isError ? { response: live, scope: submitted }
+      : { failed: true, response: { query, mode: initialMode }, scope: submitted };
+    const id = crypto.randomUUID();
+    saved.save(id, query, entry);
+    setSnapshot({ id, entry, fresh: true, error: error?.message });
+    navigate(location.pathname + location.search, { replace: true, state: { savedSearch: id } });
+  }, [live, query, isError, isFetching, savedId, submitted, location.key]);
 
   const results = useMemo(
     () => (data?.results ?? []).map(toSearchResultModel),
@@ -91,33 +118,38 @@ export function SearchPage() {
     text: string,
     nextMode: SearchMode,
     nextScope: ScopeDescribeRequest,
+    previous?: { id: string; entry: SavedSearch },
   ) => {
     const cleanText = text.trim();
     if (!cleanText) return;
+    setSnapshot(previous);
     const next = new URLSearchParams();
     next.set("q", cleanText);
     next.set("mode", nextMode);
     next.set("scope_type", nextScope.scope_type);
     setQueryInput(cleanText);
     setMode(nextMode);
-    if (nextScope.scope_type === "collection") {
-      next.set("collection_id", nextScope.collection_id);
-      setScopeType("collection");
-      setCollectionId(nextScope.collection_id);
-    } else {
-      setScopeType("root");
-      setCollectionId("");
-    }
+    if (nextScope.scope_type === "collection") next.set("collection_id", nextScope.collection_id);
+    if (nextScope.scope_type === "object") next.set("file_id", nextScope.file_id);
+    if (nextScope.scope_type === "folder") next.set("folder_id", nextScope.folder_id);
+    setScope(nextScope);
     setPanel(null);
-    recentSearches.add({ text: cleanText, scope: nextScope, mode: nextMode });
-    navigate(`/search?${next.toString()}`);
+    if (!libraryId()) recentSearches.add({ text: cleanText, scope: nextScope, mode: nextMode });
+    navigate(`/search?${next.toString()}`, { state: previous ? { savedSearch: previous.id } : null,
+      replace: (!!previous && previous.id === savedId) || searchParams.has("saved") });
   };
 
+  const restore = (entry: SavedSearch, id: string) =>
+    runSearch(entry.response.query, entry.response.mode, entry.scope, { id, entry });
+  const removed = (id: string) => {
+    if (savedId !== id) return;
+    setSnapshot(undefined);
+    navigate("/search", { replace: true });
+  };
   const handleSearch = () => runSearch(queryInput, mode, effectiveScope);
 
   const handleRecentSearch = (entry: ActivityHistoryEntry) => {
-    const supportedScope = entry.scope.scope_type === "collection" ? entry.scope : { scope_type: "root" as const };
-    runSearch(entry.text, entry.mode ?? "semantic", supportedScope);
+    runSearch(entry.text, entry.mode ?? "semantic", entry.scope);
   };
 
   const handleOpen = (result: SearchResultModel) => {
@@ -129,6 +161,7 @@ export function SearchPage() {
         page: result.page,
         segmentId: result.segmentId,
       }),
+      { state: { searchPhrase: query } },
     );
   };
 
@@ -138,47 +171,54 @@ export function SearchPage() {
         event.preventDefault();
         if (scopeSelected) handleSearch();
       }}>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
-          <Typography component="h1" variant="h5" fontWeight={700}>Search</Typography>
-          <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
-            <TextField fullWidth size="small" label="Search files" value={queryInput}
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          <ToolTitle title="Search" icon="search" help="Find passages in a file, folder, collection or library. Choose a search method in Options. Save selected results to a collection when you want to keep them together." />
+          <ScopePicker label="Search in" value={effectiveScope} onChange={next => {
+            setScope(next);
+            if (query) runSearch(query, initialMode, next);
+          }} />
+          <Stack direction="row" gap={0.75} alignItems="center" flexWrap="wrap" sx={{ minWidth: 0, flex: "1 1 450px" }}>
+            <TextField sx={{ flex: "1 1 160px", minWidth: 0 }} size="small" label="Search files" value={queryInput}
               onChange={event => setQueryInput(event.target.value)} />
             <Button type="submit" variant="contained" disabled={!queryInput.trim() || !scopeSelected}
               aria-label="Search" sx={{ minWidth: 40, px: 1.25 }}>
               <SearchOutlinedIcon fontSize="small" />
             </Button>
             <Tooltip title="Search options">
-              <IconButton size="small" aria-label="Search options" onClick={() => setPanel("options")}><TuneOutlinedIcon fontSize="small" /></IconButton>
+              <Button size="small" color="secondary" aria-label="Search options" onClick={() => setPanel("options")}
+                sx={{ minWidth: 32, gap: 0.75, textTransform: "none" }}>
+                <TuneOutlinedIcon fontSize="small" /><Box component="span" display={{ xs: "none", sm: "inline" }}>Options</Box>
+              </Button>
             </Tooltip>
             <Tooltip title="Explore by keyword">
-              <IconButton size="small" aria-label="Explore by keyword" onClick={() => setPanel("keywords")}><AutoAwesomeOutlinedIcon fontSize="small" /></IconButton>
+              <IconButton size="small" aria-label="Explore by keyword" onClick={() => setPanel("keywords")}><LocalOfferOutlinedIcon fontSize="small" /></IconButton>
             </Tooltip>
-            <Tooltip title="Recent searches">
-              <IconButton size="small" aria-label="Recent searches" onClick={() => setPanel("history")}><HistoryOutlinedIcon fontSize="small" /></IconButton>
-            </Tooltip>
+            <WorkHistory<SavedSearch> kind="search" restore={restore} onRemove={removed}
+              restoreId={!current ? savedId : undefined} settle={saved.settle} />
+            {!libraryId() && recentSearches.entries.length > 0 && <Tooltip title="Recent searches">
+              <IconButton size="small" aria-label="Earlier search prompts" onClick={() => setPanel("history")}><HistoryOutlinedIcon fontSize="small" /></IconButton>
+            </Tooltip>}
           </Stack>
         </Stack>
       </Box>
+      {saved.error && <Alert severity="warning">{saved.error}</Alert>}
+      {(showingSaved || current?.failed) && <Alert severity={current?.failed ? "error" : "info"} action={<Button onClick={() => runSearch(query, initialMode, submitted)}>Run again</Button>}>
+        {current?.failed ? "Search failed. " + (snapshot?.error ?? "Edit the query or try again.") : "Saved results"}
+      </Alert>}
+      {!hasSearched && <>
+        <WorkHistory<SavedSearch> cards kind="search" restore={restore} />
+        <ScopeSuggestions scope={effectiveScope} tool="search" onSelect={value => runSearch(value, mode, effectiveScope)} />
+      </>}
 
       <Dialog open={panel !== null} onClose={() => setPanel(null)} fullWidth maxWidth="sm" aria-labelledby="search-panel-title">
         {panel === "options" && <DialogTitle id="search-panel-title">Search options</DialogTitle>}
         <DialogContent>
           {panel === "options" && <Stack spacing={1.5} sx={{ pt: 0.5 }}>
             <SearchModeSelect value={mode} onChange={setMode} />
-            <TextField select size="small" label="Scope" value={scopeType} onChange={event => setScopeType(event.target.value)}>
-              <MenuItem value="root">All files</MenuItem>
-              <MenuItem value="collection">Collection</MenuItem>
-            </TextField>
-            {scopeType === "collection" && <TextField select size="small" label="Collection" value={collectionId}
-              onChange={event => setCollectionId(event.target.value)}>
-              <MenuItem value="">Select a collection</MenuItem>
-              {(collectionsData?.collections ?? []).map(collection => <MenuItem key={collection.id} value={collection.id}>{collection.name}</MenuItem>)}
-            </TextField>}
-            <ToolContext id="search" />
           </Stack>}
-          {panel === "keywords" && <ScopeSuggestions scope={keywordScope} compact titleId="search-panel-title"
-            onSelect={word => runSearch(word, "hybrid", keywordScope)} />}
-          {panel === "history" && <RecentActivity kind="search" entries={recentSearches.entries} onSelect={handleRecentSearch} titleId="search-panel-title"
+          {panel === "keywords" && <KeywordExplorer scope={effectiveScope} titleId="search-panel-title"
+            onSelect={word => runSearch(word, "hybrid", effectiveScope)} />}
+          {panel === "history" && <RecentActivity entries={recentSearches.entries} onSelect={handleRecentSearch} titleId="search-panel-title"
             onDelete={recentSearches.remove} onClear={recentSearches.clear} />}
         </DialogContent>
         <DialogActions>
@@ -194,6 +234,7 @@ export function SearchPage() {
             <Typography component="h2" variant="body2" color="text.secondary">
               {results.length} {results.length === 1 ? "match" : "matches"} for “{query}”
             </Typography>
+            {resultFileIds.length > 0 && <AskSources label="Ask about these results" fileIds={resultFileIds} />}
             {resultFileIds.length > 0 && (
               <Button
                 component={Link}
@@ -205,30 +246,30 @@ export function SearchPage() {
             )}
           </Stack>
           {data.retrieval_mode_used !== data.mode && <Typography variant="caption" color="warning.main">
-            Requested {data.mode}. Showing {data.retrieval_mode_used} results.
+            Requested {searchLabel(data.mode)}. Showing results from {searchLabel(data.retrieval_mode_used)}.
           </Typography>}
         </Stack>
       )}
 
-      {isLoading ? (
+      {isLoading && !savedId ? (
         <Stack direction="row" spacing={2} alignItems="center">
           <CircularProgress size={24} />
           <Typography>Searching…</Typography>
         </Stack>
-      ) : isError ? (
+      ) : isError && !savedId ? (
         <Alert severity="error">
           Search failed.
           {error instanceof Error ? ` ${error.message}` : ""}
         </Alert>
       ) : !hasSearched || results.length === 0 ? null : (
         <Stack spacing={1.25}>
-          {results.map((result) => (
+          <ProgressiveList key={query} items={results} render={(result) => (
             <SearchResultCard
               key={`${result.fileId}:${result.charStart ?? "none"}:${result.charEnd ?? "none"}`}
               result={result}
               onOpen={handleOpen}
             />
-          ))}
+          )} />
         </Stack>
       )}
     </Stack>

@@ -37,7 +37,7 @@ OSII retains the provider's exact identifier internally; manual entry is an opti
 fallback for services without a model catalog. Chat/embedding endpoint and selection
 are saved together in one PostgreSQL transaction. **Test with sample text** is a
 separate action and invokes only the chosen connection; provider charges may apply.
-Local Setup uses the same endpoint fields, model picker, and catalog adapter when
+Local Intake & Setup uses the same endpoint fields, model picker, and catalog adapter when
 adding or editing a connection. Its existing named-connection persistence remains
 local. Hosted administrators can save a URL and write-only key per capability under Models.
 These explicit server settings override deployment defaults; **Use deployment default**
@@ -77,7 +77,7 @@ OSII_RERANK_MODEL=exact-reranker-model-id
 
 Chat and embedding settings seed **new** `models.toml` profiles, including separate
 credential references. Existing profiles remain authoritative: edit their
-connections and defaults in Setup or `models.toml`; do not delete your profile to
+connections and defaults in Intake & Setup or `models.toml`. Do not delete your profile to
 change an endpoint. Set `api_key_env` to the corresponding capability key name
 (for example `OSII_EMBEDDING_API_KEY`, without `_FILE`). The model bridge reads
 the associated secret file. It does not substitute a shared key if a selected
@@ -187,7 +187,7 @@ reranking calls separately from the runner's decider-call budget. See the
 
 ## Replace a key in OSII-local
 
-In **Setup → Model connections → Configure**, paste a replacement API key and
+In **Intake & Setup → Advanced → Model connections → Configure**, paste a replacement API key and
 save the connection. This works even when the old key came from the startup
 `.env` or shell. The key is write-only and saved in the active configuration's
 `secrets.env`; it never appears in API responses or corpus sidecars. Core and
@@ -211,15 +211,62 @@ not the model client's HTTPS trust. AWS IAM/SigV4 endpoints are not bearer-key
 OpenAI-compatible endpoints and require an appropriate gateway or adapter.
 
 
+### Advanced API settings
+
+Open **Intake & Setup → Advanced → Model connections → Configure → Advanced API settings**, then
+**Save and check**. That checks the model catalog. Use **Test** beside a model to
+exercise inference with the saved settings. OpenAI, LiteLLM, and OpenRouter may
+support different request fields.
+
+| Group | Controls |
+| --- | --- |
+| Rate limits | Concurrent requests, rolling requests per second/minute/day, and estimated tokens per minute/day |
+| Retries | Wait budget, retry count, backoff, and optional retries for transient server errors |
+| Connection | Connection and read timeouts, organization, and project |
+| Generation | Output token cap and field, temperature, top P, penalties, seed, reasoning effort, verbosity, service tier, and provider storage |
+| Embeddings | Vector dimensions |
+
+Leave a field blank to keep its existing behavior. Retries are off by default.
+Set a positive retry count to retry rate-limit responses. OSII honors
+`Retry-After` within the wait budget and does not retry exhausted billing quota.
+Enable server-error retries only for endpoints where retrying a transient
+failure is appropriate. A wait budget of zero rejects a locally throttled
+request immediately. Test calls count toward the limit. Catalog checks are
+separate from inference.
+
+Chat, synthesis, processor gateway calls, and embeddings on the same endpoint
+and credentials share a budget within a local profile. OSII stores timing,
+estimated usage, and a connection digest in a local SQLite file. It estimates
+tokens from request text and the output budget, and uses provider-reported
+usage when it exceeds the estimate. Use your provider's dashboard for billing
+and limits shared with other clients or installations.
+
+**Additional chat request JSON** and **Additional embedding request JSON**
+accept a provider-specific JSON object. For example, `{"logprobs": true}`
+enables log probabilities when supported. OSII owns the model ID, input,
+structured-output schema, streaming mode, and output fields it consumes. Keep
+credentials in the API key field. Use `max_completion_tokens` for models that
+require that field. The output cap can reduce an operation's requested budget.
+If you change embedding request options, rebuild the search index before using
+that configuration for search.
+
+The UI writes optional `advanced.limits`, `advanced.chat`, and
+`advanced.embeddings` settings under each configured model in `models.toml`.
+Clear fields to return to default behavior.
+
+[OpenAI chat completion parameters](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) ·
+[OpenAI rate limits](https://developers.openai.com/api/docs/guides/rate-limits)
+
+
 A `provider-key` file is never required for startup. `*_API_KEY_FILE` is an
-optional alternative to inline or Setup credentials. Leave it blank unless you
+optional alternative to inline or saved credentials. Leave it blank unless you
 supply that file. Write the key on one line as UTF-8. Configuration loading
 reads endpoint metadata only, so an invalid or unavailable key file cannot
-prevent browsing, local extraction, or opening Setup. Clear the file setting
-or save a replacement key in Setup.
+prevent browsing, local extraction, or opening Intake & Setup. Clear the file setting
+or save a replacement key in Intake & Setup.
 
 
 Saved model selections also govern embedding jobs and search queries. An unrelated
 OpenAI URL/key-file variable does not override a saved Ollama choice. Environment
 endpoints remain supported for standalone clients without a saved configuration;
-for the application, change the selected connection in Setup.
+for the application, change the selected connection in Intake & Setup.

@@ -54,6 +54,19 @@ def test_migration_preserves_evidence_and_requires_backup(tmp_path):
         store.migrate(backup)
 
 
+def test_desktop_claim_only_runs_new_scans_for_the_active_root(inventory, tmp_path):
+    store, root, sid = inventory
+    other = tmp_path / "other"
+    other.mkdir()
+    other_sid = store.register_source(other)["id"]
+    archived_id = store.new_scan(sid, ScanOptions())
+    other_id = store.new_scan(other_sid, ScanOptions(), desktop=True)
+    current_id = store.new_scan(sid, ScanOptions(), desktop=True)
+    assert store.claim("desktop-test", desktop_root=str(root.resolve()))["id"] == current_id
+    assert store.run(archived_id)["status"] == "queued"
+    assert store.run(other_id)["status"] == "queued"
+
+
 def test_stat_failure_keeps_readable_siblings_unknown_size_and_no_false_absence(
     inventory, monkeypatch
 ):

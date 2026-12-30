@@ -8,10 +8,36 @@ OSII deliberately distinguishes model providers from Processor API services.
   v1 directly: extractor, synthesizer, embedder, or enricher.
 - A **guaranteed local capability** needs neither of those.
 
-Do not register an OpenAI-compatible endpoint or Ollama as a custom Processor endpoint. Connect them
-through **Setup → Model connections**. Model-backed processors then use OSII's
-OpenAI-compatible **Model Gateway**; provider credentials never enter their
-containers.
+## Connect once and choose exceptions
+
+In **Intake & Setup**, select **Connect a model**. A chat and writing model
+becomes the shared choice for compatible processors, including the wiki
+Enrichers, document metadata suggestions and writing a summary. For
+**AI-powered search**, select an embedding model. Both choices belong to the
+active profile. **Advanced → Model connections** manages saved connections.
+
+Open **Services** to see the model and provider on each processor that uses
+one. A processor that uses both writing and search has two independent
+choices. Self-contained processors have no model picker.
+
+1. Select the **Writing** or **Search** button on a processor row.
+2. Choose a compatible saved model under **Use only for this processor**.
+   For example, give Readable Wiki a longer-context model and leave the
+   other wiki and document metadata on **Default**.
+3. To follow future changes in Intake again, select **Use default**.
+
+**Override** stays in place when the shared model changes. If a saved
+override is disabled or deleted, choose a replacement or reset it in
+Services. A choice made for one run takes precedence for that run. Changes
+apply to new work. Jobs with a saved model choice keep their binding or
+require a new run if the original connection has changed. When switching
+embedding models, rebuild any search index made with a different model.
+
+Processor SDK services declare their model requirements. Core supplies a
+short-lived token for the **Model Gateway**. The built-in provider
+Synthesizers and Embedders use the provider bridge directly, so their
+pickers only list connections for their own protocol. Choosing a model on
+one of those rows does not switch the processor selected by a flow.
 
 ## Where configuration lives
 
@@ -52,9 +78,11 @@ older PDF compatibility adapter, shown only when `NEMOTRON_BASE_URL` or an
 extraction rule explicitly selects it; OSII does not bundle its model.
 
 `models.toml` names reusable connections such as `base`, `mid`, `top`, and
-`minilm`. `processors.toml` binds a processor capability to one of those aliases.
-Changing a binding takes effect on the next operation; the processor does not
-restart. Both files are re-read when used. If an edit contains invalid TOML,
+`minilm`. A processor follows the compatible default unless an override is
+saved in `processors.toml`. Registered processors use
+`tools.<registration>.model_access.bindings`. Built-in provider adapters and
+discovery-only processors use `processor_models."<processor-id>"`. Both store
+aliases, never provider keys. Both files are re-read when used. If an edit contains invalid TOML,
 OSII keeps the last valid generation and reports the line and column in the
 Setup API.
 
@@ -97,18 +125,17 @@ model_access = { mode = "gateway", bindings = { chat = "top" } }
 
 [[routes.extractor]]
 name = "pdf-with-ocr"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 ```
 
-You can create and bind all of this in Workbench Setup. TOML is also a
+You can create and bind all of this in Intake & Setup. TOML is also a
 deliberately readable power-user interface for review, source-controlled
 deployment templates, and local processor development. Never put key values in
-either TOML file; Setup writes them to `secrets.env` under the declared
-environment-variable names. Setup has separate **Use as default** switches for
-language and embedding connections; adding a high-cost `top` connection does
-not silently make every ordinary chat request use it.
+either TOML file. OSII writes them to `secrets.env` under the declared
+environment-variable names. Select a model for **Chat & writing** or
+**AI-powered search** independently in **Model connections**.
 
 The launcher can **Export profile** to one versioned TOML snapshot and **Import
 profile** as a new library. It preserves exact source paths and service URLs,
@@ -124,14 +151,14 @@ first use; new edits go only to TOML.
 
 Run Ollama separately; normal `make dev` uses it when reachable. The bridge
 calls native `/api/embed` for normalized batch embeddings and `/api/chat` for
-generation. Setup calls `/api/tags` to show installed models beside
+generation. OSII calls `/api/tags` to show installed models beside
 the endpoint configuration.
 
 First-run selections are Ollama's
 [`all-minilm`](https://ollama.com/library/all-minilm) for embeddings and Meta
 [`llama3.2:1b`](https://ollama.com/library/llama3.2) for chat and synthesis.
 Both are US-origin defaults sized for an ordinary workstation. If either is
-absent, Setup can explicitly call Ollama's documented
+absent, OSII can explicitly call Ollama's documented
 [`/api/pull`](https://docs.ollama.com/api/pull) endpoint and show download
 progress. The starter models are suggestions, not restrictions. OSII accepts any Ollama
 model name for an explicit download request; Ollama reports registry/download
@@ -148,14 +175,14 @@ command for the full native diagnostic. Configure proxy credentials and trust
 for the Ollama application or service; OSII never requests or stores them.
 
 Configure the endpoint and exact language/embedding model names through
-**Setup → Model connections**. Installed Ollama models are selectable from the same
+**Intake & Setup → Advanced → Model connections**. Installed Ollama models are selectable from the same
 dialog. Starter cards change from **Download** to **Installed** after model
 discovery; a one-click download also selects and validates the model. Language
 and embedding choices are independent because not every
 generative model supports embeddings. OSII saves the exact installed name,
 including its tag. Selecting a different embedding model does not reuse the
-previous vector index. For documents already in OSII, run **Intake → Additional
-processing → Build semantic embeddings** after selecting the model.
+previous vector index. For documents already in OSII, open **Toolbox → Search index**
+and build the index after selecting the model.
 Missing installed models still include copy-paste `ollama pull <model>`
 commands for environments where browser-initiated downloads are disabled.
 
@@ -174,14 +201,14 @@ URL and explicit model names. The adapter uses:
 - `POST /embeddings` for semantic embeddings
 - `POST /chat/completions` for synthesis and chat
 
-After model discovery, Setup sends one short test input to the selected
+After model discovery, OSII sends one short test input to the selected
 embedding model and reports the returned dimensions. This distinguishes “the
 name appears in `/models`” from “this endpoint can actually embed with that
 model,” which is the readiness condition Intake uses. For compatible servers
 that reject OpenAI's optional `encoding_format` field, the bridge retries using
 only the required `model` and `input` fields.
 
-Enter the endpoint, model, and credential in Setup. `models.toml` stores only
+Enter the endpoint, model, and credential in Intake & Setup. `models.toml` stores only
 the environment-variable name; a locally saved value lives in `secrets.env`.
 `OPENAI_API_KEY` is the conventional default name. Process environment values
 take precedence over the file.
@@ -200,11 +227,9 @@ are never advertised or appended to normal fallback chains. Model-provider
 choices include the configured model in their label (for example, `Ollama
 Synthesizer · llama3.2:1b`).
 
-Setup summarizes Extraction, Synthesis, Embedding, and Enrichment in plain
-language. Compatibility processors, technical identities, schemas, and
-service URLs remain under **Advanced & diagnostics**. The local hashing
-embedder is an advanced compatibility method; the primary no-model search
-story is BM25.
+**Services** groups processors by kind. Select an Extractor, Synthesizer,
+Embedder or Enricher to review its settings. Keyword search uses BM25. The
+local hashing embedder remains available for compatibility.
 
 The same groups expose schema-driven processor settings. Ollama and generic
 OpenAI-compatible synthesizers publish their grounded synthesis prompt,
@@ -217,7 +242,7 @@ configuration overrides them.
 
 The bridge also exposes the ordinary OpenAI client surface at
 `/v1/chat/completions`, `/v1/embeddings`, and `/v1/models`. Core supplies each
-model-backed processor with a short-lived job token and the gateway URL. The
+gateway-backed processor with a short-lived job token and the gateway URL. The
 token is restricted to that tool, job, capability, connection alias, request
 count, and expiration. Core revokes it as soon as the synchronous processor
 operation returns; its short expiration remains the fallback if the gateway is
@@ -255,7 +280,7 @@ through the gateway. Format errors omit the generated text and source excerpts.
 
 ## Secret handling
 
-`models.toml` stores no secret values. In host development, Setup may write a
+`models.toml` stores no secret values. In host development, OSII may write a
 credential to `secrets.env`. The
 backend and provider bridge reread that file, so no restart is required.
 Process environment values take precedence and cannot be replaced from the UI.
@@ -279,7 +304,7 @@ Processor mounts are `/ollama/embedder`, `/ollama/synthesizer`,
 
 Add a connection using its name, API base URL and optional key, then **Save and check**.
 The dialog keeps endpoint, saved-key controls, **Save and check**, and model
-selection together. A friendly **Connection name** at the bottom is suggested
+selection together. A **Connection name** is suggested
 from the endpoint hostname and chosen model. Configure lets you edit that name
 without changing stable connection IDs, credential references, or bindings.
 Adding an already-connected endpoint offers the existing connection; making a
@@ -293,7 +318,7 @@ incur provider charges. Manual model entry is no longer offered.
 
 Corporate installations should prepopulate `models.toml` with endpoint URLs,
 model choices and capability defaults. Keep keys in private `secrets.env` via
-Setup or a deployment secret source, referenced by name in TOML. Do not duplicate
+Intake & Setup or a deployment secret source, referenced by name in TOML. Do not duplicate
 saved endpoints in `.env`: environment model settings seed fresh profiles;
 saved model configuration remains authoritative. `.env` controls startup paths,
 certificate/proxy trust and deployment overrides.
@@ -301,7 +326,7 @@ certificate/proxy trust and deployment overrides.
 Processor manifests declare discovery, service startup and built-in defaults.
 `processors.toml` stores user overrides: routing, processor settings, model
 bindings, lifecycle settings and Intake defaults. It is not a module inventory
-that contributors must maintain. Setup reads and writes this file; hand editing
+that contributors must maintain. OSII reads and writes this file. Hand editing
 is optional. Legacy `[tools]` table names remain compatible with existing APIs.
 
 Idle dashboard status refreshes run every 30 seconds; active Intake jobs update
@@ -312,7 +337,7 @@ failed requests, warnings, exceptions and lifecycle messages remain visible.
 
 The beta Intake UI always starts with **All processes**: extraction, synthesis, embeddings
 and enrichment. Choose a named flow in Intake; configure and sample-test its
-reader/fallback order and methods in Setup. Legacy API presets remain compatible.
+reader/fallback order and methods in Advanced intake. Legacy API presets remain compatible.
 The endpoint help button explains model selection and installing/starting Ollama.
 
 
@@ -333,8 +358,8 @@ custom names and stable IDs are preserved. Writing and embedding models each
 have a single row containing selection, **Test**, and inline verification/error
 feedback. Credentials remain masked and replaceable.
 
-Setup's primary view contains connections and compact processing-flow cards.
-Detailed processor tuning is under **Processor settings & diagnostics**. Each
+**Intake & Setup → Advanced** offers separate panels for connections and
+processing flows. Tune individual processors in **Services**. Each
 flow has **Test sample** and **View results** or **View errors** beside its status.
 Testing opens a focused results dialog; saved reports remain accessible after
 refresh. The dialog shows numbered stages, readable processor errors and service

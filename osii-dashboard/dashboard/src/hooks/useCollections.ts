@@ -117,10 +117,8 @@ export function useAddCollectionMembers(collectionId: string) {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["collections"] }),
-        queryClient.invalidateQueries({ queryKey: ["scopes", "summaries"] }),
-        queryClient.invalidateQueries({
-          queryKey: ["collections", collectionId, "members"],
-        }),
+        queryClient.invalidateQueries({ queryKey: ["scopes", "summaries", { collection_id: collectionId }] }),
+        queryClient.invalidateQueries({ queryKey: ["scopes", "overview", { collection_id: collectionId }] }),
       ]);
     },
   });
@@ -138,9 +136,8 @@ export function useRemoveCollectionMember(collectionId: string) {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["collections"] }),
-        queryClient.invalidateQueries({
-          queryKey: ["collections", collectionId, "members"],
-        }),
+        queryClient.invalidateQueries({ queryKey: ["scopes", "summaries", { collection_id: collectionId }] }),
+        queryClient.invalidateQueries({ queryKey: ["scopes", "overview", { collection_id: collectionId }] }),
       ]);
     },
   });

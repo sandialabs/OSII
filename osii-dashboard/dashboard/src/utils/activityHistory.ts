@@ -1,3 +1,4 @@
+import { libraryKey } from "../api/librarySession";
 import type { ScopeDescribeRequest, SearchMode } from "../api/types";
 
 export const ACTIVITY_HISTORY_KEY = "osii.activity-history.v1";
@@ -13,6 +14,7 @@ export type ActivityHistoryEntry = {
   timestamp: string;
   scope: ScopeDescribeRequest;
   mode?: SearchMode;
+  threadId?: string;
 };
 
 type ActivityHistoryStore = {
@@ -71,7 +73,7 @@ function parseStore(value: string | null): ActivityHistoryStore {
 export function readActivityHistory(): ActivityHistoryStore {
   if (typeof window === "undefined") return { ...EMPTY_STORE };
   try {
-    return parseStore(window.localStorage.getItem(ACTIVITY_HISTORY_KEY));
+    return parseStore(window.localStorage.getItem(libraryKey(ACTIVITY_HISTORY_KEY)));
   } catch {
     return { ...EMPTY_STORE };
   }
@@ -80,7 +82,7 @@ export function readActivityHistory(): ActivityHistoryStore {
 function writeActivityHistory(store: ActivityHistoryStore): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(ACTIVITY_HISTORY_KEY, JSON.stringify(store));
+    window.localStorage.setItem(libraryKey(ACTIVITY_HISTORY_KEY), JSON.stringify(store));
     window.dispatchEvent(new Event(ACTIVITY_HISTORY_EVENT));
   } catch {
     // History is convenience state. Storage restrictions must never block Search or Chat.
@@ -107,6 +109,7 @@ export function addActivityHistoryEntry(input: {
   text: string;
   scope: ScopeDescribeRequest;
   mode?: SearchMode;
+  threadId?: string;
 }): void {
   const text = input.text.trim();
   if (!text) return;
@@ -123,6 +126,7 @@ export function addActivityHistoryEntry(input: {
     kind: input.kind,
     text,
     timestamp: new Date().toISOString(),
+    ...(input.threadId ? { threadId: input.threadId } : {}),
     scope: input.scope,
     ...(input.kind === "search" ? { mode: input.mode ?? "semantic" } : {}),
   };
@@ -134,6 +138,12 @@ export function removeActivityHistoryEntry(kind: ActivityHistoryKind, id: string
   const store = readActivityHistory();
   const key = kind === "search" ? "searches" : "chat_prompts";
   store[key] = store[key].filter((entry) => entry.id !== id);
+  writeActivityHistory(store);
+}
+
+export function removeThreadPrompts(id: string): void {
+  const store = readActivityHistory();
+  store.chat_prompts = store.chat_prompts.filter(entry => entry.threadId !== id);
   writeActivityHistory(store);
 }
 

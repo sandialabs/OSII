@@ -27,6 +27,7 @@ export function processingStatus(status: string): string {
 }
 
 export function runStatusLabel(run: ProcessingRun): string {
+  if (run.scan?.files && run.status === "error") return "Incomplete";
   return run.status === "done" && runHasFailures(run) ? "Completed with issues" : processingStatus(run.status);
 }
 
@@ -39,18 +40,26 @@ export function intakeStageCounts(run: ProcessingRun) {
     { label: "Text saved", completed: run.items.filter(item => item.text_ready ?? Boolean(item.extraction_variant_id)).length },
   ];
   if (run.operations?.synthesize) groups.push({ label: "Summarized", completed: count("synthesizer") });
-  if (run.operations?.enrich) groups.push({ label: "Enriched", completed: count("enricher") });
+  if (run.operations?.enrich) groups.push({ label: enricherLabels(run).done, completed: count("enricher") });
   if (run.operations?.embed) groups.push({ label: "Embedded", completed: run.indexing_progress?.completed_documents ?? run.indexing_file_ids?.length ?? 0 });
   return groups.map(group => ({ ...group, total }));
+}
+
+export function enricherLabels(run: ProcessingRun) {
+  if (run.enricher_action === "wiki.write") return { action: "Create wiki", done: "Wikis created", retry: "Retry wiki creation" };
+  if (run.enricher_operation === "synthesis") return { action: "Write from sources", done: "Written", retry: "Retry writing" };
+  if (run.enricher_operation === "analysis") return { action: "Analyze", done: "Analyzed", retry: "Retry analysis" };
+  return { action: "Enrich", done: "Enriched", retry: "Retry enrichment" };
 }
 
 export function runReport(run: ProcessingRun, logs = run.logs) {
   return {
     run_id: run.id, queue_job_id: run.queue_job_id, status: run.status, control_state: run.control_state,
-    workflow: run.workflow, tool: run.tool_id, title: runTitle(run), scope: run.scope, collection_id: run.collection_id,
+    workflow: run.workflow, scan: run.scan, operation: run.operation, enricher_operation: run.enricher_operation, enricher_action: run.enricher_action, tool: run.tool_id, title: runTitle(run), scope: run.scope, collection_id: run.collection_id,
     created_at: run.created_at, started_at: run.started_at, finished_at: run.finished_at,
     processing_flow: run.processing_flow, selection: run.selection, operations: run.operations,
-    models: run.model_targets, embedding: run.embedding_target, embedding_model: run.embedding_model,
+    models: run.model_targets, analysis_model: (run as ProcessingRun & { study_result?: { model?: string } }).study_result?.model,
+    embedding: run.embedding_target, embedding_model: run.embedding_model,
     indexing_file_ids: run.indexing_file_ids, indexing_status: run.indexing_status, indexing_progress: run.indexing_progress,
     error: run.error, error_phase: run.error_phase, indexing_error: run.indexing_error,
     input_summary: run.input_summary, batch_progress: run.batch_progress, diagnostics: run.diagnostics, items: run.items, logs,
@@ -77,7 +86,7 @@ export function recordedFileStages(run: ProcessingRun, item: RunFile, indexingFi
     { label: "Check source", processor: "Core file reader", status: steps.source === "error" ? "error" : undefined },
     { label: "Read text", processor: item.extractor, status: steps.extraction },
     { label: "Summarize", processor: item.synthesizer, status: steps.synthesizer ?? (noText && run.operations?.synthesize ? "skipped" : undefined) },
-    { label: "Enrich", processor: item.enricher, status: steps.enricher ?? (noText && run.operations?.enrich ? "skipped" : undefined) },
+    { label: enricherLabels(run).action, processor: item.enricher, status: steps.enricher ?? (noText && run.operations?.enrich ? "skipped" : undefined) },
     { label: "Embed", processor: item.embedder ?? run.embedding_target?.provider, status: steps.embedding ?? embedding ?? (noText && run.operations?.embed ? "skipped" : undefined) },
   ];
   return stages.flatMap(({ label, processor, status }) => status ? [{ label, processor, status }] : []);

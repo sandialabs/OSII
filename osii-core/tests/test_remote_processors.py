@@ -12,8 +12,13 @@ from osii.processor_sdk import (
     TextSegment,
 )
 
+from osii.processor_modules import active_processors
 from osii.processors import remote
 from osii.expert_context import save_expert_context
+
+
+def _module_urls():
+    return {f"http://127.0.0.1:{p.port}" for p in active_processors(env={})}
 
 
 def test_configured_processor_urls(monkeypatch):
@@ -34,14 +39,16 @@ def test_configured_processor_urls_includes_enabled_admin_registry(tmp_path, mon
     state.mkdir()
     (state / "processor_endpoints.json").write_text(
         '[{"id":"custom", "base_url":"http://custom:8000/", "enabled":true}, '
-        '{"id":"disabled", "base_url":"http://disabled:8000", "enabled":false}]',
+        '{"id":"disabled", "base_url":"http://disabled:8000", "enabled":false}, '
+        '{"id":"tika", "base_url":"http://retired:8102", "enabled":true}, '
+        '{"id":"tika_catchall", "base_url":"http://retired:9998", "enabled":true}]',
         encoding="utf-8",
     )
 
     assert set(remote.configured_processor_urls()) == {
         "http://processor-a:8000", "http://127.0.0.1:8095/metadata",
-        "http://127.0.0.1:8099", "http://127.0.0.1:8100", "http://127.0.0.1:8081",
-        "http://127.0.0.1:8101", "http://127.0.0.1:8097", "http://127.0.0.1:8098", "http://custom:8000",
+        "http://127.0.0.1:8095/file-summary", "http://127.0.0.1:8095/file-topics",
+        *_module_urls(), "http://custom:8000",
         "http://127.0.0.1:8095/ollama/embedder", "http://127.0.0.1:8095/ollama/synthesizer",
     }
 
@@ -59,12 +66,46 @@ def test_openai_provider_uses_standard_embedding_and_synthesis_adapters(tmp_path
     urls = remote.configured_processor_urls()
 
     assert set(urls) == {
-        "http://model-bridge:8095/metadata", "http://127.0.0.1:8099", "http://127.0.0.1:8100",
-        "http://127.0.0.1:8081", "http://127.0.0.1:8101",
-        "http://127.0.0.1:8097", "http://127.0.0.1:8098",
+        "http://model-bridge:8095/metadata",
+        "http://model-bridge:8095/file-summary", "http://model-bridge:8095/file-topics", *_module_urls(),
         "http://model-bridge:8095/openai/embedder", "http://model-bridge:8095/openai/synthesizer",
     }
     assert not any(url.endswith("/extractor") for url in urls)
+
+
+def test_desktop_profile_discovers_current_bridge(tmp_path, monkeypatch):
+    monkeypatch.setenv("OSII_ROOT", str(tmp_path))
+    monkeypatch.setenv("OSII_STANDALONE", "1")
+    monkeypatch.setenv("OSII_ACTIVE_PROFILE", "saved-library")
+    monkeypatch.setenv("OSII_CONFIG_DIR", str(tmp_path / "config"))
+    (tmp_path / "modules").mkdir()
+    monkeypatch.setenv("OSII_PROCESSOR_MODULES_DIR", str(tmp_path / "modules"))
+    bridge = "http://127.0.0.1:49165"
+    monkeypatch.setenv("OSII_MODEL_BRIDGE_URL", bridge)
+    assert {bridge + "/" + path for path in ("metadata", "file-summary", "file-topics")} <= set(
+        remote.configured_processor_urls()
+    )
+    from osii.api.processor_admin_routes import _save_tool
+    from osii.configuration import configured_tools, load_tools_config
+    registration = configured_tools(tmp_path)["file-summary"]
+    assert registration["kind"] == "synthesizer"
+    _save_tool(tmp_path, "file-summary", None)
+    _save_tool(tmp_path, "file-summary", registration)
+    assert "runtime" not in load_tools_config(tmp_path)["tools"]["file-summary"]
+    monkeypatch.setenv("OSII_MODEL_BRIDGE_URL", "http://127.0.0.1:49166")
+    assert "http://127.0.0.1:49166/file-summary" in remote.configured_processor_urls()
+    assert bridge + "/file-summary" not in remote.configured_processor_urls()
+
+
+def test_desktop_embedder_origin_requires_matching_endpoint(monkeypatch):
+    from osii.domain.processing.capability_readiness import _processor_origin
+
+    monkeypatch.setenv("OSII_DEFAULT_EMBEDDER", "local.embeddinggemma")
+    monkeypatch.setenv("OSII_BUNDLED_EMBEDDER_URL", "http://127.0.0.1:49164")
+    item = {"id": "local.embeddinggemma", "base_url": "http://127.0.0.1:49164/"}
+    assert _processor_origin(item, [], {})["label"] == "Bundled model"
+    item["base_url"] = "http://127.0.0.1:49165"
+    assert _processor_origin(item, [], {})["label"] == "External endpoint"
 
 
 def test_discovery_ignores_unavailable_processors(monkeypatch):

@@ -1,5 +1,22 @@
 # Banyan OSII processor module
 
+**Try [demo.py](demo.py)** from this folder:
+`uv run --python 3.12 --extra osii python demo.py`.
+Turn a sample model reply into a title and box. Add `--live` only to send the
+bundled NIST cover image to your configured Nemotron endpoint.
+
+Use **Banyan Nemotron Parse** to distinguish headings, paragraphs and other
+elements on a PDF, PNG, JPEG or TIFF. Unlike the local Tesseract reader, this
+adapter sends page images to the configured Nemotron endpoint. Use only a
+deployment approved to receive them. A running adapter is not proof of model
+access. The standalone format list below is broader than the OSII adapter.
+
+**Try it:** select the NIST sample PDF and this extractor. Compare a heading
+and a body paragraph with the original. Expect page-linked text segments and
+a JSON artifact with normalized element boxes, not one box per word. Inspect
+reading order and numbers before reusing the text. For a local alternative,
+see the [Tesseract guide](../../osii-core/services/local-tesseract/README.md).
+
 This directory contains the Banyan implementation, Processor API adapter,
 configuration template, tests, and isolated host setup. Its processor ID remains
 `banyan.nemotron-parse`. The original Banyan documentation follows below.

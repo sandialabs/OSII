@@ -2,16 +2,22 @@ import type { SourceTypes } from "../domain/fileCompatibility";
 import { apiJson } from "./client";
 import type { ProcessorConfigSchema, ScopeDescribeRequest } from "./types";
 
+export type ProcessorOperation = "extraction" | "enrichment" | "analysis" | "synthesis" | "embedding";
+export type ProductSelection = { filename: string; revision: string };
+
 export type ToolMethod = {
+  description?: string;
+  operation?: ProcessorOperation;
   execution: "scope" | "intake";
   id: string; action: string; label: string; version: string;
   scopes: string[]; inputs: string[]; outputs: string[];
   source_types?: SourceTypes;
-  config_schema: ProcessorConfigSchema;
+  system_prompt?: string;
+  config_schema: ProcessorConfigSchema & { description?: string };
   model_requirements: Record<string, "required" | "optional">;
   bindings: Record<string, string>; configuration_error: string | null;
   batching?: { whole_scope: boolean; documents: number; characters: number; reduction: string };
-  limits: { documents: number; characters: number }; resume: string;
+  limits: { documents: number; characters: number; bytes?: number }; resume: string;
 };
 export type ToolCatalog = {
   library_id: string;
@@ -40,6 +46,11 @@ export type SavedProduct = {
   filename: string;
   title: string;
   artifact_type?: string | null;
+  operation?: ProcessorOperation;
+  tool?: string;
+  revision?: string;
+  columns?: { key: string; label: string }[];
+  row_count?: number;
 };
 
 export const listProducts = (scope: ScopeDescribeRequest) =>

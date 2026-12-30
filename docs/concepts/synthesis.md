@@ -9,6 +9,20 @@ Extraction and synthesis are deliberately separate. Extraction establishes
 canonical text and grounding; synthesis can then be repeated with a different
 prompt or provider without reopening or changing the source file.
 
+<div class="osii-map" role="group" aria-label="A cited summary can use extracted text directly.">
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Report B · page 2</strong> <q>Test radios before each shift and carry spare batteries.</q></div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Synthesis</strong> Summarize the advice for dispatchers</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-product"><strong>Cited summary</strong> Dispatchers should check radios before shifts and bring spares [B, p. 2].</div>
+  </div>
+</div>
+
+This direct path needs only the supplied evidence. In the
+[five-operation example](five-operations.md), a brief could also explain a
+saved finding and retain the source links behind the calculation.
+
 ## The normal service boundary
 
 New synthesizers implement [Processor API v1](../reference/processor-api/synthesis.md).
@@ -57,7 +71,7 @@ reproduce its behavior:
 - citations and creation time.
 
 Changing a prompt creates a new derived result; it does not change extracted
-text. Setup exposes descriptor-defined settings such as instructions,
+text. Services exposes descriptor-defined settings such as instructions,
 temperature, and output limits. Custom processors publish a JSON Schema in
 their descriptor so an SME can expose settings without writing frontend code.
 
@@ -92,7 +106,7 @@ New work belongs behind Processor API v1.
 2. Implement the typed `Synthesizer` interface and publish a descriptor.
 3. Return cited Markdown without writing `.osii`.
 4. Contract-test `/health`, `/v1/descriptor`, `/v1/synthesize`, and OpenAPI.
-5. Register the service in Setup, test it, and select it for an Intake action.
+5. Register the service in Services, test it, and select it for an Intake action.
 
 For an executable client and commit-adapter example, run
 `02_Create_local_text_previews.py` on the `osii-demo-notebooks` branch. For a model-backed

@@ -8,12 +8,13 @@ from typing import Any
 
 import requests
 from osii.domain.catalog_db import list_semantic_indexes
-from osii.domain.model_provider_config import processor_model, selected_processor
+from osii.domain.model_provider_config import ADAPTERS, active_connection, adapter_choice, processor_model, selected_processor
 from osii.indexing.common import embeddings_meta_path
 from osii.processors.remote import discover_remote_processors
+from osii.domain.processing.processor_actions import builtin_enrichers, enricher_action
 from osii.configuration import configured_tools, load_models_config, load_tools_config, model_connection, models_path, processors_path
 from osii.domain.env_credentials import resolve_env_value
-from osii.domain.processing.extractor_selection import load_extractor_routes
+from osii.domain.processing.extractor_selection import NATIVE_EXTENSIONS, load_extractor_routes
 
 
 CORE_SERVICES = {
@@ -25,10 +26,17 @@ CORE_SERVICES = {
 }
 CORE_IMPLEMENTATIONS = {
     "native_text": "osii-core/osii/extraction/native_text_extractor.py",
+    "core.field-counts": "osii-core/osii/processors/field_counts.py",
     "stats_keywords": "osii-core/osii/enrichment/stats_keywords.py",
     "noun_adjective_ngrams": "osii-core/osii/enrichment/linguistic_examples.py",
     "entity_candidates": "osii-core/osii/enrichment/linguistic_examples.py",
 }
+
+
+def _desktop_embedder(identifier: str, endpoint: str | None) -> bool:
+    bundled = os.getenv("OSII_BUNDLED_EMBEDDER_URL", "").rstrip("/")
+    return bool(bundled and identifier == os.getenv("OSII_DEFAULT_EMBEDDER")
+                and (endpoint or "").rstrip("/") == bundled)
 
 
 def _processor_origin(
@@ -36,6 +44,13 @@ def _processor_origin(
 ) -> dict[str, str]:
     """Explain implementation and configuration separately from availability."""
     identifier = str(item["id"])
+    if _desktop_embedder(identifier, item.get("base_url")):
+        return {
+            "label": "Bundled model",
+            "description": "EmbeddingGemma runs offline on the CPU with OSII Standalone.",
+            "implementation": "osii-processor-modules/embeddinggemma",
+            "endpoint_source": "Desktop supervisor",
+        }
     if identifier in CORE_SERVICES or identifier in CORE_IMPLEMENTATIONS:
         implementation = CORE_IMPLEMENTATIONS.get(identifier) or f"osii-core/services/{CORE_SERVICES[identifier]}"
         return {
@@ -107,10 +122,10 @@ def _model_name_matches(installed: str, requested: str) -> bool:
     )
 
 
-def _ollama_model_status(model: str) -> tuple[bool, str]:
+def _ollama_model_status(model: str, base_url: str = "") -> tuple[bool, str]:
     """Distinguish a running OSII adapter from a usable Ollama model."""
 
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+    base_url = (base_url or os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")).rstrip("/")
     try:
         response = requests.get(f"{base_url}/api/tags", timeout=(3, 8))
         response.raise_for_status()
@@ -144,9 +159,20 @@ def _embedding_probe(osii_root: Path | None = None) -> dict[str, Any]:
             dimensions = None
             provider = selected
             detail = "Descriptor validated."
-            if available and selected.startswith("ollama."):
-                available, detail = _ollama_model_status(model)
-            if available:
+            connection = None
+            if selected in {"openai.embedder", "ollama.embedder"}:
+                try:
+                    _, connection = active_connection("embedding", osii_root)
+                except ValueError as error:
+                    available, detail = False, str(error)
+            if available and selected == "ollama.embedder":
+                available, detail = _ollama_model_status(model, (connection or {}).get("base_url", ""))
+            # Background readiness checks must leave the configured quota for work.
+            advanced = (connection or {}).get("advanced")
+            bounded_connection = isinstance(advanced, dict) and bool(advanced.get("limits"))
+            if available and bounded_connection:
+                detail = "Embedding adapter is reachable. Use Test in Model connections to check inference."
+            elif available:
                 try:
                     probe = requests.post(
                         f"{descriptor['base_url']}/v1/embed",
@@ -179,6 +205,7 @@ def _embedding_probe(osii_root: Path | None = None) -> dict[str, Any]:
                 "id": selected,
                 "display_name": display_name,
                 "description": descriptor.get("description", "Configured embedding processor."),
+                "descriptor": descriptor if not descriptor.get("error") else None,
                 "kind": "embedder",
                 "available": available,
                 "detail": detail if available else descriptor.get("error", detail),
@@ -186,7 +213,7 @@ def _embedding_probe(osii_root: Path | None = None) -> dict[str, Any]:
                 "provider": provider,
                 "dimensions": dimensions,
                 "base_url": descriptor.get("base_url"),
-                "bundled": selected in CORE_SERVICES,
+                "bundled": selected in CORE_SERVICES or _desktop_embedder(selected, descriptor.get("base_url")),
                 "lexical": selected == "local.hashing",
             }
     base_url = (
@@ -258,7 +285,7 @@ def language_model_readiness(osii_root: Path) -> dict[str, Any]:
     """Check the selected chat model's listing without issuing a paid generation."""
     alias = str(load_models_config(osii_root).get("defaults", {}).get("chat") or "")
     connection = model_connection(alias, osii_root) if alias else None
-    result: dict[str, Any] = {"available": False, "connection": alias, "model": "", "detail": "Choose a default language connection in Setup."}
+    result: dict[str, Any] = {"available": False, "connection": alias, "model": "", "detail": "Choose a default language connection in Intake & Setup."}
     if not connection or "chat" not in connection.get("capabilities", []):
         return result
     model = str(connection.get("model") or "").strip()
@@ -270,9 +297,11 @@ def language_model_readiness(osii_root: Path) -> dict[str, Any]:
     ollama = connection.get("type") == "ollama-local"
     key, _ = resolve_env_value(str(connection.get("api_key_env") or ""))
     try:
-        response = requests.get(
-            f"{base_url}/api/tags" if ollama else f"{base_url}/models",
+        from osii.openai_transport import request_openai
+        response = request_openai(
+            requests.get, base_url, "/api/tags" if ollama else "/models",
             headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=(3, 5),
+            advanced=connection.get("advanced") if not ollama else None,
         )
         response.raise_for_status()
         payload = response.json()
@@ -406,7 +435,7 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
                 if not descriptor.get("error")
                 else descriptor["error"],
                 "base_url": descriptor.get("base_url"),
-                "bundled": name in CORE_SERVICES,
+                "bundled": name in CORE_SERVICES or _desktop_embedder(name, descriptor.get("base_url")),
                 "descriptor": descriptor if not descriptor.get("error") else None,
                 **({"model": model} if model else {}),
             }
@@ -423,7 +452,7 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
         item = next((item for item in remote_by_kind[kind] if item["id"] == name), None)
         if item is None:
             item = {**registration, "id": name, "available": False,
-                "detail": "Processor descriptor unavailable. Start this module from Setup or make dev.", "bundled": False}
+                "detail": "Processor descriptor unavailable. Start this module from Services or make dev.", "bundled": False}
             remote_by_kind[kind].append(item)
         item["aliases"] = registration.get("aliases", [])
         readiness_path = registration.get("readiness_path")
@@ -433,13 +462,19 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
             url = registration["base_url"] + readiness_path + ("?" + query if query else "")
             item["available"], item["detail"] = _service_probe(url)
 
+    model_config = load_models_config(osii_root)
     for kind in ("synthesizer", "embedder"):
         for item in remote_by_kind[kind]:
-            if not str(item.get("id", "")).startswith("ollama."):
+            if item.get("id") not in ADAPTERS:
+                continue
+            choice = adapter_choice(item["id"], model_config)
+            if choice["selected"] and not choice["active"]:
+                item.update(available=False, detail="The model override is unavailable. Choose a model in Services.")
                 continue
             model = str(item.get("model") or "").strip()
-            if item.get("available") and model:
-                item["available"], item["detail"] = _ollama_model_status(model)
+            if item.get("available") and model and item["id"].startswith("ollama."):
+                address = model_config.get("models", {}).get(choice["active"], {}).get("base_url", "")
+                item["available"], item["detail"] = _ollama_model_status(model, address)
 
     remote_extractor_ids = {item["id"] for item in remote_by_kind["extractor"]}
     if "local.native-text" not in remote_extractor_ids:
@@ -448,6 +483,7 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
             {
                 "id": "native_text",
                 "aliases": ["native_text", "local.native-text"],
+                "capabilities": {"file_extensions": NATIVE_EXTENSIONS},
                 "display_name": "Python text-layer PDF and Office extractor",
                 "description": (
                     "Reads text already stored inside PDFs, Office documents, and "
@@ -519,6 +555,19 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
             "bundled": True,
         },
     ]
+    from osii.enrichment.registry import local_enrichers
+
+    for processor in local_enrichers():
+        descriptor = processor.describe()
+        known = next((item for item in compatibility_enrichers if item["id"] == processor.name), None)
+        if known:
+            known["descriptor"] = descriptor
+        else:
+            compatibility_enrichers.append({
+                "id": processor.name, "kind": "enricher", "descriptor": descriptor,
+                "display_name": descriptor["display_name"], "description": descriptor["description"],
+                "available": True, "bundled": True, "detail": "Runs locally in Core.",
+            })
     if any(
         item["id"] == "local.stats-keywords"
         for item in remote_by_kind["enricher"]
@@ -543,7 +592,13 @@ def intake_capability_readiness(osii_root: Path) -> dict[str, Any]:
         "semantic_indexes": list_semantic_indexes(osii_root),
     }
     saved_tools = load_tools_config(osii_root).get("tools", {})
+    builtins = builtin_enrichers()
     for group in ("extractors", "synthesizers", "embedders", "enrichers", "external"):
         for item in result[group]:
             item["origin"] = _processor_origin(item, registrations, saved_tools)
+            if group == "enrichers":
+                descriptor = item.get("descriptor") or builtins.get(item["id"])
+                if descriptor:
+                    item["action"] = enricher_action(descriptor)
+                    item["descriptor"] = descriptor
     return result

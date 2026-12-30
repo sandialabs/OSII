@@ -1,4 +1,4 @@
-import { apiJson, buildApiUrl } from "./client";
+import { apiJson, buildApiUrl, buildHeaders } from "./client";
 import type {
   IntakeResolveResponse,
   IntakeReadiness,
@@ -38,7 +38,7 @@ export async function browseIntake(
 export async function uploadQueueFiles(files: File[]): Promise<UploadResponse> {
   const form = new FormData();
   files.forEach((file) => form.append("files", file));
-  const response = await fetch(buildApiUrl("/api/uploads"), { method: "POST", body: form });
+  const response = await fetch(buildApiUrl("/api/uploads"), { method: "POST", headers: buildHeaders(), body: form });
   const data = await response.json();
   if (!response.ok) throw new Error(data.detail ?? "Upload failed");
   return data as UploadResponse;
@@ -68,7 +68,7 @@ export async function resolveIntake(payload: Record<string, unknown>, signal?: A
   try {
     return await apiJson<IntakeResolveResponse>("/api/resolve", { method: "POST", json: payload, signal: controller.signal });
   } catch (error) {
-    if (timedOut) throw new Error("File selection took longer than 30 seconds. Retry, narrow the folder, or use File inventory for resumable metadata discovery.");
+    if (timedOut) throw new Error("Checking files took longer than 30 seconds. Retry, choose a smaller subfolder or select individual files.");
     throw error;
   } finally {
     clearTimeout(timer);
@@ -102,7 +102,8 @@ export async function listProcessingRuns(): Promise<ProcessingRunsResponse> {
   return apiJson("/api/runs");
 }
 
-export const queueStages = ["extraction", "synthesis", "enrichment", "embedding"] as const;
+export const processorStages = ["extraction", "enrichment", "analysis", "synthesis", "embedding"] as const;
+export const queueStages = ["scan", ...processorStages] as const;
 export type QueueStage = typeof queueStages[number];
 export type QueueControl = Parameters<typeof controlProcessingRun>[1];
 export type QueueRow = {
@@ -120,23 +121,73 @@ export type QueueRow = {
   updated_at: string;
   stages: Partial<Record<QueueStage, { status: string; processor: string | null }>>;
   controls: QueueControl[];
+  file_count?: number | null;
+  group?: string;
+  attempts?: number;
 };
 
 export type QueueFilters = {
+  view: "current" | "history";
+  group: string;
   query: string;
   kind: "all" | QueueRow["kind"];
-  disposition: "all" | "active" | "paused" | "failed" | "completed" | "cancelled";
-  sort: QueueStage | "priority" | "target" | "tool" | "status" | "updated";
+  disposition: "all" | "active" | "paused" | "failed" | "completed" | "cancelled" | "skipped";
+  stage: QueueStage | "all";
+  sort: QueueStage | "work" | "priority" | "target" | "tool" | "status" | "updated";
   descending: boolean;
   offset: number;
   limit: number;
 };
 
+export type ScanJob = Pick<QueueRow, "run_id" | "run_status" | "controls" | "file_count"> & { folders: number };
+
 export function listQueueRows(filters: QueueFilters, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(filters).map(([key, value]) => [key, String(value)]));
-  return apiJson<{ rows: QueueRow[]; total: number; active_runs: number; busy_runs: number; worker: ProcessingRunsResponse["worker"] }>(
+  return apiJson<{ scan_source?: string | null; scan_job?: ScanJob | null; rows: QueueRow[]; total: number; counts?: Record<QueueFilters["disposition"], number>; active_runs: number; busy_runs: number; worker: ProcessingRunsResponse["worker"] }>(
     `/api/queue?${params}`, { signal },
   );
+}
+
+export function startMetadataScan() {
+  return apiJson<{ run_id: string; existing: boolean }>("/api/queue/scan", { method: "POST", json: {} });
+}
+
+export type ScannedFile = { id: number; folder: string; name: string; bytes: number; created_ms: number | null; modified_ms: number };
+export type ScanEntry = ScannedFile | { id: number; path: string; error: string };
+
+export type InventoryOrder = "found" | "largest" | "smallest" | "newest" | "oldest";
+
+export function scanInventory(runId: string, after: number, suffix: string | null, issues: boolean, order: InventoryOrder, signal: AbortSignal, query = "", folder?: string) {
+  const params = new URLSearchParams({ after: String(after), issues: String(issues), order, query, include_system: "false" });
+  if (folder !== undefined) params.set("folder", folder);
+  if (suffix !== null) params.set("suffix", suffix);
+  return apiJson<{ source: string; inventory: null | {
+    files: number; folders: number; bytes: number; issues: number;
+    types: { suffix: string; files: number; bytes: number }[];
+    largest_types?: { suffix: string; files: number; bytes: number }[];
+    entries: ScanEntry[]; next: number | null;
+  } }>(`/api/runs/${encodeURIComponent(runId)}/inventory?${params}`, { signal });
+}
+
+export type QueueActivity = {
+  running: number;
+  queued: number;
+  paused: number;
+  worker_available: boolean;
+  runs: {
+    run_id: string;
+    status: "running" | "pause_requested" | "cancel_requested";
+    title: string;
+    completed: number | null;
+    total: number | null;
+    embedding: boolean;
+    file: string | null;
+    stage: string | null;
+  }[];
+};
+
+export function getQueueActivity(signal?: AbortSignal) {
+  return apiJson<QueueActivity>("/api/queue/activity", { signal });
 }
 
 export async function recoverProcessingQueue(): Promise<{
@@ -147,6 +198,10 @@ export async function recoverProcessingQueue(): Promise<{
   return apiJson("/api/runs/recover", { method: "POST", json: {} });
 }
 
+export function getRunReview(runId: string) {
+  return apiJson<{ items: Array<{ path: string; display: string }> }>("/api/runs/" + encodeURIComponent(runId) + "/review");
+}
+
 export function getProcessingRun(runId: string, signal?: AbortSignal): Promise<ProcessingRun> {
   return apiJson(`/api/runs/${encodeURIComponent(runId)}`, { signal });
 }
@@ -155,8 +210,38 @@ export async function getProcessingRunLogs(runId: string, signal?: AbortSignal):
   return apiJson(`/api/runs/${encodeURIComponent(runId)}/logs`, { signal });
 }
 
+export type InspectionFilter = { offset: number; issue_offset: number; query: string; failed_only: boolean; sort?: "input" | "file" | "status"; descending?: boolean };
+export type RunInspection = {
+  run: ProcessingRun;
+  sortable?: boolean;
+  title: string; study: boolean; source_tree?: string;
+  input_product?: NonNullable<ProcessingRun["input_summary"]>["input_product"];
+  controls: QueueControl[]; processors: string[]; has_documents: boolean; can_requeue: boolean;
+  has_issues: boolean; messages: string[]; issue_count: number; issue_limit: number;
+  issues: { label: string; path?: string; problems: { processor?: string; error: string }[] }[];
+  stage_counts: Partial<Record<QueueStage, number>>;
+  index_completed?: number; index_total?: number; log_count: number;
+  matched: number; limit: number;
+  rows: {
+    label: string; path?: string; note?: string; seconds?: number;
+    status: string; stages: Partial<Record<QueueStage, { status: string; processor?: string }>>;
+  }[];
+};
+
+export function inspectRun(runId: string, filters: InspectionFilter, signal: AbortSignal): Promise<RunInspection> {
+  const params = new URLSearchParams(Object.entries(filters).map(([k, v]) => [k, String(v)]));
+  return apiJson(`/api/runs/${encodeURIComponent(runId)}/inspection?${params}`, { signal });
+}
+
+export function runLogPage(runId: string, before: number | null, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: "100" });
+  if (before !== null) params.set("before", String(before));
+  return apiJson<{ logs: string[]; start: number; end: number; total: number }>(
+    `/api/runs/${encodeURIComponent(runId)}/logs?${params}`, { signal });
+}
+
 export function getRunSources(runId: string, cursor: number, signal?: AbortSignal) {
-  return apiJson<{ items: { file_id: string; filename: string; source_relpath?: string; has_text: boolean }[]; next_cursor: number | null }>(
+  return apiJson<{ items: { file_id: string; filename: string; source_relpath?: string; has_text: boolean; full_chars?: number; representation?: string }[]; next_cursor: number | null }>(
     `/api/enrichment-jobs/runs/${encodeURIComponent(runId)}/sources?limit=25&cursor=${cursor}`, { signal },
   );
 }

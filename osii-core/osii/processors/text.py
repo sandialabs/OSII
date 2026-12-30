@@ -88,6 +88,7 @@ class LocalStatsKeywordsEnricher(Enricher):
             "It is deterministic Python processing and does not call an AI model."
         ),
         kind=ProcessorKind.ENRICHER,
+        operation="analysis",
         capabilities=Capability(
             scope_types=["object", "folder", "collection", "root"],
             output_kinds=["table"],
@@ -134,8 +135,10 @@ class LocalStatsKeywordsEnricher(Enricher):
 
 
 DEFAULT_SYNTHESIS_INSTRUCTIONS = (
-    "Write a concise grounded Mathpix Markdown synthesis. Use LaTeX math delimiters for mathematical notation and preserve tables when useful. Cite evidence with the supplied numbered "
-    "source labels, such as [Source 1]. Do not introduce facts absent from the sources. Begin with # followed by a concise descriptive document title inferred from the content, not an opaque filename."
+    "Summarize the supplied document in a few short paragraphs. Begin with # and a specific title about its subject. "
+    "Describe what the source says. Preserve its dates and distinguish proposals from events that took place. "
+    "Omit unsupported details. Cite the supplied source labels, such as [Source 1]. "
+    "Use Markdown and, for equations, LaTeX delimiters. Keep useful tables. Omit these instructions from your answer."
 )
 
 

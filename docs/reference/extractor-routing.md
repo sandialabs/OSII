@@ -6,25 +6,26 @@ Extractor routing determines which extractor processes each source file during a
 
 The default route uses `local.native-text` for text-layer PDFs, Office files,
 and supported text formats. Scanned PDFs and images need an OCR flow. Unsupported
-formats produce an explicit error; choose a compatible processor in Setup.
+formats may only have metadata. Choose a compatible reader in Advanced intake.
 
 Routing is configured externally so extractor selection is not hardcoded in the run pipeline.
 
 ---
 
-## Named flows in Setup
+## Named flows in Advanced intake
 
-For the beta UI, use **Setup → Processing flows**. Every flow has a name,
-ordered file-type routes, primary reader and ordered fallbacks, synthesis and
-enrichment methods, and embedding chunk sizes. **Save & test sample** saves it
-under `[processing_flows.<id>]` in `processors.toml` and exercises bundled samples.
-Select that name in **Intake & Queue**. All processing steps run by default.
-A queued job holds a route snapshot; editing Setup cannot reorder its readers.
-The first matching extension wins; fallback order runs left to right.
+Choose **New flow** in **Intake & Setup → Advanced**.
+Name the flow, enter the file extension and select a compatible Extractor.
+Use **Services → Register a processor service** if the format needs a new
+reader. Add backup readers and optional steps as needed. A new flow starts
+with reading alone. **Save flow** writes `[processing_flows.<id>]` in
+`processors.toml`. **Test sample** exercises bundled samples when available.
+Select the saved name in Advanced intake. Each job keeps its route snapshot.
+The first matching extension wins and backups run left to right.
 
 The top-level `[routes.extractor]` format below remains compatible for existing
 API callers. If customized, it appears as **Saved extraction routing** among
-named flows. It is not a second routing editor in the beta Setup interface.
+named flows.
 
 ## Config file
 
@@ -40,13 +41,12 @@ Location:
 
 The file contains ordered routes:
 
-Only custom overrides need to be saved. To send PDFs through the optional
-OpenCV OCR processor, use:
+Save only custom overrides. To send PDFs through full-page OCR first, use:
 
 ```toml
 [[routes.extractor]]
 name = "pdf-ocr"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 
@@ -71,7 +71,7 @@ For a given file:
 5. if extraction fails, OSII tries each name in `fallbacks` from left to right
 6. if no route matches, fallback behavior should be explicit in configuration
 
-The dashboard editor lives under **Setup → Extractors → Extraction routing defaults**. Intake uses the saved policy by default; an explicit reader choice can override it for a selected batch.
+Edit reusable rules in **Intake & Setup → Advanced → Browse flows**. For a single batch, choose a one-time reader in **Queue → Build runs**.
 
 In future grouped-input workflows, routing may evolve to select an extractor for a logical multi-file unit rather than an individual file.
 
@@ -108,7 +108,7 @@ Example:
 ```toml
 [[routes.extractor]]
 name = "dense-pdf"
-extractor = "toolbox.tesseract-opencv"
+extractor = "local.tesseract-page-ocr"
 fallbacks = ["local.native-text"]
 extensions = [".pdf"]
 
@@ -126,7 +126,7 @@ extensions = ["*"]
 Common extractor identifiers:
 - `local.native-text`
 - `local.tesseract-page-ocr`
-- `toolbox.tesseract-opencv` when that optional service is registered
+- `toolbox.tesseract-opencv` when installed from the `osii-processor-modules` branch
 
 These names should match the dispatcher implementation in:
 
@@ -181,19 +181,15 @@ Extractor routing is externalized because:
 
 ---
 
-## Setup controls and tool configuration
+## Flow controls and tool configuration
 
-The routing section displays the active `processors.toml` path. **Load TOML** accepts
-`[[routes.extractor]]` tables (or the older `[[routes]]` format), validates them,
-and stages a draft. **Save routes** changes only routing, preserving other tool
-settings. Invalid files leave saved configuration and the current draft intact.
-Primary and fallback readers must accept every extension in a rule. A reader
-with a limited extension list cannot be used for `*`. Processor API descriptors
-supply `capabilities.file_extensions`; dispatch also checks this before sending
-files. Unavailable services are gray but their saved routes remain inspectable.
+In **Advanced → Browse flows**, open a flow to edit the ordered file-type
+rules. Primary and fallback readers must accept every extension in a rule.
+A reader with a limited extension list cannot be used for `*`. Processor API
+descriptors supply `capabilities.file_extensions`. Dispatch checks these
+before sending files. Register additional extractors in **Services**.
 
-The question-mark button explains rule order, fallbacks, TOML loading, and how
-to add an extractor. Start with `osii-core/osii/extraction/` and `osii-processor-modules/`,
+Start with `osii-core/osii/extraction/` and `osii-processor-modules/`,
 then read [the extraction API](processor-api/extraction.md) to build a service
 that accepts bounded inputs and returns text with source locations.
 
@@ -207,13 +203,13 @@ choice cannot guarantee a remote service will remain reachable during a run.
 
 The former Tika adapter, managed Java runtime, and their tests are preserved on
 `archive/tika-2026-11-19`. They are absent from `main` discovery, startup, and
-Setup. The archived runtime ran Java directly; it did not require Podman.
+Services. The archived runtime ran Java directly; it did not require Podman.
 
 Previously saved `tika` / `tika_catchall` routes are adapted in memory to their
 remaining fallback chain, or `local.native-text` when none remains. Named flows
 use the same adaptation. The saved configuration and historical extraction
 bundles are preserved; changed effective routes invalidate prior sample tests.
-Retest the flow in Setup. Files outside native text support need a compatible
+Retest the flow in Advanced intake. Files outside native text support need a compatible
 processor, and scans need an OCR flow.
 
 Existing queued jobs retain their original route snapshots and run history.

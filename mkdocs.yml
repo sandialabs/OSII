@@ -17,15 +17,23 @@ theme:
 plugins:
   - search
 
+extra_css:
+  - assets/diagrams.css
+
+extra_javascript:
+  - assets/radio-review.js
+
 markdown_extensions:
   - admonition
   - attr_list
+  - md_in_html
   - tables
   - pymdownx.details
   - pymdownx.superfences
 
 nav:
   - Start here: index.md
+  - Five operations (interactive): concepts/five-operations.md
   - Use OSII:
       - Install the desktop app: operations/standalone.md
       - Beta updates and corporate setup: operations/standalone-updates.md
@@ -52,6 +60,8 @@ nav:
       - Build a first enricher: extending/hello-enricher.md
       - Processor development: extending/processor-development.md
       - Processor modules: extending/processor-modules.md
+      - Processing options: extending/processing-options.md
+      - Processor provenance: extending/processor-provenance.md
       - Frontend workflows: extending/frontend-tools.md
       - Topic Explorer: extending/topic-explorer.md
       - RAG strategies: extending/rag-strategies.md
@@ -67,6 +77,8 @@ nav:
           - Synthesis: reference/processor-api/synthesis.md
           - Embedding: reference/processor-api/embedding.md
           - Enrichment: reference/processor-api/enrichment.md
+          - Semantic evidence: reference/processor-api/semantic-evidence.md
+          - Analysis: reference/processor-api/analysis.md
           - Canonical outputs: reference/processor-api/canonical-outputs.md
           - Standard artifacts: reference/processor-api/standard-artifacts.md
       - Baseline processors: operations/local-processors.md
@@ -82,5 +94,7 @@ nav:
       - Processing commits: reference/processing-commits.md
       - Authoring: reference/library-authoring.md
       - Retrieval and jobs: reference/retrieval-jobs.md
-      - Read-only database explorer: reference/database-query.md
-  - Contribute: contributing/developer-guide.md
+      - Data Viewer and SQL explorer: reference/database-query.md
+  - Contribute:
+      - Developer guide: contributing/developer-guide.md
+      - Queue reliability: contributing/queue-reliability.md

@@ -15,6 +15,7 @@ import uuid
 
 from contextlib import ExitStack
 from osii.domain.storage.filesystem import filesystem_path, path_length_help
+from osii.domain.file_visibility import EXCLUDED_MESSAGE, excluded_source, system_file
 from .directory_scan import checked_path, open_directory
 
 
@@ -26,6 +27,7 @@ def _reader(
     mode: str,
     host: str,
     hidden: bool,
+    managed: tuple[Path, ...] = (),
 ) -> None:
     try:
         with ExitStack() as stack:
@@ -40,6 +42,8 @@ def _reader(
                 from .source_access import resolve_intake_path
                 current = resolve_intake_path(raw, Path(source), Path(uploads), filesystem_mode=mode, host_root=host)
                 target = filesystem_path(current)
+            if excluded_source(current, managed):
+                raise ValueError(EXCLUDED_MESSAGE)
             iterator = stack.enter_context(os.scandir(target))
             while connection.poll(45):
                 limit = connection.recv()
@@ -51,6 +55,8 @@ def _reader(
                     if child is None:
                         exhausted = True
                         break
+                    if system_file(child.name) or current / child.name in managed:
+                        continue
                     if not hidden and child.name.startswith("."):
                         continue
                     item = {"name": child.name, "path": str(current / child.name), "size_bytes": None}
@@ -132,6 +138,7 @@ class DirectoryBrowsers:
         mode: str,
         host: str,
         hidden: bool,
+        managed: tuple[Path, ...] = (),
     ) -> str:
         for token, (process, _, touched, _) in list(self.sessions.items()):
             if not process.is_alive() or time.monotonic() - touched > 45:
@@ -145,7 +152,7 @@ class DirectoryBrowsers:
         connection, child = context.Pipe()
         process = context.Process(
             target=_reader,
-            args=(child, raw, str(source), str(uploads), mode, host, hidden),
+            args=(child, raw, str(source), str(uploads), mode, host, hidden, managed),
             daemon=True,
         )
         process.start()

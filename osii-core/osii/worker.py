@@ -18,6 +18,10 @@ from osii.domain.processing.jobs import (
     honor_run_control,
     register_worker,
     save_run,
+    save_index_progress,
+    run_header,
+    update_run_header,
+    worker_claim,
     unregister_worker,
 )
 
@@ -119,6 +123,11 @@ def _process_with_intake_embeddings(job, root, run):
 
 
 def execute_job(job: dict, *, library_root: Path | None = None) -> None:
+    with worker_claim(job):
+        _execute_job(job, library_root=library_root)
+
+
+def _execute_job(job: dict, *, library_root: Path | None) -> None:
     payload = job["payload"]
     osii_root = (library_root or Path(payload["osii_store"])).resolve()
     if library_root is not None:
@@ -128,12 +137,27 @@ def execute_job(job: dict, *, library_root: Path | None = None) -> None:
         job = {**job, "payload": payload}
     configure_job_store(osii_root)
 
+    if payload.get("job_kind") == "dashboard-builder":
+        from osii.domain.dashboard_runs import execute
+        execute(job, osii_root)
+        return
+
+    if payload.get("job_kind") == "processing_options":
+        from osii.domain.processing.options_worker import execute
+        execute(job, osii_root)
+        return
+
+    if payload.get("job_kind") == "metadata_scan":
+        from osii.domain.processing.metadata_scan import execute_scan
+        execute_scan(job, osii_root)
+        return
+
     if payload.get("job_kind") == "tool":
         from osii.domain.tool_actions import execute_tool
         execute_tool(job)
         return
 
-    run = get_run(job["run_id"])
+    run = get_run(job["run_id"]) if payload.get("build_embeddings") else run_header(job["run_id"])
     if payload.get("job_kind") in {"full_index", "selected_index"}:
         if run and run.get("indexing_status") == "done":
             run["status"] = "done"
@@ -151,15 +175,14 @@ def execute_job(job: dict, *, library_root: Path | None = None) -> None:
     if not run or run.get("file_processing_status") != "done":
         _process_files(job, osii_root)
 
-    run = get_run(job["run_id"])
+    run = run_header(job["run_id"])
     if run and run.get("status") in {"paused", "cancelled"}:
         return
 
     if run and run.get("status") == "error":
         raise RuntimeError(run.get("error") or "Run failed")
     if run:
-        run["file_processing_status"] = "done"
-        save_run(run)
+        update_run_header(run, file_processing_status="done")
 
     if payload.get("build_embeddings"):
         from osii.indexing.incremental import (
@@ -196,18 +219,7 @@ def execute_job(job: dict, *, library_root: Path | None = None) -> None:
         save_run(run)
 
         def progress(report):
-            current = get_run(job["run_id"])
-            current["embedding_target"] = report["identity"]
-            current["indexing_progress"] = {
-                key: value for key, value in report.items() if key != "identity"
-            }
-            if payload.get("job_kind") == "full_index":
-                finished = set(report.get("completed_file_ids", []))
-                current["completed"] = len(finished)
-                for item in current["items"]:
-                    item["status"] = "done" if item.get("file_id") in finished else "error" if item.get("file_id") in report["failures"] else "pending"
-                    item["error"] = report["failures"].get(item.get("file_id"))
-            save_run(current)
+            save_index_progress(run, report, full_index=payload.get("job_kind") == "full_index")
 
         try:
             if payload.get("job_kind") == "full_index" and not file_ids:
@@ -268,11 +280,9 @@ def execute_job(job: dict, *, library_root: Path | None = None) -> None:
                 save_run(run)
             raise
 
-    run = get_run(job["run_id"])
+    run = run_header(job["run_id"])
     if run and run.get("status") == "error":
         raise RuntimeError(run.get("error") or "Run failed")
-    if run:
-        save_run(run)
 
 
 def main() -> None:
@@ -283,7 +293,9 @@ def main() -> None:
         return run_worker(LibraryBackend(Path(os.getenv("OSII_ROOT", "./data_volume/.osii")), settings))
     from osii.domain.storage.sidecar_jobs import SidecarJobStore
     from osii.domain.storage.job_store import JobOwnershipLost
-    osii_root = Path(os.getenv("OSII_ROOT", "./data_volume/.osii")).resolve()
+    from osii.domain.storage.local_libraries import active_root
+    base = Path(os.getenv("OSII_ROOT", "./data_volume/.osii")).resolve()
+    osii_root = active_root(base)
     configure_job_store(osii_root)
     queue = SidecarJobStore(osii_root)
     idle_seconds = min(
@@ -294,15 +306,23 @@ def main() -> None:
     register_worker(worker_id)
     try:
         while True:
+            # Switch stores only between jobs, after the previous lease has settled.
+            selected = active_root(base)
+            if selected != osii_root:
+                unregister_worker(worker_id)
+                osii_root = selected
+                configure_job_store(osii_root)
+                queue = SidecarJobStore(osii_root)
+                register_worker(worker_id)
             heartbeat_worker(worker_id)
-            claimed = queue.claim(worker_id)
+            claimed = queue.claim(worker_id, include_progress=False)
             if claimed is None:
                 time.sleep(idle_seconds)
                 continue
             job = claimed.job.native
             def settle(outcome='done', error=None):
                 try:
-                    queue.finish(claimed.lease, outcome=outcome, error=error)
+                    queue.finish(claimed.lease, outcome=outcome, error=error, include_progress=False)
                 except JobOwnershipLost:
                     pass  # Recovery owns the job now; never finish its newer claim.
             stop_heartbeat = threading.Event()
@@ -320,22 +340,8 @@ def main() -> None:
             try:
                 execute_job(job, library_root=osii_root)
                 honor_run_control(job["run_id"])
-                run = get_run(job["run_id"])
-                if run and run.get("control_state") == "cancel_requested":
-                    run["status"] = "cancelled"
-                    run["control_state"] = "cancelled"
-                    run["finished_at"] = datetime.now(UTC).isoformat()
-                    for item in run.get("items", []):
-                        if item.get("status") in {"pending", "running"}:
-                            item["status"] = "cancelled"
-                    save_run(run)
-                    settle('cancelled')
-                elif run and run.get("control_state") == "pause_requested":
-                    run["status"] = "paused"
-                    run["control_state"] = "paused"
-                    save_run(run)
-                    settle('paused')
-                elif run and run.get("status") == "paused":
+                run = run_header(job["run_id"])
+                if run and run.get("status") == "paused":
                     settle('paused')
                 elif run and run.get("status") == "cancelled":
                     settle('cancelled')

@@ -15,6 +15,16 @@ function windowsProcessMemory(rootId) {
     { encoding: 'utf8', windowsHide: true, timeout: 30_000 }));
 }
 
+async function waitForDashboard(page) {
+  const error = page.locator('#error');
+  await Promise.race([
+    page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+/, { timeout: 150_000 }),
+    error.waitFor({ state: 'visible', timeout: 150_000 }).then(async () => {
+      throw new Error('Desktop launcher: ' + await error.textContent());
+    }),
+  ]);
+}
+
 async function main() {
   const useEmbeddingGemma = Boolean(process.env.OSII_DESKTOP_EXECUTABLE || process.env.OSII_SMOKE_BUNDLED_EMBEDDING);
   const semanticQuery = 'How do I keep perishables cold on the road?';
@@ -50,6 +60,10 @@ async function main() {
     const started = Date.now();
     application = await _electron.launch(options);
     let page = await application.firstWindow();
+    await page.getByRole('heading', { name: 'Choose a workspace', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.osiiDesktop.welcomeTourPending().then(
+      () => false, error => error.message.includes('active OSII dashboard'))), true,
+    'Tour preferences are available only to the active dashboard');
     let helpItems;
     if (process.platform === 'win32') {
       assert.equal(await application.evaluate(({ Menu }) => Menu.getApplicationMenu() === null), true,
@@ -75,6 +89,47 @@ async function main() {
       await fs.access(path.join(path.dirname(process.env.OSII_DESKTOP_EXECUTABLE), resources, 'OSII-Setup-and-Updates.txt'));
     }
     page.on('pageerror', error => errors.push(error.message));
+    assert.equal(await page.getByLabel('Document folder', { exact: true }).isVisible(), false);
+    await page.getByRole('button', { name: /Business Intelligence/ }).click();
+    await waitForDashboard(page);
+    await page.locator('#root').waitFor({ state: 'visible' });
+    const welcomeTour = page.getByRole('dialog', { name: 'Welcome to OSII', exact: true });
+    if (saved) {
+      assert.equal(await page.evaluate(() => window.osiiDesktop.welcomeTourPending()), false);
+      await welcomeTour.waitFor({ state: 'hidden' });
+    } else {
+      await welcomeTour.getByRole('heading', { name: 'Start with a few documents' }).waitFor();
+      await welcomeTour.getByRole('button', { name: 'Next' }).click();
+      await welcomeTour.getByRole('heading', { name: 'Find and organize what matters' }).waitFor();
+      await welcomeTour.getByRole('button', { name: 'Back' }).click();
+      await welcomeTour.getByRole('heading', { name: 'Start with a few documents' }).waitFor();
+      await welcomeTour.getByRole('button', { name: 'Skip tour' }).click();
+      await welcomeTour.waitFor({ state: 'hidden' });
+      await page.waitForFunction(async () => !await window.osiiDesktop.welcomeTourPending());
+    }
+    await page.getByRole('heading', { name: 'Cloud computing at a glance' }).waitFor();
+    await page.getByRole('combobox', { name: 'Example category' }).click();
+    await page.getByRole('option', { name: 'Deployment models', exact: true }).click();
+    await page.waitForFunction(async () => {
+      const state = await fetch('/api/dashboard-builder/workspace').then(response => response.json());
+      return state?.dashboards[0]?.exampleLayout?.category === 'Deployment models';
+    });
+    await page.getByRole('combobox', { name: /^Workspace\b/ }).click();
+    await page.getByRole('option', { name: 'Collection Inventory', exact: true }).click();
+    await page.getByRole('table', { name: 'File inventory' }).getByText(/nist-cloud-computing\.pdf/).waitFor();
+    await page.getByRole('combobox', { name: /^Workspace\b/ }).click();
+    await page.getByRole('option', { name: 'Legacy Documents', exact: true }).click();
+    const scanPicker = page.getByRole('combobox', { name: 'Choose a library file' });
+    await scanPicker.waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('input[role=combobox]')]
+      .some(input => input.value.includes('Example scan')));
+    if (!saved) {
+      await page.getByRole('button', { name: 'Run OCR', exact: true }).click();
+      await page.getByText('OCR saved', { exact: true }).waitFor({ timeout: 90_000 });
+    }
+    assert.match(await page.getByRole('link', { name: 'Open example PDF', exact: true }).getAttribute('href'), /^\/files\//);
+    await page.getByRole('button', { name: 'Open my library', exact: true }).click();
+    await page.getByRole('heading', { name: 'Open your library', exact: true }).waitFor();
     if (saved) {
       await page.getByRole('button', { name: /Smoke library/ }).click({ timeout: 30_000 });
     } else {
@@ -82,7 +137,7 @@ async function main() {
       await page.getByLabel('Document folder', { exact: true }).fill(documents);
       await page.getByRole('button', { name: 'Create and open library', exact: true }).click();
     }
-    await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+/, { timeout: 150_000 });
+    await waitForDashboard(page);
     await page.locator('#root').waitFor({ state: 'visible' });
     if (process.env.OSII_SMOKE_BLOCK_EXTERNAL === '1') {
       const online = await application.evaluate(async ({ net }) => {
@@ -131,29 +186,29 @@ async function main() {
     const noToken = await fetch(new URL('/health', page.url()));
     assert.equal(noToken.status, 403, 'The API must reject requests outside the Electron session');
     await page.goto(new URL('/intake', page.url()).href);
-    await page.getByRole('heading', { name: '1. Connect models', exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Intake & Setup', exact: true }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Setup', exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Browse files', exact: true }).count(), 0);
+    await page.getByRole('heading', { name: 'Intake & Setup', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Simple', exact: true, pressed: true }).waitFor();
+    const models = page.getByRole('checkbox', { name: 'Use models' });
+    assert.equal(await models.isChecked(), true);
+    const quick = await api('/api/intake/quick-start');
+    assert.notEqual(quick.language.state, 'ready');
     if (useEmbeddingGemma) {
       await page.getByText('embeddinggemma-2-text-256-v1', { exact: true }).waitFor();
-      const quick = await api('/api/intake/quick-start');
       assert.equal(quick.embedding.state, 'ready', JSON.stringify(quick));
       assert.equal(quick.embedding.bundled, true);
+      assert.equal(quick.ready, true);
+      assert.equal(quick.flow_id, 'quick-start:embedding');
+    } else {
       assert.equal(quick.ready, false);
+      await models.uncheck();
     }
-    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Advanced intake', exact: true }).click();
-    const flow = useEmbeddingGemma ? 'Text, keywords and semantic search' : 'Text and keywords (offline)';
-    await page.getByRole('combobox', { name: 'Processing flow' }).getByText(flow).waitFor();
-    await page.getByRole('button', { name: 'Browse files', exact: true }).click();
-    const browser = page.getByRole('dialog');
-    await browser.getByLabel('Folder path').fill(documents);
-    await browser.getByRole('button', { name: 'Go', exact: true }).click();
-    await browser.getByText('evidence.txt', { exact: true }).click();
-    if (useEmbeddingGemma) await browser.getByText('telescope.txt', { exact: true }).click();
     const files = useEmbeddingGemma ? '2 files' : '1 file';
-    await browser.getByRole('button', { name: `Use ${files}`, exact: true }).click();
+    await page.getByRole('button', { name: 'Review library files', exact: true }).click();
+    await page.getByRole('button', { name: `Process ${files}`, exact: true, disabled: false }).waitFor();
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    const flow = useEmbeddingGemma ? 'Text, keywords and semantic search' : 'Text and keywords (offline)';
+    await page.getByRole('combobox', { name: 'Processing flow' }).click();
+    await page.getByRole('option', { name: flow, exact: true }).click();
     const queued = page.waitForResponse(response => new URL(response.url()).pathname === '/api/runs'
       && response.request().method() === 'POST');
     await page.getByRole('button', { name: `Queue ${files}`, exact: true }).click();
@@ -167,6 +222,8 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     assert.equal(finished.status, 'done', JSON.stringify(finished));
+    assert.equal(finished.processing_flow?.name, flow, JSON.stringify(finished.processing_flow));
+    if (useEmbeddingGemma && !saved) assert.equal(finished.indexing_status, 'done', finished.indexing_error);
     await page.goto(new URL('/intake/runs/' + identifier, page.url()).href);
     if (process.platform === 'win32') await page.getByRole('button', { name: 'Desktop options', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Copy run report', exact: true }).click();
@@ -190,6 +247,13 @@ async function main() {
     }
     const chat = await api('/api/chat', 'POST', { query: 'What calibration result was measured?', scope: { scope_type: 'root' } });
     assert.ok(JSON.stringify(chat).includes('calibration'), 'Offline chat must contain grounded evidence');
+    await page.goto(new URL('/tools/data', page.url()).href);
+    await page.getByRole('heading', { name: 'Data Viewer', exact: true }).waitFor();
+    await page.getByText('SQLite · Read only', { exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'SQL', exact: true }).click();
+    await page.getByRole('button', { name: 'By file type' }).click();
+    await page.getByRole('button', { name: 'Run SELECT' }).click();
+    await page.getByRole('table', { name: 'Query results' }).getByText('.txt', { exact: true }).waitFor();
     await page.goto(new URL('/research', page.url()).href);
     await page.locator('#root').waitFor({ state: 'visible' });
     const output = path.resolve(__dirname, '../../output/playwright');
@@ -205,18 +269,37 @@ async function main() {
     // Reopen through the actual saved-library screen, preserving its data.
     application = await _electron.launch(options);
     page = await application.firstWindow();
+    await page.getByRole('button', { name: /Business Intelligence/ }).click();
+    await page.getByRole('heading', { name: 'Cloud computing at a glance' }).waitFor({ timeout: 150_000 });
+    assert.match(await page.getByRole('combobox', { name: 'Example category' }).innerText(), /Deployment models/);
+    await page.getByRole('button', { name: 'Open my library', exact: true }).click();
     await page.getByRole('button', { name: /Smoke library/ }).click({ timeout: 30_000 });
-    await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+/, { timeout: 150_000 });
+    await waitForDashboard(page);
+    assert.equal(await page.evaluate(() => window.osiiDesktop.welcomeTourPending()), false,
+      'Restart must preserve the tour dismissal');
     const reopened = await page.evaluate(async () => (await fetch('/api/search', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: 'calibration', mode: 'lexical' }) })).json());
     assert.ok(reopened.results.length > 0, JSON.stringify(reopened));
     if (useEmbeddingGemma) {
       assertSemanticMatch(await api('/api/search', 'POST', { query: semanticQuery, mode: 'semantic' }));
     }
+    await page.goto(new URL('/intake', page.url()).href);
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await page.getByRole('button', { name: 'Replay welcome tour', exact: true }).click();
+    const replay = page.getByRole('dialog', { name: 'Welcome to OSII', exact: true });
+    await replay.getByRole('heading', { name: 'Start with a few documents' }).waitFor();
+    await replay.getByRole('button', { name: 'Next' }).click();
+    await replay.getByRole('button', { name: 'Next' }).click();
+    await replay.getByRole('heading', { name: 'Work with what you find' }).waitFor();
+    assert.equal(await replay.getByRole('link', { name: 'Open model setup' }).getAttribute('href'), '/intake');
+    await replay.getByRole('link', { name: 'Add documents offline' }).click();
+    await page.getByRole('button', { name: 'Advanced', exact: true, pressed: true }).waitFor();
+    await page.getByRole('combobox', { name: 'Processing flow' }).waitFor();
+    await replay.waitFor({ state: 'hidden' });
     assert.deepEqual(errors, []);
     await fs.writeFile(path.join(output, 'standalone-metrics.json'), JSON.stringify(metrics, null, 2) + '\n');
     console.log(JSON.stringify({ metrics }));
-    console.log(JSON.stringify({ status: 'ok', checks: ['first-run', 'private-session', 'offline-mathematics', 'simple-intake-model-gate', 'advanced-intake', 'preview', 'enrichment', 'keyword-search', 'offline-chat', 'spa-reload', 'ipc-boundary', 'desktop-options', 'run-report-clipboard', 'restart',
+    console.log(JSON.stringify({ status: 'ok', checks: ['first-run', 'workspace-picker', 'isolated-example', 'dashboard-persistence', 'metadata-inventory', 'welcome-tour', 'private-session', 'offline-mathematics', 'simple-intake', 'advanced-intake', 'preview', 'enrichment', 'keyword-search', 'offline-chat', 'data-viewer', 'spa-reload', 'ipc-boundary', 'desktop-options', 'run-report-clipboard', 'restart',
       ...(useEmbeddingGemma ? ['bundled-cpu-semantic-search-after-restart'] : []),
       ...(process.env.OSII_SMOKE_BLOCK_EXTERNAL === '1' ? ['external-https-blocked'] : [])] }));
   } catch (error) {
@@ -228,6 +311,8 @@ async function main() {
       const detail = await page.locator('#error').textContent({ timeout: 1000 }).catch(() => '');
       if (detail) error.message += '\nDesktop status: ' + detail;
     }
+    const lifecycle = await fs.readFile(path.join(temporary, 'application', 'logs', 'lifecycle.jsonl'), 'utf8').catch(() => '');
+    if (lifecycle) error.message += '\nDesktop lifecycle:\n' + lifecycle.trim().split('\n').slice(-25).join('\n');
     throw error;
   } finally {
     if (application) await application.close();

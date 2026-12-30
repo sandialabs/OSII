@@ -115,7 +115,7 @@ def local_home(root: Path) -> dict:
     configured = (primary == "ollama" and bool(chat.ollama_chat_model)) or (
         primary == "openai" and bool(chat.openai_chat_model)
     )
-    result = home_state(
+    home = home_state(
         documents=documents,
         text_documents=text_documents,
         indexed_documents=indexed_documents,
@@ -123,9 +123,19 @@ def local_home(root: Path) -> dict:
         chat_configured=configured,
         setup_dismissed=setup_dismissed(root),
     )
+
+    from osii.domain.processing.scan_selection import recent_scans
+    home["scans"] = recent_scans(root)
+    if home["scans"]:
+        for tool in ("browse", "overview"):
+            home["tools"][tool] = {"enabled": True, "reason": "Saved scan available"}
+    home["tools"]["ask"] = {
+        "enabled": bool(documents or home["scans"]),
+        "reason": "Scan a folder or process files first" if not documents and not home["scans"] else "Explore saved data",
+    }
     if os.getenv("OSII_STANDALONE") == "1" and text_documents and not configured:
-        result["tools"]["chat"] = {
+        home["tools"]["chat"] = {
             "enabled": True,
             "reason": "Grounded extractive answers ready; AI is optional",
         }
-    return result
+    return home

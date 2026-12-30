@@ -1,4 +1,5 @@
 """Delivery boundaries: explicit profiles, local data, private HTTP and reserved ports."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from osii.desktop.http import attach_dashboard
 from osii.desktop.profiles import Profiles, check_library
 from osii.desktop.supervisor import Supervisor, listener
+from osii.domain.processing import jobs
 from osii.library_lock import LibraryLock
 
 
@@ -59,6 +61,55 @@ def test_invalid_inventory_is_never_replaced_or_migrated(tmp_path):
     with pytest.raises(ValueError, match="explicit migration"):
         check_library(root, existing=True)
     assert inventory.read_bytes() == before
+
+
+@pytest.mark.parametrize("version", [0, 1, 2])
+def test_desktop_preflight_leaves_queue_upgrade_to_core_and_reopens_it(tmp_path, version):
+    root = tmp_path / ".osii"
+    database = root / "state" / "jobs.sqlite3"
+    database.parent.mkdir(parents=True)
+    payload = {"job_kind": "intake", "paths": ["Résumé.pdf"], "build_embeddings": True}
+    run = {"id": "original", "status": "queued", "logs": ["waiting"], "items": [{"status": "pending"}]}
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, data_json TEXT, updated_at TEXT)")
+        connection.execute("INSERT INTO runs VALUES (?, ?, 'before')", (run["id"], json.dumps(run)))
+        connection.execute("""CREATE TABLE queue_jobs(
+            id TEXT PRIMARY KEY, run_id TEXT, payload_json TEXT, status TEXT, created_at TEXT,
+            started_at TEXT, finished_at TEXT, error TEXT, worker_id TEXT, heartbeat_at TEXT)""")
+        connection.execute("""INSERT INTO queue_jobs(id, run_id, payload_json, status, created_at)
+                              VALUES ('job', ?, ?, 'queued', 'before')""", (run["id"], json.dumps(payload)))
+    with jobs.using_job_store(root):
+        if version:
+            jobs.configure_job_store(root)
+        if version == 1:
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("DROP INDEX grid_source; DROP TABLE run_grid; DROP TABLE run_patterns; PRAGMA user_version=1;")
+        before = database.read_bytes()
+        check_library(root, existing=True)
+        assert database.read_bytes() == before
+        jobs.configure_job_store(root)
+        check_library(root, existing=True)
+        assert jobs.get_run(run["id"]) == run
+        assert jobs.claim_next_queue_job()["payload"] == payload
+
+
+@pytest.mark.parametrize("damage", [
+    "PRAGMA user_version=3",
+    "PRAGMA user_version=0",
+    "PRAGMA user_version=1",
+    "DROP TABLE queue_inputs",
+    "ALTER TABLE queue_jobs RENAME COLUMN options_json TO payload_json",
+    "DROP TABLE run_grid",
+])
+def test_desktop_blocks_future_or_inconsistent_job_stores_without_writes(tmp_path, damage):
+    with jobs.using_job_store(tmp_path):
+        database = jobs.configure_job_store(tmp_path)
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(damage)
+    before = database.read_bytes()
+    with pytest.raises(ValueError, match="job database uses an unsupported schema"):
+        check_library(tmp_path, existing=True)
+    assert database.read_bytes() == before
 
 
 def test_missing_and_unknown_libraries_do_not_get_silently_created(tmp_path):

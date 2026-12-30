@@ -1,6 +1,12 @@
 # LLM wiki enrichers
 
-This optional processor modules package contains two different Processor API enrichers.
+**Try [demo.py](demo.py)** from this folder:
+`uv run --python 3.12 python demo.py`.
+Compare the two wikis built from the same short note using sample replies. To
+send the note to your own endpoint, set `OPENAI_BASE_URL`, `OPENAI_API_KEY` and
+`OPENAI_MODEL` in your shell and append `--live`.
+
+Choose between two Processor API enrichers:
 They are intentionally not part of OSII Core:
 
 - **Readable LLM wiki** (`toolbox.readable-wiki`, port 8099) creates the
@@ -15,26 +21,43 @@ Both accept object, folder, collection, and root scopes. Neither reads source
 folders nor writes `.osii`: Core sends bounded extracted text to `/v1/enrich`,
 validates the response, and owns the canonical commit.
 
+## Try both with the same source
+
+Read the NIST cloud paper first. Open **Wikis → Create a wiki** and choose
+one file. Both methods need a chat connection. The chosen provider receives
+the supplied passages and instructions; use an approved model.
+
+1. Choose **Readable LLM Wiki**. Open the Markdown article and check the
+   explanation of a service model against the cited document. A source link
+   is not proof of every claim.
+2. Choose **Concept and Entity LLM Wiki**. Inspect the concept table and
+   entity list alongside the page. A service model is a concept; a named
+   organization is an entity. Check the supporting passages. A missing item
+   can mean the model omitted it or its proposed evidence did not match.
+
+Try a collection next for a joint product, not one new page per member.
+See the [prompts and evidence checks](wiki_enrichers/processors.py).
+
 ## Why these are enrichers
 
-An extractor reads one source file and returns grounded text segments and
-source artifacts. These wiki builders operate on text that has already been
-extracted, can combine many documents, and create derived knowledge products.
-They are therefore Processor API **enrichers**, even though people may
-informally call them wiki extractors.
+The processors use the **Enricher** contract to return typed artifacts,
+including the wiki page, citations and any companion tables. Both declare
+**synthesis** as their operation because they write an article from the supplied
+evidence. Core offers them through the **Create wiki** action (`wiki.write`).
+The **Summarize** action (`summary.write`) uses the Synthesizer contract.
 
 ## Run from source
 
-First start normal OSII with `make dev` or `scripts\osii.ps1 dev`. In
-**Setup → Advanced & diagnostics → Local capability services**, start either
-wiki service. The equivalent direct commands from the repository root are:
+Start normal OSII with `make dev` or `.\scripts\osii.ps1 dev`. Check
+**Services** before running the commands below: enabled modules normally
+start automatically. For manual startup from the repository root:
 
 ```bash
 uv run --project osii-processor-modules/llm-wiki-enrichers python osii-processor-modules/llm-wiki-enrichers/run.py readable --host 127.0.0.1
 uv run --project osii-processor-modules/llm-wiki-enrichers python osii-processor-modules/llm-wiki-enrichers/run.py concept-entity --host 127.0.0.1
 ```
 
-Register these endpoints in **Setup → Register running processor**:
+For manually managed instances, use these Processor API base URLs:
 
 ```text
 http://127.0.0.1:8099

@@ -211,6 +211,15 @@ def check(executable: Path) -> dict:
         started = time.monotonic()
         runtime = Runtime(executable, application)
         try:
+            example = runtime.request("open_example")
+            files = example["profile"]["example_files"]
+            assert example["profile"]["example"] and not runtime.request("profiles")
+            assert api(example, "/api/dashboard-builder/models")["example"] == files
+            search = api(example, "/api/search", {"query": "cloud computing", "mode": "lexical"})
+            assert any(row["file_id"] == files["document"] for row in search["results"]), search
+            example_startup_seconds = round(time.monotonic() - started, 2)
+            runtime.request("close_library")
+            started = time.monotonic()
             profile = runtime.request("create_profile", profile={"name": "Frozen smoke", "source": str(source)})
             session = runtime.request("open_profile", profile_id=profile["id"])
             startup_seconds = round(time.monotonic() - started, 2)
@@ -226,7 +235,8 @@ def check(executable: Path) -> dict:
             if bundled:
                 quick = api(session, "/api/intake/quick-start")
                 assert quick["embedding"]["bundled"] and quick["embedding"]["state"] == "ready", quick
-                assert not quick["ready"] and quick["language"]["state"] != "ready", quick
+                assert quick["ready"] and quick["flow_id"] == "quick-start:embedding", quick
+                assert quick["language"]["state"] != "ready", quick
                 try:
                     api(session, "/api/runs", {"queue_paths": [str(original)], "processing_flow_id": "quick-start"})
                     raise AssertionError("Simple intake accepted files before a language model was tested")
@@ -355,7 +365,7 @@ def check(executable: Path) -> dict:
                 assert original.read_bytes() == original_bytes
             finally:
                 recovered.close()
-    return {"status": "ok", "startup_seconds": startup_seconds,
+    return {"status": "ok", "startup_seconds": startup_seconds, "example_startup_seconds": example_startup_seconds,
             "checks": ["private-runtime", "offline-flow", "bundled-sample", "archived-inventory", "lexical-search", "library-lock", "model-connection", "semantic-search", "model-chat", "endpoint-disconnect", "restart", "helper-cleanup",
                        *(["bundled-embeddinggemma"] if bundled else [])]}
 

@@ -1,8 +1,11 @@
+import { MoreRows } from "../MoreRows";
 import { useState } from "react";
 import { Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Link, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import { Link as RouterLink } from "react-router-dom";
 import type { LibraryMetadataOverview, LibraryMetadataSource } from "../../api/types";
+
+import { MetadataReview } from "./MetadataReview";
 
 const fieldNames = {
   author: "Authors",
@@ -29,14 +32,15 @@ function sourceLabel({ kind, processor }: LibraryMetadataSource) {
 export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadataOverview; fileCount: number }) {
   const [field, setField] = useState<keyof typeof fieldNames>("author");
   const [query, setQuery] = useState("");
-  const [dialog, setDialog] = useState<"help" | MetadataRow | null>(null);
+  const [dialog, setDialog] = useState<"help" | "review" | MetadataRow | null>(null);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [visibleLocations, setVisibleLocations] = useState(PAGE_SIZE);
   const facet = data.document_fields[field];
   const matching = facet.rows.filter(row => row.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const shown = matching.slice(0, visible);
   const includesInferred = shown.some(row => row.sources?.some(source => source.kind === "ai"));
-  const selected = dialog === "help" ? null : dialog;
+  const selected = typeof dialog === "string" ? null : dialog;
+  const review = data.review_available && dialog && dialog !== "help";
   const sources = selected?.sources ?? (selected ? [{ kind: "unknown" as const, processor: null, count: selected.count }] : []);
   const rowStyle = { py: 0.65, borderBottom: 1, borderColor: "divider" };
 
@@ -59,7 +63,7 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
             </Stack>
           ))}
           {!data.locations.length && <Typography variant="body2" color="text.secondary">No file locations recorded yet.</Typography>}
-          {visibleLocations < data.locations.length && <Button size="small" onClick={() => setVisibleLocations(value => value + PAGE_SIZE)} sx={{ alignSelf: "start" }}>More locations</Button>}
+          {visibleLocations < data.locations.length && <MoreRows cursor={visibleLocations} load={() => setVisibleLocations(value => value + PAGE_SIZE)}>More locations</MoreRows>}
           {data.location_count > data.locations.length && <Typography variant="caption" color="text.secondary">
             Showing the {data.locations.length.toLocaleString()} largest folders.
           </Typography>}
@@ -72,6 +76,7 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
             <Stack direction="row" alignItems="center" spacing={0.5}>
               <Typography id="library-metadata-title" component="h3" variant="subtitle1" fontWeight={700}>Document metadata</Typography>
               <IconButton size="small" aria-label="About metadata sources" onClick={() => setDialog("help")}><HelpOutlineIcon fontSize="small" /></IconButton>
+              {data.review_available && <Button size="small" sx={{ ml: "auto" }} onClick={() => setDialog("review")}>Review AI</Button>}
             </Stack>
             {includesInferred && <Typography variant="caption" color="text.secondary">Includes AI-inferred values</Typography>}
           </Stack>
@@ -98,13 +103,15 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
           {!matching.length && <Typography variant="body2" color="text.secondary">
             {query ? "No matching values." : "No values saved yet."}
           </Typography>}
-          {visible < matching.length && <Button size="small" onClick={() => setVisible(value => value + PAGE_SIZE)} sx={{ alignSelf: "start" }}>Show more</Button>}
+          {visible < matching.length && <MoreRows cursor={visible} load={() => setVisible(value => value + PAGE_SIZE)} />}
           {facet.distinct_count > facet.rows.length && <Typography variant="caption" color="text.secondary">
             Showing the {facet.rows.length.toLocaleString()} most frequent values.
           </Typography>}
         </Stack>
       </Paper>
-      <Dialog open={dialog !== null} onClose={() => setDialog(null)} fullWidth maxWidth="xs" aria-labelledby="metadata-sources-title">
+      {review ? <MetadataReview field={field} heading={selected ? "Sources for " + selected.label : "Review AI · " + fieldNames[field]}
+        label={selected?.label} onClose={() => setDialog(null)} sourceLabel={sourceLabel} sources={sources} />
+      : <Dialog open={dialog !== null} onClose={() => setDialog(null)} fullWidth maxWidth="xs" aria-labelledby="metadata-sources-title">
         <DialogTitle id="metadata-sources-title">{selected ? `Sources for ${selected.label}` : "Metadata sources"}</DialogTitle>
         <DialogContent>
           {selected ? <Stack spacing={1}>
@@ -116,11 +123,11 @@ export function LibraryMetadataPanel({ data, fileCount }: { data: LibraryMetadat
             ))}
           </Stack> : <Stack spacing={1}>
             <Typography variant="body2">Select a value to see how many files share it and which processes supplied it.</Typography>
-            <Typography variant="body2"><strong>Edited</strong> values come from saved corrections. <strong>File metadata</strong> comes from properties recorded during extraction. <strong>Inferred</strong> values are suggestions saved by Suggest metadata or AI synthesis.</Typography>
+            <Typography variant="body2"><strong>Edited</strong> values come from saved corrections. <strong>File metadata</strong> comes from properties recorded during extraction. <strong>Inferred</strong> values are suggestions saved by Suggest metadata or AI synthesis. Review AI shows the recorded model and any supporting quote. Missing quotes do not prove a suggestion is wrong.</Typography>
           </Stack>}
         </DialogContent>
         <DialogActions><Button onClick={() => setDialog(null)}>Close</Button></DialogActions>
-      </Dialog>
+      </Dialog>}
     </Box>
   );
 }

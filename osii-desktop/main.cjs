@@ -16,6 +16,31 @@ let stopping = false;
 let allowExit = false;
 let dataDirectory;
 let updates;
+let workspace = 'legacy';
+let choosingLibrary = false;
+let openingLibrary = false;
+let pickingSource = false;
+
+const workspaces = {
+  legacy: '/tools/ocr',
+  inventory: '/inventory',
+  business: '/tools/dashboard',
+};
+
+function setWorkspace(value) {
+  if (typeof value !== 'string' || !Object.hasOwn(workspaces, value)) throw new Error('Choose an OSII workspace.');
+  workspace = value;
+}
+
+function workspaceInfo() {
+  const example = active?.profile.example_files ?? null;
+  const params = new URLSearchParams();
+  if (example && workspace === 'legacy') params.set('file_id', example.scan);
+  if (example && workspace === 'business') params.set('collection_id', example.collection);
+  const route = workspaces[workspace] + (params.size ? '?' + params : '');
+  return { workspace, example, route, library: active?.profile.name ?? '',
+    inventoryOnly: active?.inventoryOnly === true };
+}
 
 async function stopRuntime() {
   stopping = true;
@@ -64,6 +89,50 @@ function verifyWelcome(event) {
   }
 }
 
+function verifyDashboard(event) {
+  const frame = event.senderFrame;
+  if (event.sender !== window?.webContents || !frame || frame !== event.sender.mainFrame
+      || !active || URL.parse(frame.url)?.origin !== active.url) {
+    throw new Error('This operation belongs to the active OSII dashboard.');
+  }
+}
+
+async function pickSource(event, kind) {
+  verifyDashboard(event);
+  if (kind !== 'folder' && kind !== 'files') throw new Error('Choose files or a folder.');
+  if (pickingSource) return { error: 'A chooser is already open. Check your other windows.' };
+  const owner = active;
+  if (owner.inventoryOnly) return { error: 'Reconnect the document folder and reopen the library first.' };
+  const cancelled = kind === 'folder' ? { path: null } : { files: [], skipped: [], directory: null };
+  pickingSource = true;
+  try {
+    // Only the dialog provides paths. The renderer cannot request a stat or supply a start directory.
+    const selected = await dialog.showOpenDialog(window, {
+      defaultPath: owner.profile.source,
+      title: kind === 'folder' ? 'Choose a folder for OSII' : 'Choose files for OSII',
+      properties: kind === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
+    });
+    if (selected.canceled || !selected.filePaths.length || stopping || active !== owner) return cancelled;
+    verifyDashboard(event);
+    const response = await fetch(owner.url + '/api/browse/desktop-selection/' + kind, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + owner.token,
+        'X-OSII-Picker-Token': owner.token },
+      body: JSON.stringify(selected.filePaths),
+    });
+    const result = await response.json();
+    if (stopping || active !== owner) return cancelled;
+    verifyDashboard(event);
+    if (response.ok) return result;
+    if (response.status === 422 && typeof result.detail === 'string') return { error: result.detail };
+    return { error: 'OSII could not check the selection. Reopen the library and try again.' };
+  } catch {
+    return { error: 'OSII could not check the selection. Check the document folder and try again.' };
+  } finally {
+    pickingSource = false;
+  }
+}
+
 function status(message) {
   if (window && !window.isDestroyed() && window.webContents.getURL() === welcomeUrl) {
     window.webContents.send('desktop:status', message);
@@ -96,10 +165,33 @@ async function exportDiagnostics() {
 
 async function showChooser() {
   if (stopping) return;
+  if (openingLibrary) throw new Error('Wait for the current workspace to open.');
   if (active) await runtime.request('close_library');
   active = undefined;
+  choosingLibrary = true;
   window.setTitle('OSII Standalone');
   await window.loadURL(welcomeUrl);
+}
+
+async function openLibrary(command, payload = {}) {
+  if (openingLibrary) throw new Error('Wait for the current workspace to open.');
+  openingLibrary = true;
+  try {
+    if (active) await runtime.request('close_library');
+    active = undefined;
+    status({ starting: true });
+    const selected = await runtime.request(command, payload);
+    if (!validRuntimeSession(selected)) {
+      await runtime.request('close_library');
+      throw new Error('The bundled runtime returned an invalid local address.');
+    }
+    active = { ...selected, url: new URL(selected.url).origin };
+    window.setTitle(`OSII — ${selected.profile.name}`);
+    await window.loadURL(active.url + workspaceInfo().route);
+    return { opened: true };
+  } finally {
+    openingLibrary = false;
+  }
 }
 
 const chooseLibraryItem = { label: 'Choose library…', click: () => showChooser().catch(showError) };
@@ -229,6 +321,56 @@ async function start() {
 }
 
 function registerCommands() {
+  ipcMain.handle('desktop:launcher-state', event => {
+    verifyWelcome(event);
+    return { choosingLibrary };
+  });
+  ipcMain.handle('desktop:open-workspace', async (event, value) => {
+    verifyWelcome(event);
+    setWorkspace(value);
+    choosingLibrary = false;
+    return openLibrary('open_example');
+  });
+  ipcMain.handle('desktop:workspace-info', event => {
+    verifyDashboard(event);
+    return workspaceInfo();
+  });
+  ipcMain.handle('desktop:switch-workspace', (event, value) => {
+    verifyDashboard(event);
+    if (active.inventoryOnly && value !== 'inventory') {
+      throw new Error('Reconnect the document folder and reopen the library to switch workspaces.');
+    }
+    setWorkspace(value);
+    return workspaceInfo();
+  });
+  ipcMain.handle('desktop:open-example', event => {
+    verifyDashboard(event);
+    if (active.profile.example) return { opened: true };
+    return openLibrary('open_example').catch(async error => {
+      choosingLibrary = true;
+      await window.loadURL(welcomeUrl);
+      status({ error: error.message, ready: true });
+      return { opened: false };
+    });
+  });
+  ipcMain.handle('desktop:choose-library', event => { verifyDashboard(event); return showChooser(); });
+  ipcMain.handle('desktop:pick-source', pickSource);
+  const welcomeTourMarker = path.join(dataDirectory, 'welcome-tour-seen');
+  ipcMain.handle('desktop:welcome-tour-pending', async event => {
+    verifyDashboard(event);
+    try {
+      await fs.access(welcomeTourMarker);
+      return false;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return true;
+    }
+  });
+  ipcMain.handle('desktop:dismiss-welcome-tour', async event => {
+    verifyDashboard(event);
+    await fs.writeFile(welcomeTourMarker, '', { mode: 0o600 });
+  });
+
   if (process.platform === 'win32') {
     ipcMain.handle('desktop:show-options', event => {
       const frame = event.senderFrame;
@@ -262,16 +404,7 @@ function registerCommands() {
   ipcMain.handle('desktop:open-profile', async (event, identifier) => {
     verifyWelcome(event);
     if (typeof identifier !== 'string' || identifier.length !== 36) throw new Error('Choose a saved library.');
-    status({ starting: true });
-    const selected = await runtime.request('open_profile', { profile_id: identifier });
-    if (!validRuntimeSession(selected)) {
-      await runtime.request('close_library');
-      throw new Error('The bundled runtime returned an invalid local address.');
-    }
-    active = { ...selected, url: new URL(selected.url).origin };
-    window.setTitle(`OSII — ${selected.profile.name}`);
-    await window.loadURL(active.url);
-    return { opened: true };
+    return openLibrary('open_profile', { profile_id: identifier, inventory: workspace === 'inventory' });
   });
   ipcMain.handle('desktop:information', event => { verifyWelcome(event); return { version: app.getVersion() }; });
   ipcMain.handle('desktop:diagnostics', async event => { verifyWelcome(event); await exportDiagnostics(); });

@@ -97,7 +97,7 @@ def execute(
         )
 
 
-def main() -> None:
+def main(*, desktop_root: str | None = None) -> None:
     store = VolumeStore(database_path())
     store.initialize()
     stopping = threading.Event()
@@ -105,7 +105,7 @@ def main() -> None:
         signal.signal(sig, lambda *_: stopping.set())
     owner = uuid.uuid4().hex
     while not stopping.is_set():
-        run = store.claim(owner)
+        run = store.claim(owner, desktop_root=desktop_root)
         if run:
             execute(store, run, owner, stopping)
         else:

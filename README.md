@@ -23,6 +23,10 @@ an AI model.
 
 ## What you can do
 
+- Start with the example library, scan a folder before processing it, or try
+  different processing options on a few files. Review saved results and
+  provenance in Data Viewer.
+
 - Choose files from local folders or a connected share and process them with a
   named flow. The desktop includes offline extraction, previews, keyword search,
   and semantic search with EmbeddingGemma 2.

@@ -2,13 +2,30 @@
 
 ## Purpose
 
-This document defines the extraction-layer architecture for `osii-core`.
+Extraction captures what a source contains and where it appears. For example,
+an extractor reading page 2 of a report can return the words “carry spare
+batteries” with a page reference. Core validates and saves that evidence.
 
-The extraction layer is responsible for:
-- invoking backend extraction tools or model endpoints
-- normalizing results into canonical OSII document bundles
-- preserving provenance from every derived output back to the original source input
-- writing outputs incrementally when possible
+<div class="osii-map" role="group" aria-label="One unchanged PDF can have more than one extraction version.">
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Report B</strong> Original PDF · page 2</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>Text reader</strong> Read embedded text</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-data"><strong>Version 1 · primary</strong> Text and source spans</div>
+  </div>
+  <div class="om-flow">
+    <div class="om-node om-data"><strong>Same report B</strong> Same page image</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-action"><strong>OCR</strong> Read visible characters</div>
+    <div class="om-arrow" aria-hidden="true"></div>
+    <div class="om-node om-data"><strong>Version 2 · alternate</strong> Text and source spans</div>
+  </div>
+</div>
+
+This example keeps the first version primary. Compare the results before
+[changing the primary extraction](../reference/extraction-versions.md).
+Core keeps the earlier evidence so citations can still be checked.
 
 ---
 
@@ -31,7 +48,8 @@ osii-core/osii/extraction/
   common.py
   dispatcher.py
   native_text_extractor.py
-  banyan_service.py
+  banyan_extractor.py
+  registry.py
   cli.py
 ```
 
@@ -39,13 +57,10 @@ osii-core/osii/extraction/
 
 ## Core abstraction
 
-The architectural unit is the **extractor**, not the extractor backend.
-
-An extractor:
-- takes one logical extraction unit
-- optionally uses expert context
-- may call one or more backend tools internally
-- emits canonical OSII files into the document bundle
+An [extractor](../reference/processor-api/extraction.md) receives one
+document, can use expert context and may call several tools internally.
+It returns segments, source locations and optional artifacts. Core owns
+validation and publication of the document bundle.
 
 Examples:
 - `NativeTextExtractor`
@@ -56,20 +71,29 @@ Backend tools are implementation details:
 - Nemotron Parse
 - future OCR/VLM services
 
-A logical extraction unit is often one source file, but may also be a grouped multi-file unit such as an experiment input/output pair.
+Selecting a collection queues extraction for each document. Use a
+[collection product](collections-and-enrichments.md) to combine results.
 
 ---
 
 ## Extraction contract
 
-Extraction writes the following canonical per-document bundle:
+In a local sidecar library, Core stores extraction versions under the document
+identity. The files at the object level mirror the primary version for
+compatibility. See the [version layout](../reference/extraction-versions.md#store-layout)
+for the full structure.
 
 ```text
 objects/<file_id>/
   meta.toml
+  text.txt
   manifest.jsonl
-  <!-- segments/ -->
-  artifacts/
+  extractions/
+    <extraction-id>/
+      text.txt
+      manifest.jsonl
+      provenance.toml
+      artifacts/
 ```
 
 Run/process metadata should be recorded at run scope rather than duplicated inside every object bundle.
@@ -89,18 +113,15 @@ One record per derived output:
 - artifact records
 - source provenance for each
 
-### `segments/`
-Text-bearing extracted outputs such as:
-- page text
-- chunked text
-- OCR text
-- text generated from grouped file interpretation at the extraction stage when appropriate
+### `text.txt`
+
+The extracted text can come from embedded text or OCR. The manifest
+links text segments to their source locations. Core derives
+[retrieval chunks](retrieval-chunking.md) separately.
 
 ### `artifacts/`
-Non-text derived outputs such as:
-- cropped images
-- figure extracts
-- future table crops or similar derivatives
+Source artifacts include cropped images, figures and
+[tables recovered from the original file](tabular-extraction.md).
 
 ---
 

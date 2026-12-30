@@ -3,6 +3,7 @@ import tomllib
 
 from fastapi import APIRouter, Request
 
+from osii.domain.file_visibility import managed_roots
 from osii.domain.processing.intake import expand_queue_to_files, parse_patterns
 from osii.domain.processing.pathing import display_rel, path_within
 
@@ -94,6 +95,7 @@ async def preview_parsers(request: Request, payload: dict):
         max_total_size=max_total_size,
         shared_root=shared_root,
         upload_root=upload_root,
+        skipped_roots=managed_roots(request.app.state.osii_root),
     )
 
     parser_routes = load_parser_routes(Path("config/parser_routes.toml").resolve())

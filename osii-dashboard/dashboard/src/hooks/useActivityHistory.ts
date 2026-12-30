@@ -30,7 +30,7 @@ export function useActivityHistory(kind: ActivityHistoryKind) {
 
   return {
     entries,
-    add: (input: { text: string; scope: ScopeDescribeRequest; mode?: SearchMode }) => {
+    add: (input: { text: string; scope: ScopeDescribeRequest; mode?: SearchMode; threadId?: string }) => {
       addActivityHistoryEntry({ kind, ...input });
       refresh();
     },

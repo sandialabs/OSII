@@ -5,14 +5,15 @@ import { documentProducts } from "../src/domain/documentProducts.ts";
 import { ocrSourceTypes, sourceCompatibility } from "../src/domain/fileCompatibility.ts";
 import { libraryProducts } from "../src/domain/libraryProducts.ts";
 test("home tiles have distinct existing destinations and the requested labels", () => {
- assert.deepEqual(documentTools.map(t=>t.label), ["Browse","Search","Chat","Create a Report","Wikis","Analyze Library","Collection Builder","Explore Topics","OCR Workbench"]);
+ assert.deepEqual(documentTools.map(t=>t.label), ["Files","Document Q&A","Search","Chat","Create a Report","Wikis","Analyze Library","Collection Builder","Explore Topics","OCR Workbench"]);
  assert.equal(new Set(documentTools.map(t=>t.path)).size,documentTools.length);
  assert.equal(documentTools.find(t=>t.id==="overview").path,"/library-overview");
  assert.ok(documentTools.every(t=>t.description && t.illustration));
 });
-test("Home is outside Library and AI workflows belong under Tools", () => {
- assert.deepEqual(workbenchNavigation.filter(t=>t.group==="documents").map(t=>t.label),["Files","Browse","Collections"]);
+test("Files and Document Q&A lead the library and the folder route remains available", () => {
+ assert.deepEqual(workbenchNavigation.filter(t=>t.group==="documents" && t.navigation !== false).map(t=>t.label),["Files","Document Q&A","Collections"]);
  assert.deepEqual(workbenchNavigation.filter(t=>t.group==="tools").map(t=>t.label),["Search","Chat","Create a Report","Wikis","Analyze Library","Collection Builder","Explore Topics","OCR Workbench"]);
+ assert.equal(workbenchNavigation.find(t=>t.path==="/browse").navigation,false);
  assert.equal(workbenchNavigation[0].path,"/");
  assert.equal(workbenchNavigation.find(t=>t.id==="files").path,"/files");
 });
@@ -71,4 +72,28 @@ test("file products preserve distinct families and binary bundle members", () =>
   assert.equal(rows[1].title, "Wiki");
   assert.equal(rows[2].editable, false);
   assert.equal(rows[2].relpath, "run/evidence.png");
+});
+
+import { active, describeStep, duration, guidance, queueState, safeDetail } from "../src/features/ask/status.ts";
+
+test("Q&A distinguishes waiting from a claimed job, paused work and worker loss", () => {
+  const analysis = { status: "queued", run_id: "selected" };
+  const activity = { worker_available: true, runs: [{ run_id: "other" }] };
+  assert.equal(queueState(analysis, activity), "Queued · worker busy");
+  assert.equal(queueState(analysis, { ...activity, runs: [] }), "Queued · waiting for a worker");
+  assert.equal(queueState(analysis, { ...activity, runs: [{ run_id: "selected" }] }), "Starting analysis");
+  assert.equal(queueState(analysis, { ...activity, worker_available: false }), "Worker unavailable");
+  assert.equal(queueState({ ...analysis, status: "paused" }, activity), "Paused");
+  assert.ok(active("pausing") && active("cancelling") && !active("cancelled") && !active("error"));
+  assert.equal(duration(3800), "1h 3m");
+});
+
+test("Q&A reports separate evidence and model phases and strips secrets from diagnostics", () => {
+  const coverage = { completed_batches: 5, map_batches: 10 };
+  assert.equal(describeStep({ coverage }), "Structured evidence · 5/10 batches complete");
+  assert.equal(describeStep({ coverage, progress: { phase: "Checking evidence", completed: 4, total: 12 } }),
+    "Checking evidence · 4/12 groups complete");
+  assert.match(guidance("HTTP 429"), /rate limited/);
+  assert.match(guidance("HTTP 502 Chat request failed (HTTP 401)"), /API key/);
+  assert.doesNotMatch(safeDetail("Bearer hidden token=hidden https://example.org/path?sig=hidden"), /hidden/);
 });
