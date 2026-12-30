@@ -2080,7 +2080,23 @@ def test_tool_and_collection_wiki_breadcrumbs_follow_stable_routes(isolated_libr
         metadata = page.get_by_role("region", name="Document metadata")
         expect(metadata).to_contain_text("Author")
         expect(metadata).to_contain_text("Agency")
-        expect(page.get_by_role("button", name="Suggest metadata", exact=True)).to_be_disabled()
+        # Local dev services may be running on the usual ports. Exercise both
+        # catalog states independently of what this machine discovered.
+        endpoint = "**/api/enrichment-jobs/tools"
+        methods = []
+        page.route(endpoint, lambda route: route.fulfill(json={"methods": methods}))
+        page.reload()
+        controls = page.get_by_role("region", name="Document text")
+        expect(controls).to_contain_text("Connect a metadata processor")
+        expect(controls.get_by_role("link", name="Services")).to_have_attribute("href", "/services#processors-heading")
+        suggest = controls.get_by_role("button", name="Suggest metadata", exact=True)
+        expect(suggest).to_have_count(0)
+        methods.append({"id": "test.metadata", "label": "Test reader", "execution": "scope",
+                        "action": "metadata.suggest", "scopes": ["object"], "inputs": ["text"],
+                        "outputs": ["document_metadata"]})
+        page.reload()
+        expect(suggest).to_be_disabled()
+        page.unroute(endpoint)
         page.goto("/tools/workbench")
         expect(page).to_have_url(re.compile(r"/tools$"))
 
