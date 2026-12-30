@@ -4,8 +4,6 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-const pdfCache = new Map<string, pdfjsLib.PDFDocumentProxy>();
-
 type UsePdfDocumentResult = {
   pdf: pdfjsLib.PDFDocumentProxy | null;
   isLoading: boolean;
@@ -22,48 +20,26 @@ export function usePdfDocument(sourceUrl: string | null): UsePdfDocumentResult {
   useEffect(() => {
     let cancelled = false;
 
-    async function load() {
-      if (!sourceUrl) {
-        setPdf(null);
+    setPdf(null);
+    setIsLoading(Boolean(sourceUrl));
+    setError(null);
+    if (!sourceUrl) return;
+
+    const task = pdfjsLib.getDocument({ url: sourceUrl, disableStream: true, disableAutoFetch: true });
+    task.promise.then(loaded => {
+      if (!cancelled) {
+        setPdf(loaded);
         setIsLoading(false);
-        setError(null);
-        return;
       }
-
-      setIsLoading(true);
-      setError(null);
-
-      try {
-        const cached = pdfCache.get(sourceUrl);
-        if (cached) {
-          if (!cancelled) {
-            setPdf(cached);
-            setIsLoading(false);
-          }
-          return;
-        }
-
-        const loadingTask = pdfjsLib.getDocument(sourceUrl);
-        const loaded = await loadingTask.promise;
-        pdfCache.set(sourceUrl, loaded);
-
-        if (!cancelled) {
-          setPdf(loaded);
-          setIsLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setPdf(null);
-          setIsLoading(false);
-          setError(err instanceof Error ? err : new Error("Failed to load PDF."));
-        }
+    }).catch(err => {
+      if (!cancelled) {
+        setError(err instanceof Error ? err : new Error("Failed to load PDF."));
+        setIsLoading(false);
       }
-    }
-
-    void load();
-
+    });
     return () => {
       cancelled = true;
+      void task.destroy();
     };
   }, [sourceUrl, attempt]);
 

@@ -1,17 +1,16 @@
+import StorageOutlined from "@mui/icons-material/StorageOutlined";
+import { recordLink } from "../../admin/recordLinks";
 // src/features/files/components/FileActionBar.tsx
 import { useState } from "react";
 import {
   Button,
-  Card,
-  CardContent,
   Stack,
-  Typography,
 } from "@mui/material";
 import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
 import CollectionsBookmarkOutlinedIcon from "@mui/icons-material/CollectionsBookmarkOutlined";
 import LocalOfferOutlinedIcon from "@mui/icons-material/LocalOfferOutlined";
 import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { getObjectSourceUrl } from "../../../api/source";
 import { AddFileToCollectionDialog } from "../../collections/components/AddFileToCollectionDialog";
@@ -29,52 +28,42 @@ export function FileActionBar({ fileId }: FileActionBarProps) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   return (
     <>
-      <Stack spacing={2}>
-        <Card>
-          <CardContent>
-            <Stack spacing={2}>
-              <Typography variant="subtitle1" fontWeight={600}>
-                File management
-              </Typography>
+      <Stack direction="row" gap={1} flexWrap="wrap" sx={{ borderTop: 1, borderColor: "divider", pt: 1,
+        "& button, & a": { textTransform: "none" } }}>
+        <Button
+          size="small" color="inherit"
+          startIcon={<OpenInNewOutlinedIcon />}
+          component="a"
+          href={getObjectSourceUrl(fileId)}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open Original File
+        </Button>
 
-              <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} flexWrap="wrap" useFlexGap>
-                <Button
-                  variant="outlined"
-                  startIcon={<OpenInNewOutlinedIcon />}
-                  component="a"
-                  href={getObjectSourceUrl(fileId)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open Original File
-                </Button>
-
-                <Button
-                  variant="outlined"
-                  startIcon={<CollectionsBookmarkOutlinedIcon />}
-                  onClick={() => setCollectionDialogOpen(true)}
-                >
-                  Add to Collection
-                </Button>
-                <Button
-                  variant="outlined"
-                  startIcon={<LocalOfferOutlinedIcon />}
-                  onClick={() => setKeywordsDialogOpen(true)}
-                >
-                  Labels & Tags
-                </Button>
-                <Button
-                  variant="outlined"
-                  color="error"
-                  startIcon={<DeleteOutlineOutlinedIcon />}
-                  onClick={() => setDeleteDialogOpen(true)}
-                >
-                  Delete File Data
-                </Button>
-              </Stack>
-            </Stack>
-          </CardContent>
-        </Card>
+        <Button
+          size="small" color="inherit"
+          startIcon={<CollectionsBookmarkOutlinedIcon />}
+          onClick={() => setCollectionDialogOpen(true)}
+        >
+          Add to Collection
+        </Button>
+        <Button
+          size="small" color="inherit"
+          startIcon={<LocalOfferOutlinedIcon />}
+          onClick={() => setKeywordsDialogOpen(true)}
+        >
+          Labels & Tags
+        </Button>
+        <Button component={Link} to={recordLink("documents", { file_id: fileId })}
+          size="small" color="inherit" startIcon={<StorageOutlined />}>Inspect record</Button>
+        <Button
+          size="small" color="error"
+          startIcon={<DeleteOutlineOutlinedIcon />}
+          onClick={() => setDeleteDialogOpen(true)}
+        >
+          Delete File Data
+        </Button>
       </Stack>
 
       <AddFileToCollectionDialog

@@ -22,6 +22,8 @@ from osii.domain.env_credentials import (
 )
 from osii.configuration import load_models_config, save_models_config
 from osii.model_catalog import discover_models
+from osii.openai_settings import parse_openai_settings
+from osii.openai_transport import request_openai
 
 
 router = APIRouter(prefix="/api/admin/model-providers", tags=["model-provider-administration"])
@@ -33,7 +35,7 @@ RECOMMENDED_OLLAMA_MODELS = [
         "display_name": "MiniLM embeddings",
         "publisher": "Microsoft-origin MiniLM",
         "size_label": "about 46 MB",
-        "description": "Small 384-dimensional semantic embedding baseline.",
+        "description": "Small embedding model for AI-powered search.",
     },
     {
         "model": DEFAULT_OLLAMA_CHAT_MODEL,
@@ -72,6 +74,7 @@ def _load(osii_root) -> list[dict[str, Any]]:
             "default_chat": str(defaults.get("chat") or "") == str(alias),
             "default_embedding": str(defaults.get("embedding") or "") == str(alias),
             **({"preset": connection["preset"]} if connection.get("preset") else {}),
+            **({"advanced": connection["advanced"]} if connection.get("advanced") else {}),
         })
     by_id = {str(item["id"]): item for item in records}
     merged: list[dict[str, Any]] = []
@@ -144,6 +147,8 @@ def _save(osii_root, records: list[dict[str, Any]]) -> None:
             common["preset"] = record["preset"]
         if credential_env:
             common["api_key_env"] = credential_env
+        if provider_type == "openai-compatible" and record.get("advanced"):
+            common["advanced"] = record["advanced"]
         language = str(record.get("chat_model") or record.get("synthesis_model") or "").strip()
         embedding = str(record.get("embedding_model") or "").strip()
         if language:
@@ -198,9 +203,16 @@ def _validate(payload: dict[str, Any], provider_id: str | None = None) -> dict[s
     display_name = str(payload.get("display_name") or "").strip()
     if len(display_name) > 200:
         raise HTTPException(422, "Connection name must be at most 200 characters")
+    try:
+        advanced = parse_openai_settings(payload.get("advanced")).persisted()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if advanced and provider_type != "openai":
+        raise HTTPException(422, "Advanced API settings require an OpenAI-compatible endpoint.")
     return {
         "id": identifier,
         "display_name": display_name,
+        **({"advanced": advanced} if advanced else {}),
         "type": provider_type,
         **({"preset": preset} if preset else {}),
         "base_url": base_url,
@@ -304,11 +316,9 @@ def _probe_openai_embedding(
     last_error = "The endpoint did not return an embedding vector."
     for payload in payloads:
         try:
-            response = requests.post(
-                f"{record['base_url']}/embeddings",
-                headers=headers,
-                json=payload,
-                timeout=(3, 15),
+            response = request_openai(
+                requests.post, record["base_url"], "/embeddings", payload=payload,
+                headers=headers, timeout=(3, 15), advanced=record.get("advanced"),
             )
             response.raise_for_status()
             rows = response.json().get("data") or []
@@ -322,8 +332,13 @@ def _probe_openai_embedding(
                     "detail": f"Validated a {len(vector)}-dimensional embedding vector.",
                 }
             last_error = "The endpoint responded without a usable embedding vector."
+        except requests.HTTPError as exc:
+            last_error = str(exc)
+            if exc.response is None or exc.response.status_code not in {400, 422}:
+                break
         except (requests.RequestException, ValueError, AttributeError) as exc:
             last_error = str(exc)
+            break
     return {
         "configured": True,
         "ok": False,
@@ -424,13 +439,16 @@ def discover_provider(request: Request, payload: dict):
     if (not isinstance(base_url, str) or len(base_url) > 2000 or not isinstance(key, str)
             or len(key) > 4096 or protocol not in {"openai", "ollama"}):
         raise HTTPException(422, "Invalid model discovery settings")
-    if protocol == "openai" and not key and payload.get("provider_id"):
+    advanced = None
+    if protocol == "openai" and payload.get("provider_id"):
         current = next((record for record in _load(request.app.state.osii_root.resolve())
                         if record["id"] == payload["provider_id"]), None)
         if current and current["base_url"] == base_url.rstrip("/") and current["type"] == protocol:
-            key = resolve_env_value(str(current.get("credential_env") or "OPENAI_API_KEY"))[0]
+            advanced = current.get("advanced")
+            if not key:
+                key = resolve_env_value(str(current.get("credential_env") or "OPENAI_API_KEY"))[0]
     try:
-        return {"models": discover_models(base_url, key, protocol=protocol), "generation_tested": False}
+        return {"models": discover_models(base_url, key, protocol=protocol, advanced=advanced), "generation_tested": False}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -478,12 +496,19 @@ def provider_health(request: Request, provider_id: str):
     token, _ = resolve_env_value(str(env_name))
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
-        response = requests.get(f"{record['base_url']}{path}", headers=headers, timeout=(3, 8))
+
+        def list_models(route):
+            return request_openai(
+                requests.get, record["base_url"], route, headers=headers,
+                timeout=(3, 8), advanced=record.get("advanced"),
+            )
+
+        response = list_models(path)
         response.raise_for_status()
         payload = response.json()
         model_details = _model_details(payload)
         if record["base_url"].rstrip("/") == "https://openrouter.ai/api/v1":
-            embedding_response = requests.get(f"{record['base_url']}/embeddings/models", headers=headers, timeout=(3, 8))
+            embedding_response = list_models("/embeddings/models")
             embedding_response.raise_for_status()
             model_details.extend(_model_details(embedding_response.json()))
         names = [item["name"] for item in model_details]
@@ -511,9 +536,13 @@ def test_provider_model(request: Request, provider_id: str, payload: dict):
     model, capability = payload.get("model"), payload.get("capability")
     if not isinstance(model, str) or not model.strip() or len(model) > 200 or capability not in {"chat", "embedding"}:
         raise HTTPException(422, "Choose a listed model and capability")
-    from osii.domain.processing.model_probe import probe_model
+    from osii.domain.processing.quick_intake import probe_saved_model
     token = "" if record["type"] == "ollama" else resolve_env_value(str(record.get("credential_env") or "OPENAI_API_KEY"))[0]
-    return probe_model(record["base_url"], record["type"], token, model, capability)
+    try:
+        return probe_saved_model(request.app.state.osii_root.resolve(), record["base_url"], record["type"],
+                                 token, model, capability, record.get("advanced"))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.put("/{provider_id}/credential")

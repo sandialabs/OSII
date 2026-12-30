@@ -6,21 +6,18 @@ object or losing the provenance of the earlier result.
 
 ## Dashboard workflow
 
-**Intake** has three sections:
+Use **Intake & Setup** for new files and **Queue** to review progress or
+reprocess existing files. In **Processing options**, try a few files and
+compare the results before queuing the rest.
 
-- **Add files** extracts new source files and can run selected downstream
-  steps.
-- **Process library** queues embeddings, summaries, enrichments, or an
-  extraction upgrade without repeating unrelated work.
-- **Activity** shows current and previous processing runs.
-
-Use **Process library → Upgrade extraction** to choose a better extractor.
-Choose one of these policies before queueing:
+The default PDF route can use [page-level OCR](processor-api/extraction.md#mixed-pdf-pages)
+inside a single version. A direct OCR run still creates its own version.
+These policies govern which version feeds downstream work.
 
 - **Keep primary when adding a different method** (`auto`, Intake default)
   makes the first extraction primary, refreshes the same method, and saves a
-  different method alongside the existing primary. PDF text and OCR stay
-  independently inspectable; they are never concatenated automatically.
+  different method alongside the existing primary. Partial results do not
+  automatically replace an existing primary.
 - **Make it primary and preserve the previous version** changes the text used
   by future processing. Existing downstream outputs are marked stale.
 - **Save as another version** preserves both results and leaves the current

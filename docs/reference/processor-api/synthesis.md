@@ -316,7 +316,7 @@ synthesis is committed through Core's storage workflow.
 | Empty Markdown | Is `document.text` present, or does your method need to consume `segments`? |
 | Citations highlight the wrong text | Calculate offsets before normalization, trimming or rewriting |
 | A folder result omits documents | Inspect the explicit request scope; the processor does not discover files |
-| Model requirement error | Select a chat connection in Setup, or supply valid gateway context through Core |
+| Model requirement error | Select a chat connection in Intake & Setup, or supply valid gateway context through Core |
 | Output reads like source truth | Label generated interpretation and cite its supporting evidence |
 
 Next: [enrichment](enrichment.md) for structured knowledge, or

@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from osii.configuration import load_models_config
+from osii.configuration import load_models_config, load_tools_config
 from osii.domain.artifacts.text_representations import get_preferred_text_representation
 from osii.domain.read.synthesis import get_synth_text
 from osii.domain.scopes.membership import list_scope_file_ids
@@ -98,6 +98,10 @@ class SynthesisAction:
                 )
             },
         }
+        pins = load_tools_config(self.root).get("processor_models", {})
+        names = [self.name, *getattr(self, "fallback_names", [])]
+        if any(pins.get(name) for name in names):
+            configuration["processor_models"] = {name: pins[name] for name in names if pins.get(name)}
         if self.name in {"firstN", "collection_firstn"}:
             configuration = {}  # These methods do not consume a model.
         return {
@@ -139,19 +143,17 @@ class SynthesisAction:
 
 
 def embedding_binding(root: Path) -> dict:
-    from osii.configuration import model_connection
-    from osii.domain.model_provider_config import selected_model, selected_processor
+    from osii.domain.model_provider_config import active_connection, selected_model, selected_processor
 
-    configuration = load_models_config(root)
-    alias = configuration.get("defaults", {}).get("embedding")
-    connection = model_connection(alias, root) if alias else {}
+    _, connection = active_connection("embedding", root)
     return {
         "model": selected_model("embedder", osii_root=root),
         "processor": selected_processor("embedder", osii_root=root),
         "connection": {
             key: (connection or {}).get(key)
             for key in ("type", "base_url", "model", "capabilities", "enabled")
-        },
+        } | ({"embedding_options": connection["advanced"]["embeddings"]}
+             if connection and (connection.get("advanced") or {}).get("embeddings") else {}),
         "direct_url": os.getenv("OSII_EMBEDDING_BASE_URL")
         or os.getenv("OSII_MODEL_BASE_URL")
         or os.getenv("OPENAI_BASE_URL", ""),

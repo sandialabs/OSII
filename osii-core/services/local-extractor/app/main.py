@@ -71,10 +71,26 @@ def _chunks(text: str, chunk_chars: int) -> list[str]:
     return [clean[index:index + chunk_chars] for index in range(0, len(clean), chunk_chars)]
 
 
+def _needs_page_ocr(page: fitz.Page, text: str) -> bool:
+    """A scan may have a real running header or folio but no body text."""
+    if not text:
+        return True
+    if len(text) > 160:
+        return False
+    # PyMuPDF returns text and image coordinates in unrotated page space.
+    rect = page.rect * page.derotation_matrix
+    band = rect.height * 0.12
+    if any(block[4].strip() and block[1] < rect.y1 - band and block[3] > rect.y0 + band
+           for block in page.get_text("blocks") if block[6] == 0):
+        return False
+    return any((fitz.Rect(image["bbox"]) & rect).get_area() >= rect.get_area() * 0.25
+               for image in page.get_image_info())
+
+
 class LocalNativeTextExtractor(Extractor):
     descriptor = ProcessorDescriptor(
         name="local.native-text",
-        version="1.0.0",
+        version="1.1.0",
         display_name="Python text-layer PDF and Office extractor",
         description=(
             "Reads text already stored inside PDFs, Office documents, RTF, and common "
@@ -101,11 +117,16 @@ class LocalNativeTextExtractor(Extractor):
         segments: list[TextSegment] = []
 
         properties = {}
+        document_metadata = {"source_filename": document.filename}
         if suffix == ".pdf":
             with fitz.open(stream=content, filetype="pdf") as pdf:
                 properties = pdf.metadata or {}
+                ocr_pages = []
+                document_metadata.update(page_count=len(pdf), ocr_pages=ocr_pages)
                 for page_number, page in enumerate(pdf, start=1):
                     text = page.get_text("text").strip()
+                    if _needs_page_ocr(page, text):
+                        ocr_pages.append(page_number)
                     if text:
                         segments.append(TextSegment(
                             id=f"page-{page_number}",
@@ -141,7 +162,6 @@ class LocalNativeTextExtractor(Extractor):
                 for index, chunk in enumerate(_chunks(text, chunk_chars), start=1)
             ]
 
-        document_metadata = {"source_filename": document.filename}
         file_properties = {field: value.strip()[:240] for field in ("title", "author")
                            if isinstance(value := properties.get(field), str) and value.strip()}
         if file_properties:

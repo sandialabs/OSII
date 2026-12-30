@@ -300,6 +300,7 @@ class ReadableWikiEnricher(Enricher):
             "Uses the chat model connection assigned to this tool in OSII Setup."
         ),
         kind=ProcessorKind.ENRICHER,
+        operation="synthesis",
         capabilities=Capability(batch_reduction="wiki",
             scope_types=["object", "folder", "collection", "root"],
             output_kinds=["wiki_markdown"],
@@ -452,6 +453,7 @@ class ConceptEntityWikiEnricher(Enricher):
             "an entity list, and a sortable concept table. Adapted from dev-aditya."
         ),
         kind=ProcessorKind.ENRICHER,
+        operation="synthesis",
         capabilities=Capability(
             scope_types=["object", "folder", "collection", "root"],
             output_kinds=["wiki_markdown", "entity_list", "table"],

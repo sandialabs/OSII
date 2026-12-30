@@ -42,7 +42,7 @@ def test_metadata_step_is_checkpointed_and_a_failure_reuses_synthesis():
     def complete(messages):
         calls.append(messages)
         if len(calls)==2: return '# Invalid metadata',{}
-        if 'OSII DOCUMENT METADATA EXTRACTION' in messages[0]['content']: return json.dumps(suggested()),{}
+        if 'Return only a JSON object' in messages[0]['content']: return json.dumps(suggested()),{}
         return '# Gardening Summary\nGrounded source.',{}
     partial = synthesize_bounded(request, chat_synthesizer_descriptor(), 'test', complete, checkpoint=checkpoint)
     assert partial.markdown == '# Gardening Summary\nGrounded source.'
@@ -63,6 +63,9 @@ def test_metadata_prompt_has_bounded_source_context_and_no_full_corpus_access():
     prompt=metadata_prompt('START '+ 'x'*200000 + ' END','Summary')
     assert 'START' in prompt and ' END' in prompt
     assert len(prompt)<26000
+    assert "1940" not in prompt
+    near = metadata_prompt("a" * 15990 + "ONLY_ONCE" + "z" * 300, "")
+    assert near.count("ONLY_ONCE") == 1
 
 
 def test_six_metadata_fields_keep_descriptive_and_source_titles_distinct():
@@ -128,3 +131,48 @@ def test_numbered_sources_remain_stable_across_summary_windows():
     assert "[Source 2] (doc-2.pdf)" in prompts[1]
     assert all(file_id not in prompt for file_id in ids for prompt in prompts)
     assert [citation.file_id for citation in response.citations] == ids
+
+
+def test_refusal_is_not_saved_as_a_summary_or_checkpoint():
+    request = SynthesisRequest(
+        request_id="refusal",
+        scope={"scope_type": "object", "scope_id": "doc", "documents": [
+            {"file_id": "doc", "filename": "issue.pdf", "text": "A town meeting."}
+        ]},
+    )
+    cache = {}
+    with pytest.raises(ValueError, match="declined to summarize"):
+        synthesize_bounded(
+            request, chat_synthesizer_descriptor(), "test", lambda _: ("I can’t help with that.", {}),
+            checkpoint=lambda key, *args: cache.update({key: args[0]}) if args else cache.get(key),
+        )
+    assert not cache
+
+
+def test_object_summary_review_checks_years_and_missing_body():
+    request = SynthesisRequest(
+        request_id="years", config={"extract_metadata": False},
+        scope={"scope_type": "object", "scope_id": "doc", "documents": [
+            {"file_id": "doc", "filename": "issue_2002.pdf", "text": "In 2001 we met. " * 80}
+        ]},
+    )
+
+    def summarize(markdown):
+        return synthesize_bounded(request, chat_synthesizer_descriptor(), "test", lambda _: (markdown, {}))
+
+    assert not summarize("In 2002, the 2001 budget was $2021.").warnings
+    assert "2022" in summarize("A meeting took place in 2022.").warnings[0]
+    assert "only a heading" in summarize("# Town meeting").warnings[0]
+    assert "repeated" in summarize("Grounded output " * 80).warnings[0]
+
+
+def test_generated_prompt_title_falls_back_without_changing_saved_or_reviewed_fields():
+    from osii.domain.document_metadata import synthesis_labels
+
+    saved = suggested()
+    echo = "OSII Document Metadata Extraction"
+    saved["descriptive_title"] = {"value": echo}
+    assert synthesis_labels({"document_metadata": saved})["document_title"] == "Wartime Kitchen Gardens"
+    assert saved["descriptive_title"]["value"] == echo
+    saved["method"] = "human"
+    assert synthesis_labels({"document_metadata": saved})["document_title"] == echo

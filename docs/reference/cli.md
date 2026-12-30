@@ -28,7 +28,7 @@ Backend API docs: http://localhost:8511/docs
 ```
 
 Press Ctrl+C once in the launch terminal to stop every process owned by this
-run. Open **Setup** in the dashboard to connect optional models and processors.
+run. Use **Intake & Setup → Advanced → Model connections** and **Services** for processors.
 The packaged baseline already includes full-page Tesseract OCR; bare-metal
 development requires the native Tesseract program to be installed first.
 

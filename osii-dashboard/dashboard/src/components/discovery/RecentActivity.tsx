@@ -1,5 +1,6 @@
+import { searchLabel } from "../../domain/searchLabels";
 import { useState } from "react";
-import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
+import { ConfirmRemoval } from "./HistoryControls";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import {
   Button,
@@ -9,12 +10,11 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  IconButton,
   Stack,
   Typography,
 } from "@mui/material";
 
-import type { ActivityHistoryEntry, ActivityHistoryKind } from "../../utils/activityHistory";
+import type { ActivityHistoryEntry } from "../../utils/activityHistory";
 
 function scopeLabel(entry: ActivityHistoryEntry): string {
   if (entry.scope.scope_type === "root") return "All files";
@@ -24,14 +24,12 @@ function scopeLabel(entry: ActivityHistoryEntry): string {
 }
 
 export function RecentActivity({
-  kind,
   entries,
   onSelect,
   onDelete,
   onClear,
   titleId,
 }: {
-  kind: ActivityHistoryKind;
   entries: ActivityHistoryEntry[];
   onSelect: (entry: ActivityHistoryEntry) => void;
   onDelete: (id: string) => void;
@@ -40,7 +38,7 @@ export function RecentActivity({
 }) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const title = kind === "search" ? "Recent searches" : "Recent questions";
+  const title = "Recent searches";
   const visibleEntries = showAll ? entries : entries.slice(0, 5);
 
   return <>
@@ -55,11 +53,11 @@ export function RecentActivity({
             {entries.length > 0 ? <Button size="small" color="inherit" onClick={() => setConfirmClear(true)}>Clear all</Button> : null}
           </Stack>
           <Typography variant="caption" color="text.secondary">
-            Stored only in this browser. OSII saves queries and prompts—not results, answers, or citations.
+            Browser shortcuts · Select a prompt to reuse it.
           </Typography>
           {entries.length === 0 ? (
             <Typography variant="body2" color="text.secondary">
-              {kind === "search" ? "Your recent searches will appear here." : "Questions you send will appear here for quick reuse."}
+              Your recent searches will appear here.
             </Typography>
           ) : (
             <Stack spacing={0.5}>
@@ -73,13 +71,12 @@ export function RecentActivity({
                     <Stack alignItems="flex-start" sx={{ minWidth: 0 }}>
                       <Typography variant="body2" noWrap sx={{ maxWidth: "100%" }}>{entry.text}</Typography>
                       <Typography variant="caption" color="text.secondary">
-                        {scopeLabel(entry)}{entry.mode ? ` · ${entry.mode}` : ""} · {new Date(entry.timestamp).toLocaleString()}
+                        {scopeLabel(entry)}{entry.mode ? ` · ${searchLabel(entry.mode)}` : ""} · {new Date(entry.timestamp).toLocaleString()}
                       </Typography>
                     </Stack>
                   </Button>
-                  <IconButton size="small" aria-label={`Delete ${entry.text} from history`} onClick={() => onDelete(entry.id)}>
-                    <DeleteOutlineOutlinedIcon fontSize="small" />
-                  </IconButton>
+                  <ConfirmRemoval label={`Delete ${entry.text} from history`} question="Remove this shortcut?"
+                    detail={entry.text} remove={() => onDelete(entry.id)} />
                 </Stack>
               ))}
               {entries.length > 5 ? (

@@ -4,6 +4,8 @@ export const libraryProducts = {
   metadata: "Metadata",
   summaries: "Summaries",
   artifacts: "Saved artifacts",
+  tables: "Saved table",
+  findings: "Findings",
   index: "Search index & embeddings",
   collections: "Collections",
   runs: "Run history",

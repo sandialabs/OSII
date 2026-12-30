@@ -128,6 +128,11 @@ def database_path(osii_root: Path | None = None) -> Path:
     root = osii_root or Path(os.getenv("OSII_ROOT", "./data_volume/.osii"))
     # Honor an explicitly configured pilot database without migrating it.
     configured = os.getenv("OSII_INVENTORY_DB", "") or os.getenv("OSII_VOLUME_DB", "")
+    # A pilot inventory belongs only to the original workspace.
+    if configured and osii_root is not None and root.resolve() != Path(
+        os.getenv("OSII_ROOT", "./data_volume/.osii")
+    ).expanduser().resolve():
+        configured = ""
     return (
         Path(configured or root / "state" / "inventory.sqlite3").expanduser().resolve()
     )

@@ -54,3 +54,19 @@ export async function getScopeArtifacts(
     json: request,
   });
 }
+
+export type ReviewItem = {
+  file_id: string; source_relpath: string; value: string;
+  kind: "ai" | "edited" | "file" | "unknown"; processor: string | null;
+  model: string | null; evidence: string | null; qualifier: string | null;
+  reviewed: boolean; revision: string | null;
+};
+
+export const reviewMetadata = (params: URLSearchParams) => apiJson<{
+  items: ReviewItem[]; total: number; limit: number; previous_models: Record<string, number>;
+  models: { id: string; label: string }[]; default_chat?: string;
+}>("/api/scopes/metadata-review?" + params);
+
+export const queueMetadata = (field: string, model: string, selected: Record<string, string>) =>
+  apiJson<{ queued: { file_id: string; run_id: string }[]; failed: { file_id: string; error: string }[] }>(
+    "/api/scopes/metadata-review/queue", { method: "POST", json: { field, model, selected } });

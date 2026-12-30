@@ -1,6 +1,10 @@
-import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
+import { useId, useState } from "react";
+import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import type { RagComparison, RagProfiles, RagTrace } from "../types";
+import type { AgentTrace, TraceEvidence } from "../traceTypes";
+import { AgentTraceViewer } from "./AgentTraceViewer";
+import { RagStrategyGuide } from "./RagStrategyGuide";
 
 export function RagProfileControls({ catalog, selected, onSelect, comparison, onComparison, busy, onCompare, canCompare }: {
   catalog: RagProfiles; selected: string; onSelect: (id: string) => void;
@@ -8,10 +12,13 @@ export function RagProfileControls({ catalog, selected, onSelect, comparison, on
 }) {
   return <Stack spacing={1.5}>
     <Typography variant="subtitle2">RAG experiments · Chat model: {catalog.chat_model}</Typography>
-    <TextField select label="RAG profile" value={selected} disabled={busy} onChange={e => onSelect(e.target.value)}>
-      <MenuItem value="default">Configured chat (existing behavior)</MenuItem>
-      {catalog.profiles.map(p => <MenuItem key={p.id} value={p.id} disabled={!p.available}>{p.name}{!p.available ? " · unavailable" : ""}</MenuItem>)}
-    </TextField>
+    <Stack direction="row" spacing={1} alignItems="center">
+      <TextField fullWidth select size="small" label="RAG strategy" value={selected} disabled={busy} onChange={e => onSelect(e.target.value)}>
+        <MenuItem value="default">Configured chat</MenuItem>
+        {catalog.profiles.map(p => <MenuItem key={p.id} value={p.id} disabled={!p.available}>{p.name}{!p.available ? " · unavailable" : ""}</MenuItem>)}
+      </TextField>
+      <RagStrategyGuide catalog={catalog} selected={selected} />
+    </Stack>
     {catalog.profiles.find(p => p.id === selected)?.description && <Typography variant="caption" color="text.secondary">{catalog.profiles.find(p => p.id === selected)?.description}</Typography>}
     <Stack direction="row" gap={1} flexWrap="wrap">{catalog.profiles.map(p => <Chip key={p.id} label={p.name} title={p.unavailable_reason ?? p.description} color={comparison.includes(p.id) ? "primary" : "default"} variant={comparison.includes(p.id) ? "filled" : "outlined"} disabled={busy || !p.available} onClick={() => onComparison(comparison.includes(p.id) ? comparison.filter(id => id !== p.id) : comparison.length < 3 ? [...comparison, p.id] : comparison)} />)}</Stack>
     {catalog.profiles.filter(p => !p.available).map(p => <Typography variant="caption" color="text.secondary" key={p.id}>{p.name}: {p.unavailable_reason}</Typography>)}
@@ -35,14 +42,38 @@ export function RagRunDetails({ trace }: { trace: RagTrace }) {
   </Stack>;
 }
 
-export function RagComparisonPanel({ value, catalog, onDownload }: { value: RagComparison; catalog: RagProfiles; onDownload: () => void }) {
+export function InspectAgentTrace({ trace, onOpenEvidence }: { trace: AgentTrace; onOpenEvidence: (item: TraceEvidence) => void }) {
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  return <>
+    <Button size="small" variant="outlined" sx={{ alignSelf: "start" }} onClick={() => setOpen(true)}>
+      Inspect agent trace
+    </Button>
+    <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="lg" aria-labelledby={titleId}>
+      <DialogTitle id={titleId}>Inspect agent trace</DialogTitle>
+      <DialogContent dividers>
+        <AgentTraceViewer trace={trace} onOpenEvidence={item => { setOpen(false); onOpenEvidence(item); }} />
+      </DialogContent>
+      <DialogActions><Button onClick={() => setOpen(false)}>Close</Button></DialogActions>
+    </Dialog>
+  </>;
+}
+
+export function RagComparisonPanel({ value, catalog, onDownload, onOpenEvidence }: {
+  value: RagComparison; catalog: RagProfiles; onDownload: () => void; onOpenEvidence: (item: TraceEvidence) => void;
+}) {
   return <Stack spacing={2}>
     <Stack direction="row" alignItems="center" justifyContent="space-between"><Typography variant="h6">Mode comparison</Typography><Button onClick={onDownload}>Download comparison JSON</Button></Stack>
     <Typography variant="body2">Question: {value.query} · Chat model: {value.model}</Typography>
-    <Stack direction={{ xs: "column", lg: "row" }} spacing={2} alignItems="stretch">{value.runs.map(run => <Paper variant="outlined" key={run.profile_id} sx={{ p: 2, flex: 1, minWidth: 0 }}><Stack spacing={2}>
+    <Stack direction={{ xs: "column", lg: "row" }} spacing={2} alignItems="stretch">{value.runs.map(run => {
+      const trace = run.response?.agent_trace ?? run.agent_trace;
+      return <Paper variant="outlined" key={run.profile_id} sx={{ p: 2, flex: 1, minWidth: 0 }}><Stack spacing={2}>
       <Typography variant="subtitle1">{catalog.profiles.find(p => p.id === run.profile_id)?.name ?? run.profile_id}</Typography>
       {run.error && <Alert severity="error">{run.error}</Alert>}
-      {run.response && <><Typography color="text.secondary" variant="caption">{run.response.provider} · {run.response.model} · Retrieval used: {run.response.retrieval_mode}</Typography><Typography sx={{ whiteSpace: "pre-wrap" }}>{run.response.answer}</Typography><Typography variant="caption">{run.response.citations.length} cited passages</Typography>{run.response.experiment && <RagRunDetails trace={run.response.experiment} />}</>}
-    </Stack></Paper>)}</Stack>
+      {run.response && <><Typography color="text.secondary" variant="caption">{run.response.provider} · {run.response.model} · Retrieval used: {run.response.retrieval_mode}</Typography><Typography sx={{ whiteSpace: "pre-wrap" }}>{run.response.answer}</Typography><Typography variant="caption">{run.response.citations.length} cited passages</Typography></>}
+      {trace ? <InspectAgentTrace trace={trace} onOpenEvidence={onOpenEvidence} /> :
+        run.response?.experiment && <RagRunDetails trace={run.response.experiment} />}
+    </Stack></Paper>;
+    })}</Stack>
   </Stack>;
 }

@@ -7,6 +7,7 @@ used here; the filesystem is only accessed by explicit source-file operations.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import nullcontext
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -14,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import uuid
 
 from osii.domain.read.contracts import ReadScope
+from osii.domain.scopes.collection_colors import collection_color
 from .authoring import AuthoringConflict, ProductRef
 from .retrieval import BoundedRetriever, RetrievalRequest
 
@@ -170,7 +172,7 @@ class PostgresLibrary:
             "name": record.name,
             "description": record.description,
             "kind": metadata.get("kind", "manual"),
-            "color": metadata.get("color"),
+            "color": collection_color(record.collection_id, metadata.get("color")),
             "created_utc": metadata.get("created_utc"),
             "updated_utc": metadata.get("updated_utc"),
             "document_count": len(record.member_ids),
@@ -491,7 +493,7 @@ class PostgresLibrary:
                     "status": "ready" if indexed else "missing",
                     "detail": "PostgreSQL chunk vectors"
                     if indexed
-                    else "Build embeddings to enable semantic search",
+                    else "Build embeddings to enable AI-powered search",
                 },
             },
             "warnings": [],
@@ -893,10 +895,10 @@ class PostgresLibrary:
             ]
         return revision, rows
 
-    def retrieve(self, request):
-        return BoundedRetriever(self._search).retrieve(request)
+    def retrieve(self, request, *, trace=None):
+        return BoundedRetriever(lambda query: self._search(query, trace=trace)).retrieve(request)
 
-    def _search(self, request: RetrievalRequest):
+    def _search(self, request: RetrievalRequest, *, trace=None):
         revision, rows = self.chunks(request.scope)
         vector, model, warning = None, "", None
         identities = {
@@ -954,9 +956,11 @@ class PostgresLibrary:
                             config={"model": identity["model"]},
                             model_context=context,
                         )
-                        response = ProcessorClient(descriptor["base_url"]).embed(
-                            query_request
-                        )
+                        with (trace.span("query_embedding", "Embed query", query=request.query,
+                                         model=identity["model"]) if trace else nullcontext()) as stage:
+                            response = ProcessorClient(descriptor["base_url"]).embed(query_request)
+                            if stage:
+                                stage.outputs.update(vector_count=len(response.vectors))
                     response = response.model_copy(
                         update={
                             "metadata": {
@@ -1000,11 +1004,11 @@ class PostgresLibrary:
                     vector, model = response.vectors[0].vector, response.model
                 except Exception:
                     warning = (
-                        "Semantic embedding unavailable or incompatible; using BM25."
+                        "AI-powered search is unavailable. Using keyword search."
                     )
         if request.mode == "semantic" and vector is None:
             raise ValueError(
-                "Semantic search needs an available embedder matching the indexed provider and model"
+                "AI-powered search needs an available embedder matching the indexed provider and model"
             )
         result, channels = self.ranker.search(
             rows,
@@ -1014,6 +1018,7 @@ class PostgresLibrary:
             top_k=request.top_k,
             query_vector=vector,
             embedding_model=model,
+            observer=trace.observe if trace else None,
         )
         if request.group_by == "file":
             from osii.domain.services.search import _group_results_by_file

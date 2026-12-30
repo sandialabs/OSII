@@ -1,6 +1,12 @@
-# AI Ready Ingest
+# OSII Core
 
-AI Ready Ingest is the OSII core backend for turning heterogeneous technical file collections into a structured, inspectable representation of extracted content and derived artifacts.
+OSII Core turns documents and datasets into searchable text and derived
+products, tracks where results came from, and saves the versions you choose.
+
+Start with [one Python cell](../scripts/demo-data/README.md), then choose a
+[processor](osii/processors/README.md). For implementation details see
+[extraction](osii/extraction/README.md), [synthesis](osii/synthesis/README.md),
+[indexing](osii/indexing/README.md) and [enrichment](osii/enrichment/README.md).
 
 At a practical level, this repository helps technical teams process mixed collections such as reports, experiment folders, simulation outputs, and reference material; preserve extracted text, artifacts, and provenance in a consistent OSII store; build derived outputs over multiple scopes; and support retrieval workflows over extracted content.
 
@@ -9,7 +15,7 @@ This repository is responsible for:
 - ingest and extraction
 - canonical OSII storage
 - scope-aware processing over objects, folders, collections, and the root
-- derived synthesis and future enrichments
+- derived synthesis and enrichment
 - embeddings and search support
 - preferred-text-aware downstream behavior
 - reconciliation and maintenance workflows

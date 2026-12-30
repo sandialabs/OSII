@@ -1,7 +1,10 @@
+import { MoreRows } from "../../../components/MoreRows";
 import { Component, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
-  Autocomplete,
+  ButtonBase,
+  Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
+  ToggleButton, ToggleButtonGroup,
   Box,
   Button,
   Checkbox,
@@ -11,6 +14,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { ArrowBack, OpenInNew } from "@mui/icons-material";
 import { DocumentThumbnail } from "../../../resources/documents/components/DocumentThumbnail";
 import type { TopicDocument, TopicMap, RelatedDocuments } from "../types";
 import { topicViews } from "./views";
@@ -47,6 +51,8 @@ export function TopicExplorerPanel({
   const [query, setQuery] = useState("");
   const [viewId, setViewId] = useState(topicViews[0].id);
   const [reviewLimit, setReviewLimit] = useState(24);
+  const [onlySelected, setOnlySelected] = useState(false);
+  const [saveMode, setSaveMode] = useState<"new" | "existing" | null>(null);
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -93,334 +99,260 @@ export function TopicExplorerPanel({
       setPreview([]);
       setResetPreviewToken((value) => value + 1);
       setName("");
-      setNotice(`${ids.length} documents saved to the collection.`);
+      setSaveMode(null);
+      setOnlySelected(false);
+      setNotice(`${ids.length} ${ids.length === 1 ? "file" : "files"} saved to the collection.`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
+  const single = map.points.length === 1;
+  const showDetail = focused && !preview.length && !onlySelected;
+  const files = preview.length || onlySelected ? review : term.length >= 2 ? matches : map.points;
+  const dismissPreview = () => {
+    setPreview([]);
+    setResetPreviewToken((value) => value + 1);
+  };
+  const inspect = (id: string) => {
+    setOnlySelected(false);
+    dismissPreview();
+    onFocus(id);
+  };
   return (
-    <Stack spacing={2}>
-      <Autocomplete
-        forcePopupIcon={false}
-        options={matches.slice(0, 50)}
-        filterOptions={(options) => options}
-        value={
-          matches.slice(0, 50).find((point) => point.file_id === focusedId) ??
-          null
-        }
-        inputValue={query}
-        onInputChange={(_, value, reason) => {
-          if (reason === "input" || reason === "clear") setQuery(value);
-        }}
-        onChange={(_, document) => {
-          if (document) onFocus(document.file_id);
-        }}
-        getOptionLabel={(document) =>
-          `${topicLabel(document, "titles")} · ${document.filename}`
-        }
-        isOptionEqualToValue={(a, b) => a.file_id === b.file_id}
-        noOptionsText={
-          term.length < 2
-            ? "Type at least two characters to search mapped documents"
-            : "No matching mapped documents"
-        }
-        renderOption={(props, document) => (
-          <li {...props} key={document.file_id}>
-            <Stack>
-              <Typography variant="body2">
-                {topicLabel(document, "titles")}
-              </Typography>
-              <Typography variant="caption">
-                {document.source_relpath}
-              </Typography>
-            </Stack>
-          </li>
-        )}
-        renderInput={(params) => (
-          <TextField
-            {...params}
-            label="Search mapped documents"
-            helperText={
-              term.length >= 2
-                ? `${matches.length} matches · showing up to 50. Search title, filename, path or metadata.`
-                : `Search the ${map.shown_count} documents in this map.`
-            }
-          />
-        )}
-      />
-      {topicViews.length > 1 && (
-        <TextField
-          select
-          size="small"
-          label="Explorer view"
-          value={viewId}
-          onChange={(e) => setViewId(e.target.value)}
-        >
-          {topicViews.map((view) => (
-            <MenuItem key={view.id} value={view.id}>
-              {view.label}
-            </MenuItem>
-          ))}
-        </TextField>
-      )}
-      <ExplorerViewBoundary key={viewId}>
-        <View
-          resetPreviewToken={resetPreviewToken}
-          points={map.points}
-          selectedId={focusedId}
-          relatedIds={relatedIds}
-          selectedIds={selected}
-          onSelect={onFocus}
-          onSelection={select}
-          onPreview={(ids) => {
-            setPreview(ids.filter((id) => allowed.has(id)));
-            setReviewLimit(24);
-          }}
-        />
-      </ExplorerViewBoundary>
-      {preview.length > 0 && (
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography>
-            {preview.length} documents in this map neighborhood
-          </Typography>
-          <Button onClick={() => select(preview, "replace")}>
-            Select previewed group
-          </Button>
-          <Button onClick={() => setPreview([])}>Dismiss preview</Button>
-        </Stack>
-      )}
-      <Paper variant="outlined" sx={{ p: 2 }}>
-        <Stack spacing={1.5}>
-          <Typography variant="h6">
-            Collection selection · {selected.size} documents
-          </Typography>
-          <Typography variant="body2">
-            Draw a circle, preview nearby documents, or use the checkboxes to
-            review a group. Documents can overlap in the projection; review the
-            files before saving.
-          </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            <Button
-              disabled={!focused || !allowed.has(focused.file_id)}
-              onClick={() => focused && select([focused.file_id], "add")}
-            >
-              Add focused document
-            </Button>
-            <Button
-              disabled={!matches.length}
-              onClick={() =>
-                select(
-                  matches.map((document) => document.file_id),
-                  "add",
-                )
-              }
-            >
-              Select search matches
-            </Button>
-            <Button
-              disabled={!selected.size}
-              onClick={() => {
-                setSelected(new Set());
-                setPreview([]);
-                setResetPreviewToken((value) => value + 1);
-              }}
-            >
-              Clear selection
-            </Button>
-          </Stack>
-          {review.length > 0 && (
-            <>
-              <Box
-                role="group"
-                aria-label="Review cluster documents"
-                sx={{
-                  display: "grid",
-                  gridTemplateColumns: {
-                    xs: "1fr",
-                    md: "repeat(3,minmax(0,1fr))",
-                  },
-                  gap: 1,
-                  maxHeight: 420,
-                  overflow: "auto",
-                }}
-              >
-                {review.slice(0, reviewLimit).map((document) => (
-                  <Stack
-                    key={document.file_id}
-                    direction="row"
-                    spacing={1}
-                    sx={{
-                      p: 1,
-                      border: "1px solid",
-                      borderColor: "divider",
-                      borderRadius: 1,
-                    }}
-                  >
-                    <Checkbox
-                      inputProps={{
-                        "aria-label": `Include ${document.filename}`,
-                      }}
-                      checked={selected.has(document.file_id)}
-                      onChange={(e) =>
-                        select(
-                          [document.file_id],
-                          e.target.checked ? "add" : "remove",
-                        )
-                      }
-                    />
-                    <Box
-                      sx={{
-                        flexShrink: 0,
-                        "& > div": { width: 50, height: 66 },
-                      }}
-                    >
-                      <DocumentThumbnail
-                        fileId={document.file_id}
-                        filename={document.filename}
-                        mime={
-                          document.media_type ||
-                          (/\.pdf$/i.test(document.filename)
-                            ? "application/pdf"
-                            : "application/octet-stream")
-                        }
-                      />
-                    </Box>
-                    <Stack sx={{ minWidth: 0 }}>
-                      <Typography
-                        variant="body2"
-                        sx={{ overflowWrap: "anywhere" }}
-                      >
-                        {topicLabel(document, "titles")}
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        sx={{ overflowWrap: "anywhere" }}
-                      >
-                        {document.source_relpath}
-                      </Typography>
-                      <Button
-                        size="small"
-                        onClick={() => onFocus(document.file_id)}
-                      >
-                        Inspect
-                      </Button>
-                    </Stack>
-                  </Stack>
-                ))}
-              </Box>
-              {reviewLimit < review.length && (
-                <Button onClick={() => setReviewLimit((limit) => limit + 24)}>
-                  Show 24 more selected documents
-                </Button>
-              )}
-            </>
-          )}
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-            <TextField
-              label={
-                collections.privateByDefault
-                  ? "New private collection name"
-                  : "New collection name"
-              }
-              value={name}
-              disabled={busy}
-              inputProps={{ maxLength: 150 }}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Button
-              variant="contained"
-              disabled={busy || !selected.size || !name.trim()}
-              onClick={() => void save(true)}
-            >
-              {busy ? "Saving…" : "Create collection from selection"}
-            </Button>
-          </Stack>
-          {collections.collections.length > 0 && (
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-              <TextField
-                select
-                label="Existing collection"
-                sx={{ minWidth: 230 }}
-                value={target}
-                disabled={busy}
-                onChange={(e) => setTarget(e.target.value)}
-              >
-                <MenuItem value="">Choose a collection</MenuItem>
-                {collections.collections.map((collection) => (
-                  <MenuItem key={collection.id} value={collection.id}>
-                    {collection.name}
-                  </MenuItem>
+    <Box sx={{ minWidth: 0, containerType: "inline-size" }}>
+      <Box sx={{
+        display: "grid", gap: 1.5, alignItems: "start", gridTemplateColumns: "minmax(0, 1fr)",
+        "@container (min-width: 840px)": {
+          gridTemplateColumns: single ? "minmax(0, 680px)" : "minmax(0, 1fr) clamp(295px, 30%, 350px)",
+        },
+      }}>
+        {single ? (
+          <Alert severity="info" sx={{ gridColumn: 1 }}>
+            Only one file is mapped. To compare files, choose a wider source or
+            check the library’s search index.
+          </Alert>
+        ) : (
+          <Paper variant="outlined" sx={{ p: 1.25, minWidth: 0 }}>
+            {topicViews.length > 1 && (
+              <TextField select size="small" label="Explorer view" value={viewId}
+                onChange={(e) => setViewId(e.target.value)} sx={{ mb: 1 }}>
+                {topicViews.map((view) => (
+                  <MenuItem key={view.id} value={view.id}>{view.label}</MenuItem>
                 ))}
               </TextField>
-              <Button
-                disabled={busy || !target || !selected.size}
-                onClick={() => void save(false)}
-              >
-                Add selection to collection
-              </Button>
+            )}
+            <ExplorerViewBoundary key={viewId}>
+              <View
+                resetPreviewToken={resetPreviewToken}
+                points={map.points}
+                selectedId={focusedId}
+                relatedIds={relatedIds}
+                selectedIds={selected}
+                onSelect={inspect}
+                onSelection={(ids, mode) => {
+                  select(ids, mode);
+                  setOnlySelected(true);
+                  setReviewLimit(24);
+                }}
+                onPreview={(ids) => {
+                  setPreview(ids.filter((id) => allowed.has(id)));
+                  setReviewLimit(24);
+                }}
+              />
+            </ExplorerViewBoundary>
+          </Paper>
+        )}
+        <Paper component="section" aria-label="Review mapped files" variant="outlined"
+          sx={{
+            minWidth: 0, overflow: "hidden", display: "flex", flexDirection: "column",
+            "& button": { textTransform: "none" },
+            "@container (min-width: 840px)": {
+              maxHeight: single ? "none" : "clamp(380px, 61vh, calc(42cqw + 122px))",
+            },
+          }}>
+          {preview.length > 0 ? (
+            <Stack spacing={0.5} sx={{ p: 1 }}>
+              <Typography variant="subtitle2">Preview · {preview.length} {preview.length === 1 ? "file" : "files"}</Typography>
+              <Stack direction="row" gap={1} flexWrap="wrap">
+                <Button size="small" variant="contained" onClick={() => {
+                  select(preview, "add");
+                  setOnlySelected(true);
+                  dismissPreview();
+                }}>{selected.size ? "Add to selection" : "Select group"}</Button>
+                <Button color="secondary" size="small" onClick={dismissPreview}>Dismiss preview</Button>
+              </Stack>
+            </Stack>
+          ) : (
+            <Stack direction="row" gap={1} alignItems="center" justifyContent="space-between"
+              sx={{ px: 1.25, py: 1, borderBottom: 1, borderColor: "divider" }}>
+              {showDetail && !single ? (
+                <Button size="small" color="secondary" startIcon={<ArrowBack fontSize="small" />}
+                  onClick={() => onFocus("")}>Files</Button>
+              ) : (
+                <Typography component="h2" variant="subtitle2" fontWeight={700}>
+                  {single ? "Mapped file" : onlySelected ? "Your selection" : "Mapped files"}
+                </Typography>
+              )}
+              {!single && (
+                <Button size="small" color="secondary" variant={onlySelected ? "contained" : "outlined"}
+                  aria-pressed={onlySelected} onClick={() => {
+                    if (onlySelected && focusedId) onFocus("");
+                    setOnlySelected(!onlySelected);
+                    setReviewLimit(24);
+                  }}>
+                  {onlySelected ? "All files" : `Selected (${selected.size})`}
+                </Button>
+              )}
             </Stack>
           )}
-          {error && (
-            <Alert severity="error">{error} Your selection is preserved.</Alert>
-          )}
-          {notice && <Alert severity="success">{notice}</Alert>}
-        </Stack>
-      </Paper>
-      {focused && (
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={1}>
-            <Typography variant="h6">
-              {topicLabel(focused, "titles")}
-            </Typography>
-            <Typography variant="caption" sx={{ overflowWrap: "anywhere" }}>
-              {focused.source_relpath}
-            </Typography>
-            <Button
-              sx={{ alignSelf: "start" }}
-              onClick={() => onOpen(focused.file_id)}
-            >
-              Open document
-            </Button>
-            <Box component="details">
-              <Typography component="summary" sx={{ cursor: "pointer" }}>
-                Advanced document metadata
+          {showDetail ? (
+            <Stack gap={1} key={focused.file_id} sx={{ p: 1.5, minHeight: 0, overflowY: "auto", maxHeight: "55vh", "& > *": { flexShrink: 0 } }}>
+              <Typography variant="subtitle1" fontWeight={700} lineHeight={1.35}>
+                {topicLabel(focused, "titles")}
               </Typography>
-              <Box sx={{ pt: 1 }}>{renderMetadata(focused)}</Box>
-            </Box>
-            {related?.document.file_id === focusedId && (
-              <>
-                <Typography variant="subtitle2">
-                  Related by full embedding similarity
+              <Typography variant="caption" color="text.secondary">{focused.source_relpath}</Typography>
+              <Stack direction="row" flexWrap="wrap" alignItems="center" gap={0.75}>
+                <Button size="small" variant="contained" onClick={() => onOpen(focused.file_id)}>
+                  Open document
+                </Button>
+                {allowed.has(focused.file_id) && (
+                  <Button size="small" color="secondary" aria-pressed={selected.has(focused.file_id)}
+                    onClick={() => select([focused.file_id], selected.has(focused.file_id) ? "remove" : "add")}>
+                    {selected.has(focused.file_id) ? "Deselect" : "Select file"}
+                  </Button>
+                )}
+              </Stack>
+              <Box component="details">
+                <Typography variant="body2" component="summary" sx={{ cursor: "pointer" }}>
+                  Document metadata
                 </Typography>
-                {related.results.map((document) => (
-                  <Stack
-                    key={document.file_id}
-                    direction="row"
-                    spacing={1}
-                    alignItems="center"
-                  >
-                    <Button onClick={() => onFocus(document.file_id)}>
-                      {topicLabel(document, "titles")}
+                <Box sx={{ pt: 1 }}>{renderMetadata(focused)}</Box>
+              </Box>
+              {related?.document.file_id === focusedId && related.results.length > 0 && (
+                <>
+                  <Typography variant="subtitle2" fontWeight={700}>Related files · similarity</Typography>
+                  {related.results.map((document) => (
+                    <Stack key={document.file_id} direction="row" gap={0.5} alignItems="center">
+                      <Button size="small" color="secondary" onClick={() => inspect(document.file_id)}
+                        sx={{ flex: 1, minWidth: 0, justifyContent: "start", textAlign: "left" }}>
+                        {topicLabel(document, "titles")}
+                      </Button>
+                      <Typography variant="caption">{document.similarity.toFixed(3)}</Typography>
+                      <IconButton size="small" aria-label={`Open ${document.filename}`}
+                        onClick={() => onOpen(document.file_id)}><OpenInNew fontSize="small" /></IconButton>
+                    </Stack>
+                  ))}
+                </>
+              )}
+            </Stack>
+          ) : (
+            <>
+              {!preview.length && !onlySelected && !single && (
+                <Stack gap={0.5} sx={{ p: 1 }}>
+                  <TextField type="search" size="small" label="Search mapped documents"
+                    placeholder="Title, filename, path or metadata" value={query}
+                    onChange={(e) => { setQuery(e.target.value); setReviewLimit(24); }} />
+                  {term.length === 1 && <Typography variant="caption">Type at least two characters.</Typography>}
+                  {matches.length > 0 && (
+                    <Button size="small" color="secondary" onClick={() => select(matches.map(d => d.file_id), "add")}>
+                      Select all {matches.length} matches
                     </Button>
-                    <Typography variant="caption">
-                      {document.similarity.toFixed(3)}
-                    </Typography>
-                    <Button
-                      size="small"
-                      onClick={() => onOpen(document.file_id)}
-                    >
-                      Open
-                    </Button>
+                  )}
+                </Stack>
+              )}
+              <Box role="group" aria-label="Review cluster documents"
+                key={preview.length ? "preview" : onlySelected ? "selection" : query}
+                sx={{ minHeight: 0, overflowY: "auto", maxHeight: "45vh" }}>
+                {!files.length && (
+                  <Typography variant="body2" color="text.secondary" sx={{ p: 1.5 }}>
+                    {onlySelected ? "No files selected. Check a file or circle a group on the map." : "No matching files."}
+                  </Typography>
+                )}
+                {files.slice(0, reviewLimit).map((document) => (
+                  <Stack key={document.file_id} direction="row" alignItems="center"
+                    sx={{ borderTop: 1, borderColor: "divider", bgcolor: selected.has(document.file_id) ? "action.selected" : undefined }}>
+                    <Checkbox size="small" inputProps={{ "aria-label": `Include ${document.filename}` }}
+                      checked={selected.has(document.file_id)}
+                      onChange={e => select([document.file_id], e.target.checked ? "add" : "remove")} />
+                    {(onlySelected || preview.length > 0) && (
+                      <Box sx={{ flexShrink: 0, "& > div": { width: 36, height: 48, overflow: "hidden" } }}>
+                        <DocumentThumbnail fileId={document.file_id} filename={document.filename}
+                          mime={document.media_type || (/\.pdf$/i.test(document.filename) ? "application/pdf" : "application/octet-stream")} />
+                      </Box>
+                    )}
+                    <ButtonBase onClick={() => inspect(document.file_id)} title={document.source_relpath}
+                      sx={{ py: 1, px: 0.75, flex: 1, minWidth: 0, textAlign: "left", display: "block",
+                        "&:hover, &.Mui-focusVisible": { bgcolor: "action.hover" } }}>
+                      <Typography component="span" variant="body2" display="block" fontWeight={600}
+                        sx={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                        {topicLabel(document, "titles")}
+                      </Typography>
+                      {topicLabel(document, "titles") !== document.source_relpath && (
+                        <Typography component="span" display="block" variant="caption" color="text.secondary" noWrap>
+                          {document.source_relpath}
+                        </Typography>
+                      )}
+                    </ButtonBase>
+                    {single && <Button color="secondary" size="small" onClick={() => onOpen(document.file_id)}>Open</Button>}
                   </Stack>
                 ))}
-              </>
-            )}
-          </Stack>
+                {reviewLimit < files.length && <MoreRows cursor={reviewLimit} load={() => setReviewLimit(reviewLimit + 24)} />}
+              </Box>
+            </>
+          )}
+          {selected.size > 0 && !preview.length && (
+            <Stack direction="row" gap={0.5} flexWrap="wrap" sx={{ p: 1, borderTop: 1, borderColor: "divider" }}>
+              <Button variant="contained" size="small" disabled={busy}
+                onClick={() => { setError(""); setSaveMode("new"); }}>
+                Save {selected.size} to collection
+              </Button>
+              <Button size="small" color="secondary" disabled={busy} onClick={() => {
+                setSelected(new Set());
+                setOnlySelected(false);
+                dismissPreview();
+              }}>Clear</Button>
+            </Stack>
+          )}
+          {notice && <Alert severity="success" onClose={() => setNotice("")}>{notice}</Alert>}
         </Paper>
-      )}
-    </Stack>
+      </Box>
+      <Dialog open={saveMode !== null} onClose={() => !busy && setSaveMode(null)}
+        fullWidth maxWidth="xs" aria-labelledby="save-topic-title">
+        <DialogTitle id="save-topic-title">Save {selected.size} selected {selected.size === 1 ? "file" : "files"}</DialogTitle>
+        <DialogContent>
+          <Stack gap={2} sx={{ pt: 1 }}>
+            {collections.collections.length > 0 && (
+              <ToggleButtonGroup size="small" value={saveMode} exclusive aria-label="Collection destination"
+                onChange={(_, mode) => { if (mode) { setSaveMode(mode); setError(""); } }}
+                disabled={busy} sx={{ "& button": { textTransform: "none" } }}>
+                <ToggleButton value="new">New collection</ToggleButton>
+                <ToggleButton value="existing">Existing collection</ToggleButton>
+              </ToggleButtonGroup>
+            )}
+            {saveMode === "existing" ? (
+              <TextField select size="small" label="Existing collection" value={target}
+                disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+                {collections.collections.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
+              </TextField>
+            ) : (
+              <TextField label={collections.privateByDefault ? "New private collection name" : "New collection name"}
+                size="small" value={name} disabled={busy} autoFocus inputProps={{ maxLength: 150 }}
+                onChange={e => setName(e.target.value)} />
+            )}
+            {error && <Alert severity="error">{error} Your selection is preserved.</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={() => setSaveMode(null)}>Cancel</Button>
+          <Button variant="contained" disabled={busy || !selected.size || !(saveMode === "new" ? name.trim() : target)}
+            onClick={() => void save(saveMode === "new")}>
+            {busy ? "Saving…" : saveMode === "new" ? "Create collection" : "Add to collection"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
   );
 }
 

@@ -326,16 +326,28 @@ threshold can retain more uncertain text, but cannot recover regions the
 detector missed. Top/left sorting is a heuristic, not guaranteed reading order
 for multi-column, rotated, or right-to-left layouts.
 
-The baseline `local.tesseract-page-ocr` returns page segments with nested word
-regions, optional scores, and page-text character spans. Generic `TextSegment`
-has no typed `confidence`, `bbox`, or `polygon` property. Its free
-`source_origin` accepts these keys but does not validate them. Other
-extractors may omit them or use different coordinate conventions.
+The bundled `local.tesseract-page-ocr` emits one segment per nonblank page.
+Set `config.reading_order` to `auto` (default) or `native`. Both modes use the
+same single full-page pass. Automatic ordering supports English (`eng`)
+with `page_segmentation_mode=3`. The document retains `ocr_mode=full_page`.
 
-Core preserves this metadata. The shared PDF/image viewer accepts either nested
-regions or a box directly on a segment’s `source_origin`; select the saved OCR
-version to see its boxes. Grounding is limited by the extractor’s page rendering
-and reading order. See the optional provenance conventions below.
+| Field in `source_origin` | Meaning |
+| --- | --- |
+| `reading_order_requested` | Requested mode |
+| `reading_order` | Applied mode, either `native`, `columns` or `ruled_table` |
+| `reading_order_fallback` | Optional reason, such as `no_clear_columns`, `ambiguous_grid`, `invalid_geometry`, `unsupported_script`, `unsupported_language_or_psm` or `word_id_mismatch` |
+| `regions[].tsv_row` | Original row within the page, counting the header as line 1. Block, paragraph, line and word numbers are retained too. |
+| `regions[].bbox_pixels` | Original left, top, right and bottom pixel edges. `bbox` uses normalized page coordinates when dimensions are available. |
+| `regions[].char_start`, `char_end` | Start and exclusive end in the final page text, with `offset_space=segment-text`. |
+
+Word records keep their own boxes and scores even when text repeats. Search
+can highlight a literal word or phrase within the matched passage on the
+original page. A semantic match alone supplies no exact word position.
+Other extractors may omit this optional provenance.
+
+The bundled example in `osii-core/services/local-tesseract/app/` extends
+`Extractor` through `PlainTesseractExtractor` in `plain.py`. See `main.py`
+for the subclass and `reading_order.py` for its ordering hook.
 
 See the `osii-tesseract` module on the `osii-processor-modules` branch for its
 implementation, tuning UI, and module-specific routes. Use `/v1/extract` for
@@ -428,3 +440,32 @@ To appear in OCR Workbench, advertise `ocr_text` in
 `capabilities.output_kinds` and declare supported extensions or MIME types.
 Return the standard text segments and include source coordinates and confidence
 where the engine provides them.
+
+
+## Mixed PDF pages
+
+In local intake, a route with `local.native-text` followed immediately by
+`local.tesseract-page-ocr` supports page fallback. A fully textless document
+continues through the ordinary whole-file fallback.
+
+1. The native reader returns `document_metadata.page_count` and
+   `document_metadata.ocr_pages`. It flags missing text, plus pages with
+   at most 160 characters confined to the top and bottom 12% and a raster
+   image covering at least a quarter of the page. A short body paragraph
+   still counts as native text. This heuristic can miss scans with a caption
+   in the body and cannot detect a poor existing OCR layer.
+2. Core passes the original PDF and those one-based numbers in
+   `document.metadata.ocr_pages` to Tesseract. The list must be nonempty,
+   ordered, unique and in range. Omit it for full OCR. The response echoes
+   the list and original page count. Only selected pages are rendered.
+3. Core validates the response, then assembles one version in page order.
+   A nonblank OCR result replaces the selected page, including any printed
+   folio. A blank result leaves any native text intact. On an OCR service
+   error Core saves native text and marks extraction partial for retry.
+
+Read `config.pdf_ocr` in the version's `provenance.toml` for requested and
+used pages. The manifest keeps original page numbers, reader and version,
+and segment-relative OCR word boxes, confidence and character offsets.
+Data Viewer exposes `page_ocr_count` in `text_versions` for each version and
+`document_coverage` for the primary version. It counts pages supplied by
+fallback, excluding standalone full-document OCR runs.

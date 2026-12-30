@@ -147,49 +147,65 @@ temporary sidecars and databases, never a user's documents or inventory.
 
 ## Reading and correcting a document
 
-The navigation button in the header collapses the left menu and remembers the
-choice in this browser. Document pages use **Source**, **Split view**, and
-**Text**. In Split view, drag the divider or focus it and use the arrow keys;
-Home/End select the minimum/maximum width and double-click resets it. Small
-screens stack the panes.
+Open a file to read the original. Expand **File details** for the location,
+dates, size, tags and document metadata. The **Original file** menu switches
+to a saved text version, summary, keywords or collection membership. Choose
+**Split view** to compare the original with text or another saved result.
+Drag the divider or focus it and use the arrow keys. Small screens stack
+the panes.
 
-**Markdown on/off** changes how saved text is displayed. **Edit Text** edits the
-underlying text, so malformed OCR Markdown can be corrected without changing the
-source file. Text versions are inside **Text options**. Long segments are shown
-and edited in sections, preserving the rest of the text when a section is saved.
+For a PDF, select the page counter to jump to a page. **OCR boxes** shows
+recognized regions on a PDF or image. A search link can highlight a match
+without showing every region. Use **OCR Workbench** in the Toolbox to edit
+text or compare extractions. Reading a file does not start a processor.
 
-**Saved data** opens the right panel for summaries, wiki pages, keywords,
-extraction products, text versions, and any linked cited passage. A summary gives
-a brief account of the document; a wiki organizes it as a reference by topic.
-These are saved outputs, not new processing runs. Open the **Toolbox** to run a
-tool. A cited passage is opened explicitly and limited to a scrollable excerpt.
-
-The shared `DocumentWorkspace` owns reading modes and the saved-data layout;
-local and server adapters supply their existing product APIs and permissions.
-Hosted navigation uses metadata-only catalogs and fetches saved bodies on demand.
-Inline hosted product previews are limited to 4 MiB; larger products remain
-stored and are available through the existing product/tool interfaces. No
-projection, embedding, OCR, or LLM request is made by opening the document.
+The shared `DocumentWorkspace` presents the available views. Local and
+hosted adapters supply the saved products and permissions. Hosted navigation
+loads metadata first and fetches saved bodies on demand. Hosted inline previews
+are limited to 4 MiB. Larger products remain available through their tools.
 
 ## Files display and collection creation
 
-The gear on **Files** and **Browse** opens the same library-wide display settings.
-Set the initial Files layout, tile label, file size, and detail line. Choose
-**Descriptive title** to use a saved title from document metadata, with the
-filename as the fallback. A human correction wins over a suggestion. Opening
-the view reads saved metadata only. **Browse** uses filenames in its folder list
-and the shared labels in Icon view. Local preferences live in
-`state/file-display.json`; PostgreSQL uses the library settings store.
+**Files** and **Document Q&A** are at the top of the Library menu. In **Files**,
+switch between **Flat** for all processed files and **Tree** for their folder
+hierarchy. Expand a folder with its arrow or open it by name. A single
+top-level folder opens one level automatically in list views. The tree reads
+the saved catalog in pages, so a disconnected source can still be browsed.
+Opening an original requires access to the source. Existing `/browse` links
+open Tree. **Scanned files** shows saved inventories when available.
+
+For a one-off question, open a document and choose **Ask about this file**.
+In **Files**, use **Select files** to compare documents from different folders.
+In **Search**, **Ask about these results** uses the distinct files in the
+displayed matches. A folder includes its subfolders. You can also start from
+a Collection, a completed intake run or a scan.
+
+In **Document Q&A**, open **Ask about** to see recent sources, search by name
+or path, or browse folders. Check the path to distinguish copies. Choose
+**Add another file** to keep the current file and compare it with others.
+Reopen the picker to review or change the set. OSII keeps the selected file
+IDs in the library so you can return to the same question without creating
+a Collection. A one-off selection keeps its file membership as the library
+grows. A folder or Collection uses its current members.
+
+Choose **Quick answer** for selected passages or **Examine every file** to
+review all saved text for a question. Preview the workload and approve
+the destination before queuing. Follow the [Q&A workflow](../operations/runbook-development.md)
+to pause and resume, check missing files and inspect cited passages.
+
+**Flat** defaults to thumbnails and **Tree** to a list with sizes and dates.
+Each also offers a compact list. Switching between Flat and Tree keeps your
+display choice for each view. The gear opens library-wide display settings,
+including the default for Flat. **Descriptive title** uses saved
+metadata for tile labels with the filename as a fallback. List views show the
+original filenames. Local preferences live in `state/file-display.json`.
+PostgreSQL uses the library settings store.
 
 Tiles retain visible PDF/image previews. Blank PDF pages and files without an
 image preview use a miniature of saved text, with saved synthesis as a fallback.
 Saved summaries appear on hover or keyboard focus. Preview reads are batched in
 groups of at most 48, returning at most 1,200 text characters and 1,000 synthesis
 characters per file; they do not invoke a processor or model.
-
-The file page's **Split view** shows the original alongside the selected saved
-product. The reading controls keep the selection while switching between layouts.
-Open **OCR Workbench** from the Toolbox to run or compare OCR.
 
 Open **Collection Builder** from **Collections** or the **Toolbox**. From a
 search, choose **Open in Collection Builder** to start with the documents in the

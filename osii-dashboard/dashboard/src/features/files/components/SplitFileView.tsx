@@ -1,12 +1,14 @@
 import { useRef, useState, useId, type ReactNode } from "react";
 import { Box } from "@mui/material";
 
+import type { OcrHit } from "../../../domain/textGrounding";
 import type { ManifestRecord } from "../../../api/types";
 import { FileSourcePanel } from "./FileSourcePanel";
 import { GroundedSegmentEditor } from "./GroundedSegmentEditor";
 
 type SplitFileViewProps = {
   fileId: string;
+  filename?: string;
   readOnly?: boolean;
   textControls?: ReactNode;
   expectedExtractionId?: string;
@@ -15,6 +17,7 @@ type SplitFileViewProps = {
   mime: string | null;
   canonicalText: string;
   segments: ManifestRecord[];
+  hit?: OcrHit;
   activeSegmentId?: string | null;
   page?: number | null;
   onPageChange?: (page: number) => void;
@@ -22,7 +25,7 @@ type SplitFileViewProps = {
 };
 
 export function SplitFileView({
-  fileId,
+  fileId, filename,
   readOnly = false,
   textControls,
   expectedExtractionId,
@@ -31,14 +34,15 @@ export function SplitFileView({
   mime,
   canonicalText,
   segments,
+  hit,
   activeSegmentId = null,
   page = null,
   onPageChange,
   onJumpToSource,
 }: SplitFileViewProps) {
   return (
-    <DocumentSplitPane source={<FileSourcePanel fileId={fileId} mime={mime} page={page}
-      onPageChange={onPageChange} compact segments={segments} />}>
+    <DocumentSplitPane source={<FileSourcePanel fileId={fileId} filename={filename} mime={mime} page={page}
+      onPageChange={onPageChange} compact segments={segments} hit={hit} />}>
       <GroundedSegmentEditor
         readOnly={readOnly}
         controls={textControls}

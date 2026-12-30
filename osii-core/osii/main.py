@@ -8,10 +8,11 @@ from fastapi.responses import FileResponse
 
 from osii.api.collection_synthesis_routes import router as collection_synthesis_router
 from osii.api.catalog_routes import browse_router, router as catalog_router
-from osii.api.chat_routes import router as chat_router
+from osii.api.chat_routes import chat_error, router as chat_router, source_router as chat_source_router
 from osii.api.research_routes import router as research_router
 from osii.api.collections_routes import router as collections_router
-from osii.api.database_routes import create_database_router
+from osii.api.database_routes import create_database_router, local_database
+from osii.api.record_routes import create_record_router
 from osii.api.embedding_routes import router as embedding_router
 from osii.api.enrichment_jobs_routes import router as enrichment_jobs_router
 from osii.api.enrichments_routes import router as enrichments_router, products_router
@@ -26,6 +27,7 @@ from osii.api.osii_read_routes import router as osii_read_router
 from osii.api.osii_routes import router as osii_router
 from osii.api.extractor_routes import router as extractor_routes_router
 from osii.api.extractors import router as extractors_router
+from osii.api.desktop_picker import router as desktop_picker_router
 from osii.api.preview_routes import router as preview_router
 from osii.api.processors_routes import router as processors_router
 from osii.api.processor_admin_routes import router as processor_admin_router
@@ -33,7 +35,7 @@ from osii.api.processor_settings_routes import router as processor_settings_rout
 from osii.api.model_provider_routes import router as model_provider_router
 from osii.api.setup_routes import router as setup_router
 from osii.api.runs_routes import router as runs_router
-from osii.api.scopes_routes import router as scopes_router
+from osii.api.scopes_routes import router as scopes_router, source_router
 from osii.api.search_routes import router as search_router
 from osii.api.topics_routes import router as topics_router
 from osii.api.synthesis_routes import router as synthesis_router
@@ -105,12 +107,16 @@ except CredentialFileError as exc:
 def local_operator() -> None:
     return None
 
+app.include_router(create_record_router(authorize=local_operator))
 app.include_router(create_database_router(
-    lambda request: getattr(request.app.state, "database_explorer", None),
+    local_database,
     authorize=local_operator,
 ))
 app.include_router(browse_router)
+app.include_router(source_router)
+app.include_router(desktop_picker_router)
 app.include_router(quick_intake_router)
+app.include_router(chat_source_router)
 
 app.state.shared_volume_root = Path(
     os.getenv("SHARED_VOLUME_ROOT", "./data_volume/my_data")
@@ -129,8 +135,17 @@ app.state.upload_originals_root = Path(
 ).resolve()
 app.state.upload_originals_root.mkdir(parents=True, exist_ok=True)
 if storage_settings.kind == "sidecar":
+    from osii.api.local_libraries import LibraryRequests, router as libraries_router
+    from osii.api.work_history import router as history_router
+    from osii.domain.scopes.collections import backfill_collection_colors
+    from osii.domain.storage.local_libraries import active_root
+    app.include_router(history_router)
+    app.include_router(libraries_router)
+    app.add_middleware(LibraryRequests)
     configure_job_store(app.state.osii_root)
     ensure_catalog(app.state.osii_root)
+    for root in {app.state.osii_root, active_root(app.state.osii_root)}:
+        backfill_collection_colors(root)
 
 if storage_settings.kind == "postgres":
     from osii.api.postgres_routes import router as postgres_router
@@ -165,7 +180,7 @@ if storage_settings.kind == "postgres":
 
     @app.exception_handler(ValueError)
     async def invalid_operation(request, exc):
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
+        return chat_error(exc, 422, str(exc))
 
     from osii.rag.strategies import StrategyError
     app.add_exception_handler(StrategyError,invalid_operation)
@@ -187,7 +202,7 @@ if storage_settings.kind == "postgres":
     @app.exception_handler(RagGenerationError)
     @app.exception_handler(RagRetrievalError)
     async def model_unavailable(request,exc):
-        return JSONResponse(status_code=502,content={"detail":"The configured model could not complete this operation. Your saved data has not been changed."})
+        return chat_error(exc, 502, "The configured model could not complete this operation. Your saved data has not been changed.")
 
     for configuration_router in (extractor_router, extractors_router, synthesizer_router,
             folder_synthesizer_router, processors_router, processor_admin_router,
@@ -198,6 +213,8 @@ else:
     # All existing filesystem workflows stay on their original routes.
     app.include_router(intake_router)
     app.include_router(runs_router)
+    from osii.api.document_qa import router as document_qa_router
+    app.include_router(document_qa_router)
     app.include_router(osii_router)
     app.include_router(osii_read_router)
     app.include_router(extractor_routes_router)
@@ -249,8 +266,8 @@ async def download_artifact(file_path: str, request: Request):
     if storage_settings.kind == "postgres":
         from osii.api.postgres_routes import artifact_response
         return artifact_response(request, file_path)
-    target = (app.state.osii_root / file_path).resolve()
-    osii_root = app.state.osii_root.resolve()
+    target = (request.app.state.osii_root / file_path).resolve()
+    osii_root = request.app.state.osii_root.resolve()
 
     try:
         target.relative_to(osii_root)

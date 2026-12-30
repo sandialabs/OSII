@@ -1,4 +1,6 @@
 // src/features/folders/pages/FolderPage.tsx
+import { rememberSource } from "../../../components/discovery/sources";
+import { AskSources } from "../../../components/discovery/AskSources";
 import { Alert, Stack, Tab, Tabs, Typography } from "@mui/material";
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -24,6 +26,7 @@ export function FolderPage() {
 
   useEffect(() => {
     if (folder) {
+      rememberSource({ kind: "folder", id: folder.folder_id });
       setFolderScope(folder);
     }
   }, [folder, setFolderScope]);
@@ -43,7 +46,8 @@ export function FolderPage() {
         </Typography>
       </Stack>
 
-      <ScopeFileBrowser
+      <AskSources scope={{ scope_type: "folder", folder_id: folderId }} label="Ask about this folder" />
+      <ScopeFileBrowser key={folderId}
         scope={{ scope_type: "folder", folder_id: folderId }}
         title="Files"
         subtitle={folder?.path || "Folder scope"}

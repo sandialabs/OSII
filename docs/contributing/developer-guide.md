@@ -24,7 +24,10 @@ The main repository boundaries are:
 - The OSII core owns canonical persistence.
 - External processors are replaceable compute services and never receive a
   writable `.osii` mount.
-- Extraction, synthesis, embedding, and enrichment remain separate stages.
+- Preserve the [four processor kinds and five operations](../concepts/architecture.md#processing).
+  Group services by kind, track operations in Queue and label actions from the
+  tool catalog. For example, a wiki enricher performs synthesis and appears
+  under **Create wiki**.
 - Dashboard, REST, chat, and MCP interfaces consume the same logical scopes and
   artifacts.
 - Derived results retain defensible provenance to source text or structure.
@@ -115,9 +118,10 @@ Use unit tests for UI logic and API tests for storage contracts. Use browser
 tests for user-visible workflows that cross those boundaries. The local tests
 run Chromium against the built dashboard and Core API with temporary sidecar
 libraries. The PDF test checks saved text during a disconnect and PDF rendering
-after Retry. The Intake test uses the durable worker to process two locations
-with same-named files and a damaged PDF. It opens each successful file through
-Browse and verifies saved text after a source disconnect. CI uploads a Playwright
+after Retry. Intake tests exercise model-free reading, optional model checks,
+switching roots and processing two subfolders with same-named files and a
+damaged PDF. They open saved files through Browse and verify saved text after
+a source disconnect. CI uploads a Playwright
 trace with browser state and network requests on failure.
 
 From the repository root:

@@ -1,10 +1,10 @@
 # Five operations, from reports to findings
 
-**Design proposal.** Three fictional field reports recommend two precautions.
+Three fictional field reports recommend two precautions.
 Does either recommendation appear at **both agencies**? Select a source in the
 evidence table to trace its contribution from the original passage to the brief.
 
-<div class="osii-map" id="radio-review" role="group" aria-label="Proposed OSII architecture for three radio reports">
+<div class="osii-map" id="radio-review" role="group" aria-label="OSII operations for three radio reports">
   <div class="om-key">
     <span class="om-data">Library data</span>
     <span class="om-product">Saved products</span>
@@ -130,23 +130,16 @@ distinction matters and points back to the reports.
 find “spare batteries” even when the words differ. The counts use all three
 reports in the saved table, independently of which passages a search returns.
 
-## What would change in OSII?
+## Try the analysis
 
-[Processor API v1](../reference/processor-api/index.md) has four kinds.
-An enricher can already calculate a table from a supplied set of documents.
-**Analysis** names a fifth operation in this proposal. It can use the existing
-enricher contract. The diagram shows three design choices and proposed places
-to find the results in the [OSII library](architecture.md).
+In OSII-local, use **Toolbox → Analysis → Compare fields** on a saved table.
+Count **Lessons Learned** and also count distinct **Agency** values.
+[Follow the steps and see the API](../reference/processor-api/analysis.md).
+Each result records the input revision and supporting rows.
 
-- **Reusable field sets.** A library stores the definitions once. Collections
-  can share them while keeping their own values and products.
-- **Versioned inputs.** Analysis reads evidence table v1. Synthesis reads the
-  findings and their supporting evidence. Core supplies each compatible input
-  and records its exact revision. A later correction can flag affected results
-  for review while preserving the originals.
-- **Traceable findings.** A reader can follow a claim in the brief to a count,
-  then to the rows and source passages behind it. If a report omits a field,
-  preserve the missing value and disclose gaps in coverage.
+The diagram illustrates a longer workflow. Reusable field sets, their menu
+locations and automatic handoff of findings to a report are design ideas.
+Today the analysis starts with an existing saved table or extracted text.
 
 This example shows one route through the system. A [synthesizer](synthesis.md)
 can also work directly from document text. A [saved table](tabular-extraction.md)

@@ -1,4 +1,5 @@
 // src/features/files/components/ScopeFileBrowser.tsx
+import { useFileSelection } from "../../../components/discovery/useFileSelection";
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -21,6 +22,7 @@ export function ScopeFileBrowser({
   subtitle,
   emptyMessage,
 }: ScopeFileBrowserProps) {
+  const selection = useFileSelection();
   const navigate = useNavigate();
   const { data, isLoading, isError, error } = useScopeSummaries(scope);
 
@@ -32,6 +34,8 @@ export function ScopeFileBrowser({
   return (
     <FileGrid
       files={files}
+      {...selection.choice}
+      toolbarActions={files.length > 0 && selection.controls}
       title={title}
       subtitle={subtitle}
       emptyMessage={emptyMessage}

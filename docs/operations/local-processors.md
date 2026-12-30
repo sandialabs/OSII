@@ -8,7 +8,7 @@ executable on a bare-metal host.
 | Capability | Stable name | Port | Baseline behavior |
 |---|---|---:|---|
 | Extractor | `local.native-text` | 8092 | Text PDFs, DOCX, PPTX, XLSX, RTF, and common text/data files |
-| OCR extractor | `local.tesseract-page-ocr` | 8080 | Runs ordinary Tesseract on each complete PDF or image page; no OpenCV region detection |
+| OCR extractor | `local.tesseract-page-ocr` | 8080 | One full-page Tesseract pass with word boxes and automatic reading order |
 | Synthesizer | `local.extractive-preview` | 8093 | Model-free cited Markdown assembled from extracted excerpts; not OCR and does not generate new claims |
 | Embedder | `local.hashing` | 8085 | Deterministic normalized 384D token/bigram hashing for shared-wording similarity; lexical, not semantic |
 | Enricher | `local.stats-keywords` | 8094 | Standard table artifact with counts and keywords |
@@ -17,11 +17,35 @@ Each exposes `/health`, `/v1/descriptor`, its `/v1/...` operation, `/docs`,
 `/redoc`, and `/openapi.json`. Source development starts these services
 through `make dev`; hosted deployment configures its processors separately.
 
-The native extractor reads existing source text and cannot OCR a scanned PDF.
-Select `local.tesseract-page-ocr` for those files. It returns one segment per
-page with word bounding boxes. The optional `toolbox.tesseract-opencv`
-processor adds tunable region detection. Core validates and saves the
-results from both processors.
+**Simple intake** and **Intermediate** keep the embedded text on each readable
+PDF page. Tesseract reads pages without text and scans with just a running
+header or footer. Images and entirely scanned PDFs go straight to full-page
+OCR after the type or text check. **Basic** and an explicit native-only
+choice still read embedded text alone.
+
+Check **Data Viewer** for the number of pages OCR supplied. A separate OCR
+version is labeled as an alternate. If the service fails on a mixed PDF,
+Queue marks extraction partial and keeps the native text. Fix the service
+and retry extraction. To update previously indexed PDFs, rerun extraction
+with the default route and embed just the changed files.
+See [page selection and provenance](../reference/processor-api/extraction.md#mixed-pdf-pages).
+
+Under **Processors → Tesseract OCR — full page → Reading order**, choose
+**auto** (default) for English prose columns and ruled tables, or **native**
+to keep Tesseract’s sequence. Save the setting before queuing new work.
+Automatic ordering requires English and page segmentation mode 3. Uncertain
+layouts retain native order. Existing extractions stay available. To compare,
+save a new extraction alongside the previous version.
+
+If OCR reports a missing TSV header, verify that your installation includes
+`configs/tsv`. If you set `TESSDATA_PREFIX`, point it at the full data
+directory including the configs folder. Language weights alone can produce
+plain text without coordinates.
+
+The optional `tesseract-native` module on the `osii-processor-modules` branch
+registers plain Tesseract separately as `local.tesseract-native`. See the
+[extraction contract](../reference/processor-api/extraction.md#ocr-confidence-and-geometry)
+for word positions and fallback reasons.
 
 BM25 is OSII's zero-model search baseline. Hashing adds approximate lexical
 similarity and verifies the vector-index pipeline, but it is not a semantic

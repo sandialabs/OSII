@@ -1,3 +1,5 @@
+import { MoreRows } from "../MoreRows";
+import { libraryKey } from "../../api/librarySession";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -23,17 +25,19 @@ import FolderOutlinedIcon from "@mui/icons-material/FolderOutlined";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import { apiJson } from "../../api/client";
 
-export type PickedFile = {
-  path: string;
-  name: string;
-  size_bytes: number | null;
-  mime?: string | null;
-};
+import { insideLibrary, outsideLibraryMessage, type PickedFile } from "../../domain/fileSelection";
+export type { PickedFile } from "../../domain/fileSelection";
+
+export function rememberLastFolder(path: string) {
+  try { localStorage.setItem(libraryKey("osii:last-folder"), path); }
+  catch { /* Remembering the location is optional. */ }
+}
+
 const recentFolderTreesKey = "osii:folder-trees";
 
 function recentFolderTrees(): string[] {
   try {
-    const paths = JSON.parse(localStorage.getItem(recentFolderTreesKey) || "[]");
+    const paths = JSON.parse(localStorage.getItem(libraryKey(recentFolderTreesKey)) || "[]");
     return Array.isArray(paths) ? paths.filter(path => typeof path === "string") : [];
   } catch {
     return [];
@@ -41,8 +45,9 @@ function recentFolderTrees(): string[] {
 }
 
 export function rememberFolderTree(path: string) {
+  rememberLastFolder(path);
   try {
-    localStorage.setItem(recentFolderTreesKey, JSON.stringify(
+    localStorage.setItem(libraryKey(recentFolderTreesKey), JSON.stringify(
       [path, ...recentFolderTrees().filter(previous => previous !== path)].slice(0, 12),
     ));
   } catch { /* The selection remains available in this session. */ }
@@ -56,6 +61,7 @@ type Page = {
 };
 export function LocationBrowser({
   open,
+  freshStart = false,
   initialPath,
   boundaryPath,
   foldersOnly = false,
@@ -67,6 +73,7 @@ export function LocationBrowser({
   onFiles,
 }: {
   open: boolean;
+  freshStart?: boolean;
   initialPath?: string;
   boundaryPath?: string;
   foldersOnly?: boolean;
@@ -90,7 +97,7 @@ export function LocationBrowser({
     queryKey: ["browse", "roots"],
     queryFn: ({ signal }) =>
       apiJson<{ items: string[] }>("/api/browse/roots", { signal }),
-    enabled: open,
+    enabled: open && !boundaryPath,
   });
   const release = () => {
     pending.current?.abort();
@@ -100,20 +107,10 @@ export function LocationBrowser({
       }).catch(() => {});
     cursor.current = null;
   };
-  const insideBoundary = (path: string) => {
-    const clean = (value: string) => {
-      const path = value.replace(/\\/g, "/").replace(/\/+$/, "");
-      return /^[A-Za-z]:|^\/\//.test(path) ? path.toLowerCase() : path;
-    };
-    return (
-      !boundaryPath ||
-      clean(path) === clean(boundaryPath) ||
-      clean(path).startsWith(`${clean(boundaryPath)}/`)
-    );
-  };
+  const insideBoundary = (path: string) => !boundaryPath || insideLibrary(path, boundaryPath);
   const load = async (path?: string, next?: string) => {
     if (path && !insideBoundary(path)) {
-      setError("Choose another location using Add location.");
+      setError(outsideLibraryMessage);
       return;
     }
     if (!next) {
@@ -134,7 +131,14 @@ export function LocationBrowser({
       });
       if (controller.signal.aborted) return;
       cursor.current = result.cursor;
-      setPage(result);
+      if (!insideBoundary(result.current_path)) {
+        release();
+        setBusy(false);
+        setError(outsideLibraryMessage);
+        return;
+      }
+      const entries = [...result.entries].sort((a, b) => Number(b.type === "folder") - Number(a.type === "folder"));
+      setPage(previous => ({ ...result, entries: next && previous ? [...previous.entries, ...entries] : entries }));
       if (!next) setShowLocations(false);
       if (!addressEdited.current) setAddress(result.current_path);
     } catch (e) {
@@ -147,7 +151,8 @@ export function LocationBrowser({
   useEffect(() => {
     if (open) {
       setFiles(selected);
-      const last = initialPath || (!boundaryPath ? localStorage.getItem("osii:last-folder") : null);
+      const previous = localStorage.getItem(libraryKey("osii:last-folder"));
+      const last = freshStart ? null : previous && insideBoundary(previous) ? previous : initialPath;
       setAddress(last ?? "");
       setPage(null);
       // Give users another way in immediately, even if the last location is slow.
@@ -157,7 +162,7 @@ export function LocationBrowser({
     return release;
   }, [open]);
   const total = files.reduce((sum, file) => sum + (file.size_bytes ?? 0), 0);
-  const locations = [...new Set([...(boundaryPath ? [] : recentFolderTrees()), ...(roots.data?.items ?? [])])].filter(insideBoundary);
+  const locations = [...new Set([...(boundaryPath ? [boundaryPath] : roots.data?.items ?? []), ...recentFolderTrees()])].filter(insideBoundary);
   const toggle = (file: PickedFile) =>
     setFiles((current) =>
       current.some((item) => item.path === file.path)
@@ -167,7 +172,7 @@ export function LocationBrowser({
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>
-        {folderTree ? "Add a folder tree" : foldersOnly ? "Choose a location" : singleFile ? "Select a file" : "Select files"}
+        {folderTree ? boundaryPath ? "Choose subfolder" : "Add a folder tree" : foldersOnly ? "Choose a location" : singleFile ? "Select a file" : "Select files"}
       </DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ pt: 1 }}>
@@ -252,10 +257,11 @@ export function LocationBrowser({
           >
             {page?.entries
               .filter((entry) => !foldersOnly || entry.type === "folder")
-              .sort((a, b) => Number(b.type === "folder") - Number(a.type === "folder"))
               .map((entry) => (
                 <ListItem key={entry.path} disablePadding divider>
                   <ListItemButton
+                    sx={{ display: "grid", gridTemplateColumns: "24px minmax(0, 1fr)", alignItems: "center",
+                      columnGap: 1.5, minHeight: 44, px: 1.5, py: .75, "& .MuiListItemText-root": { my: 0 } }}
                     selected={files.some((file) => file.path === entry.path)}
                     disabled={
                       !["folder", "file"].includes(entry.type) ||
@@ -270,10 +276,10 @@ export function LocationBrowser({
                     }
                   >
                     {entry.type === "folder" ? (
-                      <FolderOutlinedIcon sx={{ mr: 1 }} />
+                      <FolderOutlinedIcon color="secondary" />
                     ) : (
                       <Checkbox
-                        tabIndex={-1}
+                        sx={{ p: 0 }} tabIndex={-1}
                         checked={files.some((file) => file.path === entry.path)}
                       />
                     )}
@@ -291,6 +297,8 @@ export function LocationBrowser({
                   </ListItemButton>
                 </ListItem>
               ))}
+            {page.cursor && <li><MoreRows cursor={page.entries.length} busy={busy} failed={!!error}
+              load={() => void load(undefined, page.cursor!)}>Next page</MoreRows></li>}
           </List>}
           {!foldersOnly && !singleFile && page && (
             <Stack direction="row" spacing={1}>
@@ -327,14 +335,6 @@ export function LocationBrowser({
               </Button>
             </Stack>
           )}
-          {page?.cursor && (
-            <Button
-              disabled={busy}
-              onClick={() => void load(undefined, page.cursor!)}
-            >
-              Next page
-            </Button>
-          )}
           {page && !page.entries.length && !page.cursor && (
             <Typography color="text.secondary">No more entries.</Typography>
           )}
@@ -357,7 +357,7 @@ export function LocationBrowser({
           <Button
             variant="contained"
             disabled={!page || busy || Boolean(error)}
-            onClick={() => { if (page) { localStorage.setItem("osii:last-folder", page.current_path); onFolder?.(page.current_path); } }}
+            onClick={() => { if (page) onFolder?.(page.current_path); }}
           >
             {folderTree ? "Use folder and subfolders" : "Use this location"}
           </Button>
@@ -367,7 +367,7 @@ export function LocationBrowser({
             disabled={
               !files.length || files.length > 10000 || total > 1024 ** 3 || busy
             }
-            onClick={() => { if (page) localStorage.setItem("osii:last-folder", page.current_path); onFiles?.(files); }}
+            onClick={() => { if (page) rememberLastFolder(page.current_path); onFiles?.(files); }}
           >
             Use {files.length} {files.length === 1 ? "file" : "files"}
           </Button>

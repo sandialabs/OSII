@@ -5,6 +5,7 @@ from pathlib import Path
 import stat
 import tomllib
 
+from osii.domain.file_visibility import EXCLUDED_MESSAGE, excluded_source, managed_roots, system_file
 from osii.domain.processing.intake import excluded, match_any
 from osii.domain.storage.ids import compute_file_id
 from osii.domain.read.catalog import load_files_catalog
@@ -29,25 +30,32 @@ def scan_source_files(
     include_patterns: list[str],
     exclude_patterns: list[str],
     show_hidden: bool = False,
+    managed: tuple[Path, ...] = (),
 ) -> list[Path]:
     # A partial scan must never be interpreted as deleted source documents.
     # pathlib globbing and the intake preview can silently skip unreadable paths.
     def fail_scan(error: OSError) -> None:
         raise error
 
+    if excluded_source(data_root.resolve(), managed):
+        raise ValueError(EXCLUDED_MESSAGE)
     files: list[Path] = []
     for directory, subdirectories, filenames in os.walk(data_root, onerror=fail_scan):
-        if not show_hidden:
-            subdirectories[:] = [name for name in subdirectories if not name.startswith(".")]
+        subdirectories[:] = [
+            name for name in subdirectories
+            if (show_hidden or not name.startswith(".")) and not system_file(name)
+            and Path(directory) / name not in managed
+        ]
         for name in filenames:
-            if not show_hidden and name.startswith("."):
+            if system_file(name) or (not show_hidden and name.startswith(".")):
                 continue
             path = Path(directory) / name
             relative = path.relative_to(data_root).as_posix()
             if not match_any(relative, include_patterns) or excluded(relative, exclude_patterns):
                 continue
-            if stat.S_ISREG(path.stat().st_mode):
-                files.append(path.resolve())
+            resolved = path.resolve()
+            if not excluded_source(resolved, managed) and stat.S_ISREG(path.stat().st_mode):
+                files.append(resolved)
     return sorted(files)
 
 
@@ -68,6 +76,7 @@ def reconcile_osii_with_source(
         include_patterns=include_patterns,
         exclude_patterns=exclude_patterns,
         show_hidden=show_hidden,
+        managed=managed_roots(osii_root),
     )
 
     relative_root = (relpath_root or data_root).resolve()

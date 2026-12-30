@@ -1,3 +1,4 @@
+import { usePageWindow } from "../../../hooks/usePageWindow";
 import { MathpixText } from "../../../components/text/MathpixText";
 // src/features/files/components/GroundedSegmentEditor.tsx
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -129,6 +130,17 @@ export function GroundedSegmentEditor({
   const [rendered, setRendered] = useState(true);
   const [segmentPage, setSegmentPage] = useState(0);
   const segmentPageSize = 20;
+  const segmentStart = segmentPage * segmentPageSize;
+  const segmentChunk = (start: number) => ({
+    rows: draftSegments.slice(start, start + segmentPageSize),
+    next: start + segmentPageSize < draftSegments.length ? start + segmentPageSize : null,
+  });
+  const segmentWindow = usePageWindow({
+    queryKey: ["segments", fileId, expectedExtractionId, showEdits, draftSegments.length], start: segmentStart,
+    initial: segmentChunk(segmentStart),
+    previous: offset => offset > 0 ? offset - segmentPageSize : null,
+    load: async offset => segmentChunk(offset),
+  });
   const [isEditing, setIsEditing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -185,10 +197,14 @@ export function GroundedSegmentEditor({
 
   useEffect(() => {
     const targetId = activeSearchSegmentId || activeSegmentId;
-    if (!targetId) return;
+    if (!targetId || isEditing) return;
 
     const targetIndex = draftSegments.findIndex(segment => segment.id === targetId);
-    if (targetIndex >= 0 && Math.floor(targetIndex / segmentPageSize) !== segmentPage) { setSegmentPage(Math.floor(targetIndex / segmentPageSize)); return; }
+    if (targetIndex >= 0 && !segmentRefs.current[targetId]) {
+      segmentWindow.reset();
+      setSegmentPage(Math.floor(targetIndex / segmentPageSize));
+      return;
+    }
     const node = segmentRefs.current[targetId];
     if (node) {
       node.scrollIntoView({
@@ -427,10 +443,9 @@ export function GroundedSegmentEditor({
         </Alert>
       ) : null}
 
-      {draftSegments.length > segmentPageSize ? <Stack direction="row" spacing={1} alignItems="center"><Button disabled={segmentPage === 0} onClick={() => setSegmentPage(value => value - 1)}>Previous segments</Button><Typography variant="caption">{segmentPage * segmentPageSize + 1}–{Math.min(draftSegments.length, (segmentPage + 1) * segmentPageSize)} of {draftSegments.length}</Typography><Button disabled={(segmentPage + 1) * segmentPageSize >= draftSegments.length} onClick={() => setSegmentPage(value => value + 1)}>Next segments</Button></Stack> : null}
       <Card sx={{ minWidth: 0 }}>
         <CardContent sx={{ p: 0 }}>
-          <Box
+          <Box {...segmentWindow.scroll}
             sx={{
               height,
               overflowY: "auto",
@@ -445,14 +460,14 @@ export function GroundedSegmentEditor({
                   No grounded text segments are available for this file.
                 </Typography>
               ) : (
-                draftSegments.slice(segmentPage * segmentPageSize, (segmentPage + 1) * segmentPageSize).map((segment) => {
+                segmentWindow.pages.flatMap(chunk => segmentChunk(chunk.offset).rows.map((segment) => {
                   const isExternallyActive = activeSegmentId === segment.id;
                   const isSearchActive = activeSearchSegmentId === segment.id;
                   const isActive = isExternallyActive || isSearchActive;
 
                   return (
                     <Box
-                      key={segment.id}
+                      key={segment.id} data-page={chunk.offset}
                       ref={(node) => {
                         segmentRefs.current[segment.id] = node as HTMLElement | null;
                       }}
@@ -544,7 +559,7 @@ export function GroundedSegmentEditor({
                       </Stack>
                     </Box>
                   );
-                })
+                }))
               )}
             </Stack>
           </Box>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from osii.domain.scopes.membership import _folder_scope_match, source_namespace
 from osii.domain.scopes.collections import list_collection_documents
 from osii.domain.read.catalog import load_folders_catalog
 from osii.domain.scopes.scopes import (
@@ -42,6 +43,10 @@ def build_scope_filters(osii_root: Path, scope: dict | None) -> dict:
     scope_type = normalize_scope_type(scope.get("scope_type") or scope.get("type") or SCOPE_ROOT)
 
     if scope_type == SCOPE_ROOT:
+        if "selection" in scope:
+            from osii.domain.scopes.sources import selection_ids
+            return {"scope_type": "selection", "folder_relpath": None, "object_file_id": None,
+                    "collection_members": set(selection_ids(osii_root, scope["selection"]))}
         return {
             "scope_type": SCOPE_ROOT,
             "folder_relpath": None,
@@ -64,6 +69,7 @@ def build_scope_filters(osii_root: Path, scope: dict | None) -> dict:
         return {
             "scope_type": SCOPE_FOLDER,
             "folder_relpath": path,
+            "source_namespace": source_namespace(osii_root),
             "collection_members": set() if path is None else None,
             "object_file_id": None,
         }
@@ -94,7 +100,8 @@ def file_matches_scope(
     if object_file_id is not None and file_id != object_file_id:
         return False
 
-    if folder_relpath is not None and not folder_scope_match(source_relpath, folder_relpath):
+    if folder_relpath is not None and not _folder_scope_match(
+            source_relpath, folder_relpath, scope_filters.get("source_namespace", "")):
         return False
 
     if collection_members is not None and file_id not in collection_members:

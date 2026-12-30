@@ -1,7 +1,8 @@
 # OSII documentation
 
-OSII turns documents and datasets into a searchable library. You can trace
-the results back to the original files, which stay unchanged.
+OSII turns documents and datasets into a library you can browse, search,
+enrich, and ask questions about. Originals stay unchanged, and results retain
+links to their evidence.
 
 <div class="om-intro" markdown="1">
 <div markdown="1">
@@ -71,15 +72,21 @@ Select a report to see which findings it supports.
 Choose any of the three paths after extraction. You can read the text and
 search by keyword without running any of them.
 
-See [how Core connects the library and its processors](concepts/architecture.md).
+Explore [how OSII works today](concepts/architecture.md) or
+[trace three field reports through five operations](concepts/five-operations.md).
+
+Use [Analysis](reference/processor-api/analysis.md) to compare saved evidence and count recurring values.
 
 ## Get started
 
 1. [Start OSII](operations/runbook-development.md).
-2. Open **Setup** to check document readers and connect any models you want to use.
-3. In **Intake**, select files, choose processing, test the selected endpoints,
-   and queue the work. Choose text-only processing to work without a model.
-4. Browse **Files**, search the library, or group documents in **Collections**.
+2. Under **Add & Process**, open **Intake & Setup**. Check the current library
+   and its root folder. Choose **Change library** for a different folder or drive.
+3. In **Simple**, choose **Review library files** or **Choose files or folder**.
+   Connect one model for **Chat & writing** or **AI-powered search**, or clear
+   **Use models** to read text without a model. Choose **Process**.
+4. Follow progress in **Queue**. Use **Services** to check a reader or model.
+5. Browse **Files**, search the library, or group documents in **Collections**.
 
 Use the [single-file tutorial](tutorials/single-file.md) for a small CLI example.
 The [Python notebooks](tutorials/python-demonstrations.md) are a separate optional
@@ -95,7 +102,7 @@ download.
 | Generate a cited wiki | [Wiki tutorial](tutorials/llm-wiki.md) |
 | Add a processor | [Extend OSII](extending/index.md) |
 | Add a dashboard workflow | [Frontend extensions](extending/frontend-tools.md) |
-| Inspect PostgreSQL library records | [Read-only database explorer](reference/database-query.md) |
+| Inspect library rows and related records | [Data Viewer and SQL explorer](reference/database-query.md) |
 | Call Core from another application | [REST API](reference/api/index.md) |
 | Contribute a change | [Contributor guide](contributing/developer-guide.md) |
 

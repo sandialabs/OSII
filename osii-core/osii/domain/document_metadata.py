@@ -1,11 +1,16 @@
 """Display adapters for derived document metadata, shared across applications."""
 
+import re
 from pathlib import Path
 
 from osii.processor_sdk.document_metadata import DocumentMetadata
 
 METADATA_ENRICHER = "core.document-metadata"
 _AI_METHODS = {"text_llm", "vision_llm", "model_generated"}
+
+
+def generated_metadata_product(product: dict | None) -> bool:
+    return ((product or {}).get("document_metadata") or {}).get("method") in _AI_METHODS
 
 
 def document_labels(document: dict) -> dict:
@@ -24,6 +29,13 @@ def document_labels(document: dict) -> dict:
     }
 
 
+def _prompt_title(value: str | None) -> bool:
+    return bool(value and re.search(
+        r"\b(?:(?:osii )?document metadata extraction|grounded mathpix(?: markdown)? synthesis)\s*[.:]?$",
+        value, re.IGNORECASE,
+    ))
+
+
 def synthesis_labels(metadata: dict) -> dict:
     labels = {
         key: metadata[key]
@@ -33,6 +45,12 @@ def synthesis_labels(metadata: dict) -> dict:
     if metadata.get("document_metadata"):
         try:
             record = DocumentMetadata.model_validate(metadata["document_metadata"])
+            if record.method in _AI_METHODS:
+                for name in ("descriptive_title", "title"):
+                    field = getattr(record, name)
+                    if _prompt_title(field.value) and field.value not in (field.evidence or ""):
+                        # Keep the saved suggestion intact for provenance.
+                        setattr(record, name, type(field)())
             labels.update(
                 document_metadata=record.model_dump(mode="json"),
                 document_title=record.descriptive_title.value or record.title.value,
@@ -40,6 +58,9 @@ def synthesis_labels(metadata: dict) -> dict:
             )
         except ValueError:
             pass
+    if "document_metadata" not in labels and labels.get("title_method") in _AI_METHODS:
+        if _prompt_title(labels.get("document_title")):
+            labels.pop("document_title", None)
     return labels
 
 
@@ -59,6 +80,14 @@ METADATA_FIELDS = (
     "agency",
     "document_type",
 )
+
+
+def metadata_model(labels: dict, field: str) -> str | None:
+    """A composite record can contain older suggestions from several processors."""
+    saved = (labels.get("metadata_sources") or {}).get(field)
+    if isinstance(saved, dict):
+        return saved.get("model")
+    return labels.get("metadata_model") or (labels.get("document_metadata") or {}).get("model")
 
 
 def metadata_source(labels: dict, field: str) -> tuple[str, str | None]:
@@ -103,6 +132,10 @@ def manual_metadata_product(values: dict, current: dict) -> dict:
             kind, processor = metadata_source(current, field)
             if kind != "edited":
                 sources[field] = {"kind": kind, "processor": processor}
+                if model := metadata_model(current, field):
+                    sources[field]["model"] = model
+                # Keep the quote when editing an unrelated field.
+                record[field].update({key: previous[field].get(key) for key in ("evidence", "qualifier")})
     if sources:
         data["metadata_sources"] = sources
     return data

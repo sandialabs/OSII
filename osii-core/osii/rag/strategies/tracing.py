@@ -42,10 +42,12 @@ class AgentTrace:
     @staticmethod
     def evidence(row: dict) -> dict:
         keys = ("id", "chunk_id", "file_id", "filename", "source_relpath", "score", "match_type",
-                "representation", "char_start", "char_end", "source_origin", "rank", "reason")
+                "representation", "char_start", "char_end", "source_origin", "rank", "reason",
+                "page", "segment_id")
         value = {key: deepcopy(row[key]) for key in keys if key in row}
-        if isinstance(row.get("text"), str):
-            value.update(text=row["text"][:4000], text_characters=len(row["text"]), text_truncated=len(row["text"]) > 4000)
+        preview = row.get("text") or row.get("snippet")
+        if isinstance(preview, str):
+            value.update(text=preview[:4000], text_characters=len(preview), text_truncated=len(preview) > 4000)
         return value
 
     @contextmanager

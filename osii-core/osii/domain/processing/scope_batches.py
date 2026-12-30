@@ -27,6 +27,20 @@ class BatchLimits:
             )
 
 
+def method_limits(descriptor: dict, config: dict) -> BatchLimits:
+    """Respect processor limits before freezing any inputs in either storage adapter."""
+    fields = (descriptor.get("config_schema") or {}).get("properties") or {}
+    caps = descriptor.get("capabilities") or {}
+    characters = BATCH_CHARACTERS
+    for key in ("max_input_chars", "window_chars"):
+        value = config.get(key, fields.get(key, {}).get("default"))
+        if value is not None:
+            if type(value) is not int:
+                raise ValueError(f"Use an integer for {key}")
+            characters = min(characters, value)
+    return BatchLimits(characters=characters, documents=caps.get("max_batch_documents") or BATCH_DOCUMENTS)
+
+
 def text_windows(document: dict, limit: int) -> Iterator[dict]:
     """Retain every character once, preferring natural boundaries near the end."""
     text = document["text"]
@@ -82,7 +96,7 @@ def input_batches(
 
 def coverage(documents: list[dict]) -> list[dict]:
     return [
-        {key: value for key, value in row.items() if key not in {"text", "native_text"}}
+        {key: value for key, value in row.items() if key not in {"text", "native_text", "pages"}}
         for row in documents
     ]
 
@@ -111,6 +125,8 @@ def request_scope(scope: dict, documents: list[dict], *, phase="map", batch_id=0
                     "full_characters": row.get("full_chars", len(row["text"])),
                     "extraction_id": row.get("extraction_id"),
                     "source_relpath": row.get("source_relpath"),
+                    **({"page_breaks": [a - row["char_start"] for a, _, _ in row["pages"]
+                                        if a > row["char_start"]]} if row.get("pages") else {}),
                 },
             )
             for row in documents

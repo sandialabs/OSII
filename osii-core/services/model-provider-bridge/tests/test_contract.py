@@ -3,9 +3,31 @@ import pytest
 import requests
 
 from app.main import CLIENTS, app
-from osii.configuration import save_models_config
+from osii.configuration import save_models_config, save_tools_config
 from osii.model_gateway_tokens import issue_model_gateway_token
 from tests.fake_openai_server import app as fake_openai_app
+
+
+def test_processor_override_uses_its_own_endpoint_model_and_key(monkeypatch, tmp_path):
+    from app.main import _model
+
+    monkeypatch.setenv("OSII_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OSII_ENV_FILE", str(tmp_path / "config" / "secrets.env"))
+    monkeypatch.setenv("TEST_CUSTOM_KEY", "custom-key")
+    shared = {"type": "openai-compatible", "base_url": "https://default.test/v1",
+              "model": "shared", "capabilities": ["chat", "synthesis"]}
+    custom = {**shared, "model": "custom", "base_url": "https://custom.test/v1", "api_key_env": "TEST_CUSTOM_KEY"}
+    save_models_config({"version": 1, "defaults": {"chat": "a", "synthesis": "a"},
+                        "models": {"a": shared, "b": custom}})
+    save_tools_config({"version": 1, "processor_models": {"openai.synthesizer": {"synthesis": "b"}}})
+    client = CLIENTS["openai"]
+    assert _model("openai", "synthesis") == "custom"
+    assert client.configured_base_url("synthesis") == custom["base_url"]
+    assert client.headers(capability="synthesis")["Authorization"] == "Bearer custom-key"
+    assert _model("openai", "chat") == "shared"
+    assert client.configured_base_url("chat") == shared["base_url"]
+    save_tools_config({"version": 1, "processor_models": {}})
+    assert _model("openai", "synthesis") == "shared"
 
 
 def test_named_connection_does_not_inherit_another_providers_key(monkeypatch, tmp_path):
@@ -639,6 +661,7 @@ def test_independent_metadata_tool_uses_selected_gateway_and_returns_suggestions
         calls.append((url, kwargs))
         return Response()
     monkeypatch.setattr("app.main.requests.post", post)
+    monkeypatch.setattr("app.main.model_connection", lambda alias: {"type": "ollama-local"})
     response = TestClient(app).post("/metadata/v1/enrich", json={"request_id": "metadata", "scope": {"scope_type": "object", "scope_id": "document", "documents": [{"file_id": "document", "filename": "opaque.pdf", "text": "Thermal calibration improved."}]}, "model_context": {"gateway_url": "http://gateway.test/v1", "token": "job-grant", "bindings": {"chat": "chosen"}}})
     assert response.status_code == 200, response.text
     artifact = response.json()["artifacts"][0]
@@ -648,6 +671,9 @@ def test_independent_metadata_tool_uses_selected_gateway_and_returns_suggestions
     assert next(row for row in artifact["standard_data"]["rows"] if row["field"] == "title")["evidence"] == "Thermal calibration"
     assert calls[0][0] == "http://gateway.test/v1/chat/completions"
     assert calls[0][1]["json"]["model"] == "chosen"
+    structured = calls[0][1]["json"]["response_format"]
+    assert structured["type"] == "json_schema"
+    assert "title" in structured["json_schema"]["schema"]["required"]
 
 
 def test_local_saved_key_rotation_reaches_generation_headers(monkeypatch, tmp_path):
@@ -724,3 +750,58 @@ def test_ollama_discards_suspected_clipped_success(monkeypatch, route):
     assert "appears to have truncated the input" in result.text
     assert "Tail only" not in result.text
     assert len(calls) == 1
+
+
+def test_advanced_settings_and_quota_are_shared_between_chat_and_processor_gateway(monkeypatch):
+    monkeypatch.setenv("OSII_MODEL_GATEWAY_SECRET", "test-gateway-secret")
+    save_models_config({
+        "version": 1,
+        "models": {"writer": {
+            "type": "openai-compatible", "base_url": "https://models.example.test/v1",
+            "model": "fixture-chat", "capabilities": ["chat", "synthesis"],
+            "advanced": {
+                "limits": {"requests_per_minute": 1, "wait_seconds": 0},
+                "chat": {"reasoning_effort": "low", "token_parameter": "max_completion_tokens"},
+            },
+        }},
+        "defaults": {"chat": "writer", "synthesis": "writer"},
+    })
+    calls = []
+
+    def send(method, url, **kwargs):
+        calls.append(kwargs)
+        response = requests.Response()
+        response.status_code = 200
+        response.json = lambda: {"choices": [{"message": {"content": "OK"}}]}
+        return response
+
+    monkeypatch.setattr(requests, "request", send)
+    token = issue_model_gateway_token(tool_id="wiki", job_id="controlled", bindings={"chat": "writer"})
+    client = TestClient(app)
+    messages = [{"role": "user", "content": "Reply OK"}]
+    chat = client.post("/openai/v1/chat/completions", json={"messages": messages, "max_tokens": 100})
+    assert chat.status_code == 200, chat.text
+    assert calls[0]["json"] == {
+        "model": "fixture-chat", "messages": messages, "max_completion_tokens": 100,
+        "reasoning_effort": "low",
+    }
+    gateway = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {token}"},
+                          json={"model": "writer", "messages": messages})
+    assert gateway.status_code == 429, gateway.text
+    assert "per-minute rate limit" in gateway.json()["detail"]
+    assert gateway.headers["x-should-retry"] == "false"
+    assert len(calls) == 1
+
+
+def test_gateway_destination_binding_rejects_changed_ollama_host(monkeypatch):
+    from fastapi import HTTPException
+    from app.main import _bound_connection
+    from osii.model_gateway_tokens import connection_fingerprint
+    conn = {"type": "ollama-local", "base_url": "http://localhost:11434", "capabilities": ["chat"]}
+    monkeypatch.setattr("app.main.model_connection", lambda alias: conn)
+    claims = {"bindings": {"chat": "chosen"}, "bind_destination": True,
+              "connection_fingerprints": {"chat": connection_fingerprint(conn)}}
+    monkeypatch.setenv("OLLAMA_BASE_URL", "https://models.example.org")
+    with pytest.raises(HTTPException) as error:
+        _bound_connection(claims, "chat", "chosen")
+    assert error.value.status_code == 409

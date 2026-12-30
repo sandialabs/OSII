@@ -30,10 +30,14 @@ def progress_report(receipt):
     }
 
 
-def run_with_embedding_progress(run):
+def run_with_embedding_progress(run, *, conn=None):
     if run.get("status") not in {"running", "pausing", "cancelling"}:
         return run
-    receipt = intake_embedding_receipt(run["id"])
+    if conn is None:
+        receipt = intake_embedding_receipt(run["id"])
+    else:
+        from osii.domain.storage.run_records import read_embeddings
+        receipt = read_embeddings(conn, run["id"])
     if receipt is None:
         return run
     progress = progress_report(receipt)
@@ -58,6 +62,7 @@ class IntakeEmbeddings:
             "running": [], "embedded_chunks": 0, "reused_chunks": 0,
         }
         self.receipt["running"] = []
+        self.receipt["completed"] = set(self.receipt["completed"])
         self.ready = Queue()
         self.submitted = set()
 
@@ -71,8 +76,8 @@ class IntakeEmbeddings:
     def stopped(self):
         return intake_embedding_should_stop(self.job)
 
-    def save(self):
-        save_intake_embedding_receipt(self.run_id, self.receipt, self.job)
+    def save(self, pending):
+        save_intake_embedding_receipt(self.run_id, self.receipt, self.job, changed=pending)
 
     def __enter__(self):
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="intake-index")
@@ -102,7 +107,7 @@ class IntakeEmbeddings:
                     break
                 batch.append(file_id)
             revisions = self.receipt.setdefault("revisions", {})
-            completed = set(self.receipt["completed"])
+            completed = self.receipt["completed"]
             failures = self.receipt["failures"]
             pending = []
             for file_id, revision in dict(batch).items():
@@ -117,7 +122,7 @@ class IntakeEmbeddings:
 
     def _embed(self, pending, completed, failures):
         self.receipt["running"] = pending
-        self.save()
+        self.save(pending)
         for file_id in pending:
             failures.pop(file_id, None)
         payload = self.payload
@@ -141,9 +146,8 @@ class IntakeEmbeddings:
             report = {"failures": {file_id: redact(str(exc)) for file_id in pending}}
         self.receipt["identity"] = report.get("identity") or self.receipt["identity"]
         completed.update(report.get("completed_file_ids", []))
-        self.receipt["completed"] = sorted(completed)
         self.receipt["running"] = []
         failures.update({file_id: redact(error) for file_id, error in report["failures"].items()})
         for key in ("embedded_chunks", "reused_chunks"):
             self.receipt[key] += report.get(key, 0)
-        self.save()
+        self.save(pending)

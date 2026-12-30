@@ -30,3 +30,12 @@ command = [
     "enricher",
 ]
 port = 8098
+
+[[processors]]
+id = "structured-evidence"
+processor_id = "toolchest.structured-evidence"
+kind = "enricher"
+display_name = "Structured evidence"
+description = "Find people by role, recurring phrases and labeled fields in saved text."
+command = ["run.py", "evidence"]
+port = 8115

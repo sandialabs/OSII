@@ -4,6 +4,7 @@ import {
   Button,
   Checkbox,
   FormControlLabel,
+  IconButton,
   MenuItem,
   Stack,
   TextField,
@@ -12,6 +13,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { Add, Remove } from "@mui/icons-material";
 import { usePdfThumbnail } from "../../../hooks/usePdfThumbnail";
 import { getObjectSourceUrl } from "../../../api/source";
 import {
@@ -23,6 +25,7 @@ import {
 import {
   circleMembers,
   detailPointIds,
+  labelSides,
   nearestPoint,
   mapPositions,
   type Position,
@@ -61,6 +64,17 @@ export function EmbeddingMap({
   const [labelField, setLabelField] = useState<LabelField>("auto");
   const drag = useRef<Drag | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const [fontSize, setFontSize] = useState(16);
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    // Keep labels readable as the 800-unit map shrinks to fit the panel.
+    const observer = new ResizeObserver(([entry]) => {
+      setFontSize(Math.max(14, Math.min(30, Math.round(12 * 800 / entry.contentRect.width))));
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [hovered, setHovered] = useState<string | null>(null);
   const positions = useMemo(() => mapPositions(points, view), [points, view]);
   const details = useMemo(() => {
@@ -72,6 +86,23 @@ export function EmbeddingMap({
     if (hovered) ids.add(hovered);
     return points.filter((point) => ids.has(point.file_id));
   }, [points, positions, display, thumbnailSize, selectedId, hovered]);
+  const measure = useMemo(() => document.createElement("canvas").getContext("2d"), []);
+  const labels = useMemo(() => {
+    const ctx = measure;
+    if (ctx) ctx.font = `${fontSize}px Arial`;
+    const text = new Map<string, string>();
+    const marks = details.map(point => {
+      const id = point.file_id;
+      const label = topicLabel(point, display, labelField);
+      const limit = Math.floor((id === selectedId ? 420 : 320) / fontSize);
+      const short = label.length > limit ? label.slice(0, limit) + "…" : label;
+      text.set(id, short);
+      const width = (ctx?.measureText(short).width ?? short.length * fontSize * 0.6) + 5;
+      return { id, ...positions.get(id)!, width };
+    });
+    const sides = labelSides(marks, selectedId, fontSize, display === "thumbnails" ? thumbnailSize : 0);
+    return { text, sides };
+  }, [details, positions, display, labelField, selectedId, thumbnailSize, fontSize, measure]);
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
@@ -134,34 +165,18 @@ export function EmbeddingMap({
     const ids = circleMembers(positions, center, r);
     setCircle({ ...center, radius: r });
     setPreview(new Set(ids));
-    onPreview?.(ids);
+    // Dragging highlights dots only. Populate the file list once the circle is complete.
+    if (tool === "nearby") onPreview?.(ids);
     return ids;
   };
   return (
-    <Stack spacing={1}>
-      <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-        <Button size="small" onClick={() => zoom(1.4)} aria-label="Zoom in">
-          +
-        </Button>
-        <Button
-          size="small"
-          onClick={() => zoom(1 / 1.4)}
-          aria-label="Zoom out"
-        >
-          −
-        </Button>
-        <Button
-          size="small"
-          onClick={() => {
-            resetPreview();
-            setView({ x: 0, y: 0, zoom: 1 });
-          }}
-        >
-          Reset view
-        </Button>
+    <Stack spacing={0.75} sx={{ minWidth: 0 }}>
+      <Stack direction="row" gap={0.75} alignItems="center" flexWrap="wrap"
+        sx={{ "& button": { textTransform: "none", fontWeight: 600 }, "& .MuiToggleButton-root": { py: 0.6 } }}>
         <ToggleButtonGroup
           size="small"
           exclusive
+          color="secondary"
           value={tool}
           aria-label="Map interaction"
           onChange={(_, value) => {
@@ -172,46 +187,50 @@ export function EmbeddingMap({
           }}
         >
           <ToggleButton value="pan">Pan</ToggleButton>
-          {onSelection && (
-            <ToggleButton value="circle">Circle select</ToggleButton>
-          )}
+          {onSelection && <ToggleButton value="circle">Circle select</ToggleButton>}
           <ToggleButton value="nearby">Preview nearby</ToggleButton>
         </ToggleButtonGroup>
-      </Stack>
-      <Typography variant="caption">
-        {tool === "circle"
-          ? "Drag a circle to select documents. Shift adds; Alt removes. Escape cancels a drawing."
-          : tool === "nearby"
-            ? "Click a document to preview its nearby map neighborhood, then review the documents below."
-            : "Drag empty space to pan. Select a document to inspect it; Shift-click adds it to the collection selection."}
-      </Typography>
-      <ToggleButtonGroup
-        value={display}
-        exclusive
-        size="small"
-        aria-label="Map document display"
-        onChange={(_, value: TopicDisplay | null) => {
-          if (value) {
+        <TextField
+          select size="small" value={display}
+          SelectProps={{ inputProps: { "aria-label": "Map document display" } }}
+          sx={{ minWidth: 128, "& .MuiSelect-select": { py: 0.75, fontSize: 14 } }}
+          onChange={(event) => {
+            const value = event.target.value as TopicDisplay;
             setDisplay(value);
             try {
               localStorage.setItem("osii-topic-display", value);
             } catch {
               /* Optional preference. */
             }
-          }
-        }}
-      >
-        <ToggleButton value="filenames">Filenames</ToggleButton>
-        <ToggleButton value="titles">Suggested titles</ToggleButton>
-        <ToggleButton value="thumbnails">Thumbnails</ToggleButton>
-      </ToggleButtonGroup>
-      {display === "thumbnails" && (
-        <Typography variant="caption">
-          Every mapped document appears as a dot. Representative thumbnails load
-          two at a time and are cached. Zoom and pan to reveal more previews, or
-          circle a group to review its individual files below.
-        </Typography>
-      )}
+          }}
+        >
+          <MenuItem value="titles">Titles</MenuItem>
+          <MenuItem value="filenames">Filenames</MenuItem>
+          <MenuItem value="thumbnails">Thumbnails</MenuItem>
+        </TextField>
+        <Stack direction="row" sx={{ ml: "auto" }} alignItems="center">
+          <IconButton size="small" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out" disabled={view.zoom <= 0.5}>
+            <Remove fontSize="small" />
+          </IconButton>
+          <Button size="small" color="secondary" aria-label="Reset view" title="Reset pan and zoom"
+            onClick={() => {
+              resetPreview();
+              setView({ x: 0, y: 0, zoom: 1 });
+            }}>
+            Reset
+          </Button>
+          <IconButton size="small" onClick={() => zoom(1.4)} aria-label="Zoom in" disabled={view.zoom >= 64}>
+            <Add fontSize="small" />
+          </IconButton>
+        </Stack>
+      </Stack>
+      <Typography variant="caption" color="text.secondary">
+        {tool === "circle"
+          ? "Drag around files to select them. Shift adds, Alt removes, Esc cancels."
+          : tool === "nearby"
+            ? "Choose a file to preview its neighbors before selecting them."
+            : "Click a file to inspect it. Drag to pan or Shift-click to select."}
+      </Typography>
       <Box
         sx={{
           position: "relative",
@@ -245,7 +264,7 @@ export function EmbeddingMap({
             border: "1px solid",
             borderColor: "divider",
             touchAction: "none",
-            cursor: tool === "circle" ? "crosshair" : "default",
+            cursor: tool === "circle" ? "crosshair" : tool === "pan" ? "grab" : "default",
           }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -317,6 +336,7 @@ export function EmbeddingMap({
                 Math.hypot(end.x - active.start.x, end.y - active.start.y),
               );
               onSelection?.(ids, active.mode);
+              resetPreview();
             }
             if (event.currentTarget.hasPointerCapture(event.pointerId))
               event.currentTarget.releasePointerCapture(event.pointerId);
@@ -342,9 +362,6 @@ export function EmbeddingMap({
             resetPreview();
           }}
         >
-          <text x="18" y="24" fill="#64748b" fontSize="12">
-            Document content · 2D overview
-          </text>
           {circle && (
             <circle
               data-testid="selection-circle"
@@ -372,7 +389,9 @@ export function EmbeddingMap({
                 display={display}
                 labelField={labelField}
                 size={thumbnailSize}
-                showLabel={showLabels}
+                labelSide={labels.sides.get(point.file_id)}
+                labelText={showLabels || point.file_id === selectedId ? labels.text.get(point.file_id) : undefined}
+                fontSize={fontSize}
                 choose={(add) => {
                   if (add) {
                     onSelection?.([point.file_id], "add");
@@ -386,16 +405,23 @@ export function EmbeddingMap({
           })}
         </Box>
       </Box>
-      <Typography variant="caption">
-        {points.length.toLocaleString()} documents mapped · zoom for detail.
-        Search and circle selection include every mapped document.
-      </Typography>
+      <Stack direction="row" gap={1.5} flexWrap="wrap" alignItems="center">
+        <Typography variant="caption" color="text.secondary">
+          <Box component="span" sx={{ color: "#d97228" }}>●</Box> Selected
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          <Box component="span" sx={{ color: "#00899e" }}>●</Box> Related or previewed
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ ml: "auto" }}>
+          {Math.round(view.zoom * 100)}% zoom
+        </Typography>
+      </Stack>
       <Box component="details">
-        <Typography component="summary" sx={{ cursor: "pointer" }}>
+        <Typography component="summary" variant="body2" sx={{ cursor: "pointer" }}>
           Advanced map options
         </Typography>
         <Stack spacing={1.5} sx={{ pt: 1 }}>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 155px), 1fr))", gap: 1 }}>
             <TextField
               size="small"
               type="number"
@@ -445,7 +471,7 @@ export function EmbeddingMap({
                 </MenuItem>
               ))}
             </TextField>
-          </Stack>
+          </Box>
           <FormControlLabel
             control={
               <Checkbox
@@ -456,10 +482,8 @@ export function EmbeddingMap({
             label="Show map labels"
           />
           <Typography variant="caption">
-            Orange: collection selection. Teal: related or previewed documents.
-            A nearby group is a visual aid, not an inferred topic. Positions and
-            cached approximate PCA geometry do not change when you change labels
-            or thumbnails. Selection covers only the mapped documents.
+            Every dot is a file. Zoom in to see more labels or thumbnail previews.
+            Changing the display does not change which files are selected.
           </Typography>
         </Stack>
       </Box>
@@ -477,7 +501,9 @@ function PointMark({
   display,
   labelField,
   size,
-  showLabel,
+  labelSide,
+  labelText,
+  fontSize,
   choose,
 }: {
   point: TopicPoint;
@@ -489,7 +515,9 @@ function PointMark({
   display: TopicDisplay;
   labelField: LabelField;
   size: number;
-  showLabel: boolean;
+  labelSide?: "start" | "end";
+  labelText?: string;
+  fontSize: number;
   choose: (add: boolean) => void;
 }) {
   const ref = useRef<SVGGElement>(null);
@@ -522,7 +550,6 @@ function PointMark({
       ? "#00899e"
       : "#629caf";
   const label = topicLabel(point, display, labelField);
-  const left = x > 620;
   const thumbnail = display === "thumbnails";
   return (
     <Tooltip
@@ -598,19 +625,19 @@ function PointMark({
             strokeWidth={focused ? 2 : 1.5}
           />
         )}
-        {(showLabel || focused) && (
+        {labelText && labelSide && (
           <text
-            x={x + (left ? -1 : 1) * (thumbnail ? size / 2 + 5 : 12)}
-            textAnchor={left ? "end" : "start"}
-            y={y + 4}
-            fontSize={focused ? 13 : 10}
+            x={x + (labelSide === "end" ? -1 : 1) * (thumbnail ? size / 2 + 5 : 14)}
+            textAnchor={labelSide}
+            y={y + fontSize * 0.34}
+            fontSize={fontSize}
+            fontFamily="Arial, sans-serif"
             fill="#263442"
             paintOrder="stroke"
             stroke="white"
             strokeWidth="3"
           >
-            {label.slice(0, focused ? 65 : 28)}
-            {label.length > (focused ? 65 : 28) ? "…" : ""}
+            {labelText}
           </text>
         )}
       </g>

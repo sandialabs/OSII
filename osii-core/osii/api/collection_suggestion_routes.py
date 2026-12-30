@@ -275,7 +275,7 @@ def register_collection_suggestion_routes(
         enabled, model = chat(request)
         if not enabled:
             raise HTTPException(
-                409, "Configure a chat model in Setup for prompt-guided suggestions"
+                409, "Configure a chat model in Intake & Setup for prompt-guided suggestions"
             )
         if store is not None:
             if not store.login_allowed(

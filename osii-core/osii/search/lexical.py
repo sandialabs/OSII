@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import bm25s
+import numpy as np
 
 from osii.domain.storage.store import (
     embeddings_chunks_manifest_path,
@@ -57,7 +58,7 @@ def load_chunk_manifest(osii_root: Path) -> list[dict]:
     rows = []
     bad_lines = []
 
-    for line_num, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+    for line_num, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), start=1):
         raw = line.strip()
         if not raw:
             continue
@@ -135,7 +136,7 @@ def load_bm25_index(osii_root: Path):
     return payload["retriever"], payload["rows"]
 
 
-def lexical_search_chunks(osii_root: Path, query: str, top_k: int = 10) -> list[dict]:
+def lexical_search_chunks(osii_root: Path, query: str, top_k: int = 10, *, include=None) -> list[dict]:
     retriever, rows = load_bm25_index(osii_root)
 
     query_tokens = tokenize(query)
@@ -149,7 +150,14 @@ def lexical_search_chunks(osii_root: Path, query: str, top_k: int = 10) -> list[
     if k <= 0:
         return []
 
-    doc_ids, scores = retriever.retrieve([query_tokens], k=k)
+    if include is not None:
+        weights = np.fromiter(map(include, rows), dtype=np.float32, count=len(rows))
+        k = min(k, int(np.count_nonzero(weights)))
+        if not k:
+            return []
+        doc_ids, scores = retriever.retrieve([query_tokens], k=k, weight_mask=weights)
+    else:
+        doc_ids, scores = retriever.retrieve([query_tokens], k=k)
 
     results = []
     for score, idx in zip(scores[0], doc_ids[0]):

@@ -60,6 +60,9 @@ def list_scope_file_ids(osii_root: Path, scope: dict, *, canonical: bool = False
     files = scan_files_catalog if canonical else load_files_catalog
 
     if scope_type == SCOPE_ROOT:
+        if "selection" in scope:
+            from osii.domain.scopes.sources import selection_ids
+            return selection_ids(osii_root, scope["selection"])
         return [
             entry["file_id"]
             for entry in files(osii_root)
@@ -76,7 +79,16 @@ def list_scope_file_ids(osii_root: Path, scope: dict, *, canonical: bool = False
             return []
         if canonical:
             from osii.domain.scopes.collections import _read_members
-            return [str(row["file_id"]) for row in _read_members(osii_root, collection_id)]
+            from osii.domain.file_visibility import excluded_source, system_file
+            from osii.domain.read.docs import get_doc_meta
+
+            members = []
+            for row in _read_members(osii_root, collection_id):
+                identifier = str(row["file_id"])
+                file = (get_doc_meta(osii_root, identifier) or {}).get("file", {})
+                if not excluded_source(file.get("source_relpath") or "") and not system_file(file.get("filename")):
+                    members.append(identifier)
+            return members
         return list_collection_documents(osii_root, collection_id)
 
     if scope_type == SCOPE_FOLDER:

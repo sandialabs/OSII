@@ -56,13 +56,13 @@ the already connected source; the second is ordinary local OSII state.
 
 ## What the dashboard shows
 
-Use **Intake & Setup → Add folder tree** to add a mounted share or local folder
-with its existing subfolders. You can add another tree to the same library
-whenever you need it. Give each tree a collection name to work with it in
-**Collections**.
+Use **Add & Process → Libraries** to open a library rooted at the mounted
+share. In **Intake & Setup**, select **Review library files** for a small
+share. For a large drive, open **Choose files or folder** and select a
+subfolder or individual files to work in batches. A collection can group related documents from several subfolders.
 
-If a share disconnects, use **Locations** or **Folder path** to choose an
-accessible tree. Saved documents and their products remain in the library.
+If a share disconnects, saved documents and their products remain in the
+library. Use **Change library** to work with another root.
 Originals on the share become available again when it reconnects. Use
 **Rescan source paths** if files were reorganized on the configured share.
 
@@ -71,4 +71,4 @@ Originals on the share become available again when it reconnects. Use
 Keep runtime databases and indexes on local disk. OSII reads originals through
 the mounted path and does not manage share credentials. Use distinct local
 runtime directories for distinct catalogs, indexes, and processing histories.
-For resumable discovery and bounded processing, follow [File inventory](large-volumes.md).
+For large libraries, [review and process a subfolder at a time](runbook-development.md#local-libraries).

@@ -158,6 +158,7 @@ export type LibraryMetadataSource = {
 };
 
 export type LibraryMetadataOverview = {
+  review_available?: boolean;
   source_root: string;
   locations: { label: string; browse_path: string; count: number }[];
   location_count: number;
@@ -641,6 +642,7 @@ export type CapabilityReadiness = {
   id: string;
   display_name: string;
   kind?: "extractor" | "synthesizer" | "embedder" | "enricher";
+  action?: string;
   aliases?: string[];
   description?: string;
   available: boolean;
@@ -666,6 +668,7 @@ export type CapabilityReadiness = {
   config_schema?: ProcessorConfigSchema;
   capabilities?: { file_extensions?: string[]; media_types?: string[]; output_kinds?: string[] };
   descriptor?: {
+    operation?: import("./tools").ProcessorOperation;
     config_schema?: ProcessorConfigSchema;
     capabilities?: {
       file_extensions?: string[];
@@ -765,12 +768,19 @@ export type ProcessingRun = {
   finished_at?: string | null;
   completed?: number;
   total?: number;
-  workflow?: "intake" | "library" | "tool";
+  workflow?: "intake" | "library" | "tool" | "scan";
+  scan?: { source: string; files?: number; folders?: number; bytes?: number; issues?: number };
   tool_id?: string;
   tool_label?: string;
   scope?: ScopeDescribeRequest;
   model_targets?: Record<string, { alias: string; model: string; endpoint?: string; endpoint_type?: string }>;
-  input_summary?: { member_ids: string[]; text_chars: number; truncated_documents: number };
+  enricher_action?: string;
+  enricher_operation?: import("./tools").ProcessorOperation;
+  operation?: import("./tools").ProcessorOperation | "scan";
+  input_summary?: {
+    member_ids: string[]; text_chars?: number; truncated_documents?: number;
+    input_product?: { filename: string; revision: string; title: string; rows: number };
+  };
   expert_context?: string | null;
   operations?: {
     extract?: boolean;
@@ -873,6 +883,13 @@ export type ProcessorEndpoint = {
   };
 };
 
+export type OpenAISettings = {
+  [key: string]: string | number | boolean | Record<string, string | number | boolean | undefined> | undefined;
+  limits?: Record<string, string | number | boolean | undefined>;
+  chat?: Record<string, string | number | boolean | undefined>;
+  embeddings?: Record<string, string | number | boolean | undefined>;
+};
+
 export type ModelProvider = {
   id: string;
   display_name?: string;
@@ -887,6 +904,7 @@ export type ModelProvider = {
   credential_env: string;
   default_chat?: boolean;
   default_embedding?: boolean;
+  advanced?: OpenAISettings;
   credential_required?: boolean;
   credential_present?: boolean;
   credential_source?: "environment" | "secret_file" | "repo_env" | null;
@@ -918,7 +936,17 @@ export type SetupMethod = {
   model?: string | null;
 };
 
+export type ProcessorModelChoice = {
+  selected: string; active: string; inherited: string; default: string; choices: string[];
+  optional?: boolean; disabled?: boolean; startup?: string;
+};
+export type ProcessorModels = {
+  options: Record<string, { model: string; provider: string }>;
+  assignments: Record<string, Record<string, ProcessorModelChoice>>;
+};
+
 export type SetupSummary = {
+  processor_models?: ProcessorModels;
   overall_status: "ready" | "ready_optional" | "action_required";
   headline: string;
   extraction_ready: boolean;
@@ -1114,6 +1142,7 @@ export type ChatCitation = {
 
 export type ChatRequest = {
   profile_id?: string;
+  include_trace?: boolean;
   query: string;
   scope: ScopeDescribeRequest;
   history: ChatMessage[];
@@ -1123,6 +1152,7 @@ export type ChatResponse = {
   profile_id: string;
   model: string | null;
   experiment: import("../features/chat/types").RagTrace | null;
+  agent_trace?: import("../features/chat/traceTypes").AgentTrace | null;
   answer: string;
   citations: ChatCitation[];
   provider: string;

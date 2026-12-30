@@ -1,5 +1,10 @@
 
 from osii.processor_sdk.diagnostics import failure, retry_file_access, redact
+from osii.domain.file_visibility import EXCLUDED_MESSAGE, excluded_source, managed_roots
+from osii.domain.artifacts.products import product_provenance
+from osii.processor_sdk import processor_operation
+from osii.processors.pdf_pages import PAGE_OCR
+from osii.domain.processing.processor_actions import builtin_enrichers, enricher_details, validate_file_method
 from datetime import datetime, UTC
 import errno
 import hashlib
@@ -9,19 +14,21 @@ from osii.expert_context import resolve_expert_context
 import sqlite3
 import threading
 from contextlib import closing
-from functools import lru_cache
+from functools import lru_cache, partial
 from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
-from osii.api.intake_routes import folder_tree, resolve_requested_path
+from osii.api.intake_routes import folder_tree, resolve_requested_path, require_library_source
 
 from osii.domain.processing.capability_readiness import embedding_readiness
 from osii.domain.catalog_db import connect_catalog, rebuild_catalog, upsert_document
 from osii.domain.scopes.collections import add_documents_to_collection, create_collection, get_collection
 from osii.domain.artifacts.extraction_variants import extract_document_variant, read_extraction_text
 from osii.domain.artifacts.text_representations import get_preferred_text_representation
+from osii.domain.processing.scan_selection import freeze, verify_source
+from osii.domain.processing.scan_inventory import InventoryOrder, inventory_page
 from osii.domain.processing.intake import (
     add_extractor_plan,
     add_processed_counts,
@@ -36,23 +43,32 @@ from osii.domain.processing.jobs import (
     create_run_record,
     configure_job_store,
     enqueue_run,
+    enqueue_metadata_scan,
     get_run,
-    iter_queue_runs,
     list_queue_jobs,
     list_runs,
+    queue_activity,
     queue_status_for_run,
     recover_stale_queue_jobs,
     save_run,
+    save_item,
+    pending_items,
+    run_header,
+    verified_sources,
+    read_logs,
+    update_run_header,
     worker_status,
 )
 from osii.domain.processing.intake_embeddings import run_with_embedding_progress
-from osii.domain.processing.queue_view import QueueQuery, queue_page, scope_label
+from osii.domain.processing.run_inspection import InspectionQuery
+from osii.domain.processing import local_pages
+from osii.domain.processing.queue_view import QueueQuery, scope_label
 from osii.domain.processing.manifests import save_manifest
-from osii.domain.processing.quick_intake import FLOW_ID
+from osii.domain.processing.quick_intake import SIMPLE_FLOWS
 from osii.domain.storage.root_descriptor import write_collection_synthesis, write_collection_toml
 from osii.domain.storage.folders import folder_stats, get_or_create_folder_id, write_folder_manifest
 from osii.domain.storage.synth import write_folder_synth_text
-from osii.domain.storage.filesystem import filesystem_path, path_length_help
+from osii.domain.storage.filesystem import filesystem_path, path_length_help, resolve_path
 from osii.domain.storage.ids import compute_file_id
 from osii.domain.storage.store import ensure_osii_store_layout
 from osii.domain.processing.pathing import display_rel, source_relpath
@@ -91,12 +107,10 @@ def _stage_should_run(item: dict, stage: str, retry_stage: str | None) -> bool:
 
 
 
-def _record_failure(run_id, index, exc, processor, phase):
-    current = get_run(run_id)
-    if current:
-        current["items"][index].setdefault("diagnostics", []).append(
-            failure(exc, processor=processor or "Core", phase=phase))
-        save_run(current)
+def _record_failure(run, index, item, exc, processor, phase):
+    item.setdefault("diagnostics", []).append(
+        failure(exc, processor=processor or "Core", phase=phase))
+    save_item(run, index, item)
 
 
 def load_parser_routes(config_path: Path) -> list[dict]:
@@ -315,21 +329,15 @@ def run_worker(
         parser_routes = active_extractor_routes(routes_snapshot) if routes_snapshot is not None else load_parser_routes(parser_routes_path)
         extractor_overrides = active_extractor_overrides(extractor_overrides)
 
-        run = get_run(run_id)
-        if run is None:
-            return
         if _honor_run_control(run_id):
             return
-        run = get_run(run_id)
+        run = run_header(run_id, with_scan=True)
         if run is None:
             return
 
-        run["status"] = "running"
-        run["control_state"] = "running"
-        simple_intake = (run.get("processing_flow") or {}).get("id") == FLOW_ID
-        if not run.get("started_at"):
-            run["started_at"] = datetime.now(UTC).isoformat()
-        save_run(run)
+        simple_intake = (run.get("processing_flow") or {}).get("id") in SIMPLE_FLOWS
+        update_run_header(run, status="running", control_state="running",
+                          started_at=run.get("started_at") or datetime.now(UTC).isoformat())
 
         append_log(run_id, "Run started.")
         append_log(run_id, f"Resolved {len(resolved_files)} file(s) for processing.")
@@ -367,32 +375,23 @@ def run_worker(
                 shared_root=shared_root,
                 upload_root=upload_root,
                 staging=staging,
+                scan_selection=run.get("scan_selection"),
             )
-            run = get_run(run_id)
-            if run is None:
-                return
-            run["manifest_name"] = manifest_path.name
-            run["manifest_path"] = str(manifest_path)
-            save_run(run)
+            update_run_header(run, manifest_name=manifest_path.name, manifest_path=str(manifest_path))
             append_log(run_id, f"Run manifest saved: {manifest_path.name}")
 
+        managed = managed_roots(osii_store)
         run_phase = "process selected files"
-        for index, src in enumerate(resolved_files):
+        if run["completed"]:
+            append_log(run_id, f"Resume: kept {run['completed']} completed file results.")
+        for index, item in pending_items(run, len(resolved_files)):
+            src = resolved_files[index]
             if staging and monotonic() - attempt_started >= staging["max_seconds"]:
-                run = get_run(run_id)
-                run.update(status="paused", control_state="paused")
-                save_run(run)
+                update_run_header(run, status="paused", control_state="paused")
                 append_log(run_id, "Batch time budget reached between files; resume to continue with the frozen selection.")
                 return
             if _honor_run_control(run_id):
                 return
-            run = get_run(run_id)
-            if run is None:
-                return
-
-            if run["items"][index].get("status") in {"done", "partial", "error", "metadata_only"}:
-                append_log(run_id, f"Resume: kept completed result for {src.name}.")
-                continue
 
             extension = src.suffix.lower() or "(no extension)"
             extractor_chain = (
@@ -401,7 +400,6 @@ def run_worker(
                 else choose_parser_chain(src, parser_routes)
             )
             extractor_name = extractor_chain[0]
-            item = run["items"][index]
             steps = item.setdefault("steps", {})
             retry_stage = run.get("retry_stage")
             saved_text = item.get("text_ready") and item.get("file_id") if retry_stage != "all" else None
@@ -412,27 +410,35 @@ def run_worker(
             item.setdefault("synthesizer", synthesizer_name)
             item.setdefault("enricher", enricher_name)
             item_started = datetime.now(UTC)
-            run["items"][index]["started_at"] = item_started.isoformat()
-            run["items"][index]["finished_at"] = None
-            run["items"][index]["duration_seconds"] = None
-            save_run(run)
+            item["started_at"] = item_started.isoformat()
+            item["finished_at"] = None
+            item["duration_seconds"] = None
+            save_item(run, index, item)
 
             phase, active_processor = "source access", "Core file reader"
             try:
+                # Recheck old/retried queue selections before hashing or opening an original.
+                if excluded_source(src, managed) or (
+                    not saved_text and excluded_source(retry_file_access(lambda: resolve_path(src)), managed)
+                ):
+                    raise ValueError(EXCLUDED_MESSAGE)
+                if run.get("scan_selection") and not saved_text:
+                    retry_file_access(lambda: verify_source(shared_root, run["scan_selection"]["members"][index]))
                 if staging and not saved_text:
                     from osii.volume.staging import validate_member
                     retry_file_access(lambda: validate_member(staging, staging["members"][index]))
                 file_id = saved_text or retry_file_access(lambda: compute_file_id(src), on_retry=lambda n, e: append_log(run_id, f"File access retry {n}/2: {src.name}: {redact(str(e))}"))
+                if run.get("scan_selection") and not saved_text:
+                    retry_file_access(lambda: verify_source(shared_root, run["scan_selection"]["members"][index]))
                 if staging and not saved_text:
                     retry_file_access(lambda: validate_member(staging, staging["members"][index]))
-                run["items"][index]["file_id"] = file_id
-                run["items"][index]["steps"]["source"] = "done"
-                save_run(run)
+                item["file_id"] = file_id
+                item["steps"]["source"] = "done"
+                save_item(run, index, item)
                 document_context = resolve_expert_context(
                     osii_store, {"scope_type": "object", "file_id": file_id}, context
                 )
                 existing_text = get_preferred_text_representation(osii_store, file_id)
-                item = run["items"][index]
                 matching_rule = any(
                     extension in {value.lower() for value in rule.get("extensions", ())}
                     or "*" in rule.get("extensions", ()) for rule in parser_routes
@@ -451,7 +457,7 @@ def run_worker(
                     item["steps"]["extraction"] = "skipped"
                     _finish_item_timing(item, item_started)
                     run["completed"] += 1
-                    save_run(run)
+                    save_item(run, index, item)
                     append_log(run_id, f"{src.name}: {reason}")
                     continue
                 kept_extraction = bool(saved_text)
@@ -473,32 +479,40 @@ def run_worker(
                 )
                 extract_result = None
                 if should_extract:
+                    def settings_for(name):
+                        if extractor_settings is not None:
+                            return extractor_settings.get(name, {})
+                        return merged_processor_settings(osii_store, name, {})
+
                     extraction_failures: list[str] = []
                     for attempt, candidate in enumerate(extractor_chain):
                         phase, active_processor = "extraction", candidate
                         extractor_name = candidate
-                        run["items"][index]["current_step"] = "Read text"
-                        run["items"][index]["steps"]["extraction"] = "running"
-                        run["items"][index]["extractor"] = extractor_name
-                        save_run(run)
+                        item["current_step"] = "Read text"
+                        item["steps"]["extraction"] = "running"
+                        item["extractor"] = extractor_name
+                        save_item(run, index, item)
                         append_log(run_id, f"Extracting {src.name} with '{extractor_name}'")
                         try:
+                            dispatcher = dispatch_extract
+                            if (extension == ".pdf" and candidate == "local.native-text"
+                                    and extractor_chain[attempt + 1:attempt + 2] == [PAGE_OCR]):
+                                dispatcher = partial(dispatch_extract, pdf_ocr_config=settings_for(PAGE_OCR))
                             extract_result = extract_document_variant(
                                 extractor_name=extractor_name,
                                 source_path=filesystem_path(src),
                                 data_volume_root=data_volume_root,
                                 osii_root=osii_store,
                                 expert_context=document_context,
-                                extractor_config=(extractor_settings.get(extractor_name, {}) if extractor_settings is not None
-                                                  else merged_processor_settings(osii_store, extractor_name, {})),
+                                extractor_config=settings_for(extractor_name),
                                 make_primary=None if extraction_policy == "auto" else extraction_policy == "make_primary",
-                                dispatcher=dispatch_extract,
+                                dispatcher=dispatcher,
                                 operation_id=f"{run_id}:{file_id}:extraction:{extractor_name}",
+                                processing_provenance={"run_id": run_id},
                             )
                             break
                         except Exception as exc:
-                            _record_failure(run_id, index, exc, extractor_name, "extraction")
-                            run = get_run(run_id)
+                            _record_failure(run, index, item, exc, extractor_name, "extraction")
                             extraction_failures.append(f"{extractor_name}: {path_length_help(exc) or redact(str(exc))}")
                             append_log(run_id, f"Extractor '{extractor_name}' failed for {src.name}: {exc}")
                             if attempt + 1 < len(extractor_chain):
@@ -516,6 +530,12 @@ def run_worker(
                         f"Extraction variant {extract_result['variant_id']} saved"
                         + (" and made primary." if extract_result["made_primary"] else "."),
                     )
+                    if page_ocr := extract_result.get("pdf_ocr"):
+                        used = page_ocr["used"]
+                        append_log(run_id, f"{src.name}: {PAGE_OCR} supplied {len(used)} of "
+                                   f"{len(page_ocr['requested'])} requested pages. "
+                                   f"Pages: {', '.join(map(str, used[:40])) or 'none'}"
+                                   + ("…" if len(used) > 40 else ""))
                     if extract_result.get("error"):
                         append_log(run_id, f"Extraction issue for {src.name} ({extractor_name}): {redact(extract_result['error'])}")
                 elif kept_extraction:
@@ -525,12 +545,7 @@ def run_worker(
                 elif existing_text is None:
                     raise RuntimeError("This document has no extraction. Select extraction before downstream processing.")
 
-                run = get_run(run_id)
-                if run is None:
-                    return
-
-                run["items"][index]["file_id"] = file_id
-                item = run["items"][index]
+                item["file_id"] = file_id
                 if extract_result:
                     item["extraction_variant_id"] = extract_result.get("variant_id")
                     item["extract_error"] = extract_result.get("error")
@@ -548,7 +563,7 @@ def run_worker(
                         for key in ("synthesis", "synthesis_provenance", "synthesis_error", "enrichment", "enrichment_error"):
                             item.pop(key, None)
                     item["text_revision"] = revision
-                save_run(run)
+                save_item(run, index, item)
                 if on_text_ready and item.get("text_ready"):
                     on_text_ready(file_id, item["text_revision"])
                 if synthesizer_name and _stage_should_run(item, "synthesizer", retry_stage):
@@ -557,74 +572,96 @@ def run_worker(
                     if should_extract and extraction_policy == "save_variant":
                         raise RuntimeError("Downstream processing requires the new extraction to be made primary.")
                     phase, active_processor = "synthesis", synthesizer_name
-                    run["items"][index]["current_step"] = "Generate summary"
-                    run["items"][index]["steps"]["synthesizer"] = "running"
-                    save_run(run)
+                    item["current_step"] = "Generate summary"
+                    item["steps"]["synthesizer"] = "running"
+                    save_item(run, index, item)
                     append_log(run_id, f"Running synthesizer '{synthesizer_name}' for {src.name}")
                     try:
+                        target = run.get("model_targets", {}).get("synthesizer") or {}
+                        if target.get("connection_fingerprint"):
+                            from osii.configuration import load_models_config
+                            from osii.domain.model_provider_config import adapter_alias
+                            from osii.model_gateway_tokens import connection_fingerprint
+                            config = load_models_config(osii_store)
+                            alias = adapter_alias(synthesizer_name, config)
+                            if connection_fingerprint(config.get("models", {}).get(alias, {})) != target["connection_fingerprint"]:
+                                raise ValueError("The summary model changed. Restore it or start a new run.")
                         synthesizer = get_synthesizer(synthesizer_name)
-                        synthesis_result = synthesizer.synthesize(
-                            osii_store=osii_store,
-                            file_id=file_id,
-                            expert_context=document_context,
-                            synthesizer_config=synthesizer_config or {},
-                        )
+                        if hasattr(synthesizer, "describe"):
+                            validate_file_method(synthesizer.describe(), "synthesizer")
+                        with product_provenance({
+                            "run_id": run_id, "tool": synthesizer_name, "operation": "synthesis",
+                            "scope": {"scope_type": "object", "file_id": file_id},
+                            "input_text_sha256": item.get("text_revision"),
+                            "input_extraction_id": "edited" if text.get("name") == "edited" else text.get("extraction_id"),
+                        }):
+                            synthesis_result = synthesizer.synthesize(
+                                osii_store=osii_store,
+                                file_id=file_id,
+                                expert_context=document_context,
+                                synthesizer_config=synthesizer_config or {},
+                            )
                         if synthesis_result.get("fallback_failures"):
                             append_log(run_id, f"Synthesis used fallback {synthesis_result['actual_synthesizer']}; earlier failures: {'; '.join(synthesis_result['fallback_failures'])}")
                         append_log(run_id, f"synthesis complete: {src.name}")
                         for warning in synthesis_result.get("warnings", ()):
                             append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
-                        _record_failure(run_id, index, exc, synthesizer_name, "synthesis")
+                        _record_failure(run, index, item, exc, synthesizer_name, "synthesis")
                         synthesis_error = path_length_help(exc) or redact(str(exc))
                         append_log(run_id, f"synthesis error: {src.name} -> {exc}")
-                    run = get_run(run_id)
-                    synthesis_item = run["items"][index]
-                    synthesis_item["steps"]["synthesizer"] = "error" if synthesis_error else "done"
-                    synthesis_item["synthesis_error"] = synthesis_error
+                    item["steps"]["synthesizer"] = "error" if synthesis_error else "done"
+                    item["synthesis_error"] = synthesis_error
                     if synthesis_result:
-                        synthesis_item.update(synthesis=synthesis_result.get("synthesis_rel"),
+                        item.update(synthesis=synthesis_result.get("synthesis_rel"),
                                               synthesis_provenance=synthesis_result.get("provenance_rel"))
                     if synthesis_result and synthesis_result.get("actual_synthesizer"):
-                        synthesis_item["synthesizer"] = synthesis_result["actual_synthesizer"]
-                    save_run(run)
+                        item["synthesizer"] = synthesis_result["actual_synthesizer"]
+                    save_item(run, index, item)
                 if enricher_name and _stage_should_run(item, "enricher", retry_stage):
                     enrichment_result = None
                     enrichment_error = None
                     if should_extract and extraction_policy == "save_variant":
                         raise RuntimeError("Downstream processing requires the new extraction to be made primary.")
-                    run = get_run(run_id)
                     phase, active_processor = "enrichment", enricher_name
-                    run["items"][index]["current_step"] = "Run enrichment"
-                    run["items"][index]["steps"]["enricher"] = "running"
-                    save_run(run)
-                    append_log(run_id, f"Running enricher '{enricher_name}' for {src.name}")
+                    operation = "enrichment"
                     try:
-                        enrichment_result = resolve_enricher(enricher_name).enrich(
-                            osii_store=osii_store,
-                            scope={"scope_type": "object", "file_id": file_id},
-                            expert_context=document_context,
-                            enricher_config=enricher_config or {},
-                        )
-                        append_log(run_id, f"Enrichment complete: {src.name}")
+                        enricher = resolve_enricher(enricher_name)
+                        descriptor = enricher.describe() if hasattr(enricher, "describe") else {}
+                        operation = processor_operation(descriptor, "enricher")
+                        details = enricher_details(descriptor)
+                        run.update(details)
+                        validate_file_method(descriptor, "enricher")
+                        item["current_step"] = f"Run {operation}"
+                        item["steps"]["enricher"] = "running"
+                        save_item(run, index, item, **details)
+                        append_log(run_id, f"Running {operation} '{enricher_name}' for {src.name}")
+                        scope = {"scope_type": "object", "file_id": file_id}
+                        with product_provenance({
+                            "run_id": run_id, "scope": scope, "operation": operation,
+                            "tool": enricher_name, "version": descriptor.get("version"),
+                            "input_text_sha256": item.get("text_revision"),
+                            "input_extraction_id": "edited" if text.get("name") == "edited" else text.get("extraction_id"),
+                        }):
+                            enrichment_result = enricher.enrich(
+                                osii_store=osii_store,
+                                scope=scope,
+                                expert_context=document_context,
+                                enricher_config=enricher_config or {},
+                            )
+                        append_log(run_id, f"{operation.title()} complete: {src.name}")
                         for warning in enrichment_result.get("warnings", ()):
                             append_log(run_id, f"{src.name}: {redact(warning)}")
                     except Exception as exc:
-                        _record_failure(run_id, index, exc, enricher_name, "enrichment")
+                        _record_failure(run, index, item, exc, enricher_name, "enrichment")
                         enrichment_error = path_length_help(exc) or redact(str(exc))
-                        append_log(run_id, f"Enrichment error: {src.name} -> {exc}")
-                    run = get_run(run_id)
-                    enrichment_item = run["items"][index]
-                    enrichment_item["steps"]["enricher"] = "error" if enrichment_error else "done"
-                    enrichment_item["enrichment"] = enrichment_result.get("result") if enrichment_result else None
-                    enrichment_item["enrichment_error"] = enrichment_error
+                        append_log(run_id, f"{operation.title()} error: {src.name} -> {exc}")
+                    item["steps"]["enricher"] = "error" if enrichment_error else "done"
+                    item["enrichment"] = enrichment_result.get("result") if enrichment_result else None
+                    item["enrichment_error"] = enrichment_error
                     if enrichment_result and enrichment_result.get("warnings"):
-                        enrichment_item["note"] = " ".join(redact(warning) for warning in enrichment_result["warnings"])
-                    save_run(run)
-
-                run = get_run(run_id)
-                if run is None:
-                    return
+                        item["note"] = " ".join(redact(warning) for warning in enrichment_result["warnings"])
+                    save_item(run, index, item)
 
                 if staging:
                     if not saved_text:
@@ -632,32 +669,28 @@ def run_worker(
                     from osii.volume.store import VolumeStore
                     VolumeStore(Path(staging["database"])).link_sidecar(staging["members"][index], file_id, run_id)
 
-                errors = [run["items"][index].get(key) for key in ("extract_error", "synthesis_error", "enrichment_error")]
-                errors = [message for message in errors if message]
-                run["items"][index].pop("retry_extraction_id", None)
-                run["items"][index]["status"] = "partial" if errors else "done"
-                run["items"][index]["current_step"] = None
-                run["items"][index]["osii"] = extract_result["osii_rel"] if extract_result else f"objects/{file_id}"
-                run["items"][index]["error"] = "; ".join(errors) if errors else None
-                _finish_item_timing(run["items"][index], item_started)
-                run["completed"] += 1
-                save_run(run)
-
                 if collection_id:
                     add_documents_to_collection(osii_store, collection_id, [file_id])
                     append_log(run_id, f"Added {src.name} to logical collection {collection_id}.")
 
+                errors = [item.get(key) for key in ("extract_error", "synthesis_error", "enrichment_error")]
+                errors = [message for message in errors if message]
+                item.pop("retry_extraction_id", None)
+                item["status"] = "partial" if errors else "done"
+                item["current_step"] = None
+                item["osii"] = extract_result["osii_rel"] if extract_result else f"objects/{file_id}"
+                item["error"] = "; ".join(errors) if errors else None
+                _finish_item_timing(item, item_started)
+                run["completed"] += 1
+                save_item(run, index, item)
+
                 append_log(run_id, f"Done: {src.name}")
 
             except Exception as exc:
-                _record_failure(run_id, index, exc, active_processor, phase)
-                run = get_run(run_id)
-                if run is None:
-                    return
-
+                _record_failure(run, index, item, exc, active_processor, phase)
                 step = {"source access": "source", "extraction": "extraction", "synthesis": "synthesizer", "enrichment": "enricher"}[phase]
-                run["items"][index]["steps"][step] = "error"
-                run["items"][index]["status"] = "error"
+                item["steps"][step] = "error"
+                item["status"] = "error"
                 message = path_length_help(exc) or redact(str(exc))
                 if phase == "source access" and isinstance(exc, OSError) and exc.errno == errno.EINVAL:
                     message = (
@@ -665,27 +698,20 @@ def run_worker(
                         "If the file is in a synced folder, make it available offline and retry. "
                         "You can also select a local copy."
                     )
-                run["items"][index]["error"] = message
-                _finish_item_timing(run["items"][index], item_started)
+                item["error"] = message
+                _finish_item_timing(item, item_started)
                 run["completed"] += 1
-                save_run(run)
+                save_item(run, index, item)
 
                 append_log(run_id, f"Error: {src.name} -> {exc}")
 
         if _honor_run_control(run_id):
             return
 
-        run = get_run(run_id)
-        if run is None:
-            return
         # Folder manifests describe sources that have a verified identity. Reuse
         # the read receipts, including those from before a retry, without
         # reopening a cloud placeholder or recording a different file revision.
-        file_ids = {
-            path: item["file_id"]
-            for path, item in zip(resolved_files, run["items"])
-            if item.get("file_id") and (item.get("steps") or {}).get("source") != "error"
-        }
+        file_ids = verified_sources(run, resolved_files) if workflow == "intake" and not staging else {}
         if workflow == "intake" and not staging and file_ids:
             run_phase = "update folder and collection records"
             top_level_doc_count, top_level_subfolder_count = build_folder_artifacts(
@@ -715,15 +741,9 @@ def run_worker(
         if _honor_run_control(run_id):
             return
 
-        run = get_run(run_id)
-        if run is None:
-            return
-
         if not continue_to_embeddings:
-            run.update(error=None, error_phase=None)
-            run["status"] = "done"
-            run["finished_at"] = datetime.now(UTC).isoformat()
-        save_run(run)
+            update_run_header(run, error=None, error_phase=None, status="done",
+                              finished_at=datetime.now(UTC).isoformat())
 
         append_log(run_id, "File processing complete. Preparing embeddings." if continue_to_embeddings else "Run complete.")
 
@@ -756,6 +776,19 @@ def _start_staged_run(request: Request, payload: dict):
 
 def _start_run(request: Request, payload: dict):
     flow = None
+    scan_selection = None
+    if "scan_run_id" in payload or "scan_entries" in payload:
+        key = payload.get("scan_run_id")
+        state = request.app.state
+        if (state.filesystem_mode != "local" or not isinstance(key, str) or payload.get("queue_paths")
+                or payload.get("inventory_selection_id") is not None or payload.get("source_tree") is not None
+                or payload.get("workflow", "intake") != "intake"):
+            raise HTTPException(422, "Choose files from one local scan.")
+        try:
+            members = freeze(state.osii_root, state.shared_volume_root, get_run(key), payload.get("scan_entries"))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        scan_selection = {"run_id": key, "members": members}
     if payload.get("processing_flow_id"):
         from osii.domain.processing.flows import resolve_requested_flow, flow_payload
         try:
@@ -764,6 +797,8 @@ def _start_run(request: Request, payload: dict):
             raise HTTPException(409, str(exc)) from exc
         if flow is None:
             raise HTTPException(404, "Processing flow not found")
+        if payload.get("flow_fingerprint") and payload["flow_fingerprint"] != flow.get("fingerprint"):
+            raise HTTPException(409, "This flow changed. Review the updated flow before queueing.")
         payload = {**payload, **flow_payload(flow)}
     staging = None
     staged_run_id = None
@@ -853,7 +888,12 @@ def _start_run(request: Request, payload: dict):
     max_files_int = int(max_files) if max_files not in (None, "") else None
     max_total_size = int(float(max_total_size_mb) * 1024 * 1024) if max_total_size_mb not in (None, "") else None
 
-    if staging:
+    if scan_selection:
+        include_subfolders = False
+        resolved_files = [shared_root / m["path"] for m in scan_selection["members"]]
+        queue_items = [{"path": str(shared_root), "display": str(shared_root), "kind": "folder", "source": "shared"}]
+        preview = {"matched_count": len(resolved_files), "total_size": sum(m["bytes"] for m in scan_selection["members"])}
+    elif staging:
         if workflow != "intake":
             raise HTTPException(status_code=422, detail="Frozen discovery selections enter the Intake workflow")
         from osii.volume.staging import member_path, selection_preview
@@ -865,6 +905,8 @@ def _start_run(request: Request, payload: dict):
         queue_items = []
         for raw in queue_paths:
             p = resolve_requested_path(request, raw)
+            if workflow == "intake":
+                require_library_source(request, p)
             if filesystem_path(p).exists():
                 queue_items.append(
                     {
@@ -886,6 +928,8 @@ def _start_run(request: Request, payload: dict):
             shared_root=shared_root,
             upload_root=upload_root,
             excluded_paths=payload.get("excluded_paths", []),
+            skipped_roots=managed_roots(osii_store),
+            follow_file_links=not (workflow == "intake" and request.scope.get("library_id")),
         )
         if getattr(request.app.state, "filesystem_mode", "local") == "mounted":
             for file in preview["available_files"]:
@@ -967,19 +1011,31 @@ def _start_run(request: Request, payload: dict):
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="A collection with that name already exists.") from exc
 
+    displays = None
+    if scan_selection:
+        displays = {str(shared_root / m["path"]): m["path"] for m in scan_selection["members"]}
+    elif staging:
+        displays = {str(member_path(m)): m["path"] for m in staging["members"]}
     run = create_run_record(
         resolved_files,
         shared_root,
         upload_root,
         osii_root=osii_store,
         run_id=staged_run_id,
-        displays={str(member_path(m)): m["path"] for m in staging["members"]} if staging else None,
+        displays=displays,
     )
+    if scan_selection:
+        run["scan_selection"] = scan_selection
     run["inventory_selection_id"] = staging["selection_id"] if staging else None
     run["workflow"] = workflow
     run["expert_context"] = context or None
     run["collection_id"] = collection["id"] if collection else None
     run["processing_flow"] = flow
+    if enricher_name:
+        if flow and flow.get("enricher_operation"):
+            run.update(enricher_operation=flow["enricher_operation"], enricher_action=flow.get("enricher_action"))
+        elif descriptor := builtin_enrichers().get(enricher_name):
+            run.update(enricher_details(descriptor))
     run["operations"] = {
         "extractor_overrides": extractor_overrides,
         "extract": run_extraction,
@@ -1010,12 +1066,17 @@ def _start_run(request: Request, payload: dict):
         for kind, name in (("embedder", embedder), ("synthesizer", synthesizer_name)) if name
     }
     from osii.configuration import load_models_config
+    from osii.domain.model_provider_config import ADAPTERS, adapter_alias
+    from osii.model_gateway_tokens import connection_fingerprint
     model_config = load_models_config(osii_store)
-    for kind, target in run["model_targets"].items():
-        capability = "embedding" if kind == "embedder" else "synthesis"
-        alias = model_config.get("defaults", {}).get(capability)
-        connection = model_config.get("models", {}).get(alias, {})
-        if target["alias"] in {"openai.embedder", "openai.synthesizer", "ollama.embedder", "ollama.synthesizer"}:
+    for target in run["model_targets"].values():
+        if target["alias"] in ADAPTERS:
+            try:
+                alias = adapter_alias(target["alias"], model_config)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            connection = model_config.get("models", {}).get(alias, {})
+            target["connection_fingerprint"] = connection_fingerprint(connection)
             target["endpoint"] = connection.get("base_url")
             target["endpoint_type"] = connection.get("type")
     save_run(run)
@@ -1102,6 +1163,11 @@ async def list_run_status(limit: int = 100):
     }
 
 
+@router.get("/queue/activity")
+def get_queue_activity():
+    return {**queue_activity(), "worker_available": worker_status()["available"]}
+
+
 @router.get("/queue")
 def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
     with closing(connect_catalog(request.app.state.osii_root)) as catalog:
@@ -1109,8 +1175,42 @@ def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
         def record(statement, key):
             return catalog.execute(statement, {"key": key}).fetchone()
 
-        runs = ((run_with_embedding_progress(run), status) for run, status in iter_queue_runs())
-        return {**queue_page(runs, lambda scope: scope_label(scope, record), **filters.model_dump()), "worker": worker_status()}
+        state = request.app.state
+        source = str(state.shared_volume_root) if state.filesystem_mode == "local" else None
+        return {**local_pages.queue_page(filters, lambda scope: scope_label(scope, record), source),
+                "scan_source": source,
+                "worker": worker_status()}
+
+
+@router.post("/queue/scan", status_code=202)
+def start_metadata_scan(request: Request):
+    state = request.app.state
+    if state.filesystem_mode != "local":
+        raise HTTPException(404, "Metadata scans require a local library.")
+    source = state.shared_volume_root
+    managed = managed_roots(state.osii_root)
+    if excluded_source(source, managed) or any(root.is_relative_to(source) for root in managed):
+        raise HTTPException(422, "Choose a library folder separate from OSII storage.")
+    configure_job_store(state.osii_root)
+    return enqueue_metadata_scan(state.osii_root, source)
+
+
+@router.get("/runs/{run_id}/inventory")
+def scan_inventory(request: Request, run_id: str, after: int = Query(0, ge=0, le=2**63-1),
+                   limit: int = Query(50, ge=1, le=100), suffix: str | None = Query(None, max_length=512),
+                   issues: bool = False, order: InventoryOrder = "found",
+                   query: str = Query("", max_length=256), folder: str | None = Query(None, max_length=4096),
+                   include_system: bool = True):
+
+    run = get_run(run_id)
+    if not run or run.get("workflow") != "scan":
+        raise HTTPException(404, "Scan not found.")
+    page = inventory_page(request.app.state.osii_root, run_id, after=after, limit=limit,
+                          suffix=suffix, issues=issues, order=order, query=query,
+                          folder=folder, include_system=include_system)
+    if page is None and run["status"] == "done":
+        raise HTTPException(404, "The saved inventory is missing.")
+    return {"source": run["scan"]["source"], "inventory": page}
 
 
 @router.post("/runs/recover")
@@ -1121,6 +1221,24 @@ async def recover_run_queue():
         "recovered_count": len(recovered),
         "worker": worker_status(),
     }
+
+
+@router.get("/runs/{run_id}/review")
+def review_run_files(run_id: str):
+    items = local_pages.inspect_page(run_id, InspectionQuery(), review=True)
+    if items is None:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    if len(items) > 10_000:
+        raise HTTPException(status_code=409, detail="More than 10,000 files need review. Select fewer files in Queue.")
+    return {"items": items}
+
+
+@router.get("/runs/{run_id}/inspection")
+def run_inspection(run_id: str, filters: Annotated[InspectionQuery, Query()]):
+    job = local_pages.inspect_page(run_id, filters)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    return job
 
 
 @router.get("/runs/{run_id}")
@@ -1142,8 +1260,6 @@ async def control_run_status(run_id: str, action: str):
 
 
 @router.get("/runs/{run_id}/logs")
-async def get_run_logs(run_id: str):
-    job = get_run(run_id)
-    if job is None:
-        return {"error": f"Run not found: {run_id}"}
-    return {"run_id": run_id, "logs": job["logs"]}
+def get_run_logs(run_id: str, limit: int | None = Query(None, ge=1, le=100),
+                 before: int | None = Query(None, ge=0)):
+    return read_logs(run_id, limit, before) or {"error": f"Run not found: {run_id}"}

@@ -6,6 +6,27 @@ from osii.domain.processing.flows import get_flow
 from osii.domain.processing.jobs import configure_job_store, claim_next_queue_job, get_run, save_run
 
 
+def test_local_simple_flow_keeps_builtin_readers_and_never_queues_model_work(client, temp_data_root, temp_osii_root, monkeypatch):
+    from osii.domain.processing import quick_intake
+    from osii.domain.processing.extractor_selection import default_extractor_routes
+
+    configure_job_store(temp_osii_root)
+    monkeypatch.setattr(quick_intake, "status", lambda *_: pytest.fail("Local reading must not require model checks"))
+    source = temp_data_root / "document.txt"
+    source.write_text("Read without models")
+    response = client.post("/api/runs", json={
+        "queue_paths": [str(source)], "processing_flow_id": quick_intake.LOCAL_FLOW_ID,
+        "build_embeddings": True, "synthesizer_name": "openai.synthesizer",
+        "extractor_overrides": {".txt": "other"},
+    })
+    assert response.is_success, response.text
+    run = get_run(response.json()["id"])
+    assert run["model_targets"] == {}
+    assert run["operations"]["extract"] and not run["operations"]["extractor_overrides"]
+    assert not any(run["operations"][key] for key in ("synthesize", "enrich", "embed"))
+    assert run["processing_flow"]["routes"] == default_extractor_routes()
+
+
 def test_flows_list_without_testing_services_and_enable_all_processes(client, monkeypatch):
     monkeypatch.setattr('requests.post', lambda *a, **kw: pytest.fail('Listing flows must not invoke models'))
     flows = client.get('/api/processing-flows').json()['flows']
@@ -22,6 +43,7 @@ def test_flows_list_without_testing_services_and_enable_all_processes(client, mo
     assert flows[2]["routes"][0]["extractor"] == "banyan.nemotron-parse"
     assert flows[0]['test'] is None
     assert flows[0]['enricher_name']
+    assert flows[0]['enricher_operation'] == "analysis"
     assert flows[0]['routes'][0]['extractor'] == 'local.native-text'
 
 
@@ -61,6 +83,10 @@ def test_queued_flow_survives_config_change_and_worker_restart(client, temp_data
     settings = load_tools_config()
     settings['processing_flows'] = {'bundled': {**{k: v for k, v in before.items() if k not in {'test', 'fingerprint', 'id'}}, 'name': 'Changed later', 'routes': [{'name': 'new', 'extensions': ['*'], 'extractor': 'tika', 'fallbacks': []}]}}
     save_tools_config(settings)
+    changed = client.post("/api/runs", json={
+        "queue_paths": [str(source)], "processing_flow_id": "bundled", "flow_fingerprint": before["fingerprint"],
+    })
+    assert changed.status_code == 409 and "flow changed" in changed.json()["detail"]
     configure_job_store(temp_osii_root)  # reopen the durable queue
     job = claim_next_queue_job('restarted-worker')
     assert job['payload']['routes_snapshot'] == before['routes']
@@ -202,3 +228,62 @@ def test_archived_tika_saved_flow_and_registration_do_not_return_in_setup(client
     assert processors_path().read_bytes() == original
     for flow in client.get("/api/processing-flows").json()["flows"]:
         assert all(not {"tika", "tika_catchall"} & {route["extractor"], *route.get("fallbacks", [])} for route in flow["routes"])
+
+
+def test_flow_sample_and_queue_respect_enabled_processor_kinds(client, temp_data_root, temp_osii_root, monkeypatch):
+    from osii.api import intake_routes
+    configure_job_store(temp_osii_root)
+    flow = {**get_flow(temp_osii_root, "bundled"), "run_synthesis": False,
+            "build_embeddings": False, "enricher_name": "example.wiki"}
+    url = "/api/processing-flows/custom"
+    for invalid in [{"run_synthesis": "false"}, {"enricher_name": "core.field-counts"},
+                    {"synthesizer_name": "stats_keywords", "run_synthesis": True}]:
+        assert client.put(url, json={**flow, **invalid}).status_code == 422
+    saved = client.put(url, json=flow)
+    assert saved.is_success, saved.text
+
+    def probe(request, payload):
+        target, = payload["processors"]
+        assert target["kind"] in {"extractor", "enricher"}
+        result = {"processor": target["name"], "kind": target["kind"], "ok": True}
+        if target["kind"] == "enricher":
+            assert target["per_file"]
+            result.update(operation="synthesis", action="wiki.write")
+        return {"tested_at": "2026-11-19T00:00:00Z", "results": [result]}
+
+    monkeypatch.setattr(intake_routes, "test_intake_processors", probe)
+    report = client.post(url + "/test").json()
+    assert [step["step"] for step in report["results"]] == ["extract", "enrich"]
+    source = temp_data_root / "readme.txt"
+    source.write_text("Sample file")
+    response = client.post("/api/runs", json={"queue_paths": [str(source)], "processing_flow_id": "custom",
+                                             "build_embeddings": True, "synthesizer_name": "ignored"})
+    assert response.is_success, response.text
+    run = get_run(response.json()["id"])
+    assert run["operations"]["enrich"] == "example.wiki"
+    assert run["enricher_operation"] == "synthesis"
+    assert run["enricher_action"] == "wiki.write"
+    assert not run["operations"]["synthesize"] and not run["operations"]["embed"]
+    job = claim_next_queue_job("flow-worker")
+    assert job["run_id"] == run["id"]
+    assert job["payload"]["enricher_name"] == "example.wiki"
+    assert not job["payload"]["synthesizer_name"] and not job["payload"]["build_embeddings"]
+
+
+def test_per_file_flow_cannot_preflight_a_table_processor(client):
+    report = client.post("/api/intake/preflight", json={
+        "processors": [{"kind": "enricher", "name": "core.field-counts", "per_file": True}]
+    }).json()
+    result, = report["results"]
+    assert result["kind"] == "enricher" and result["operation"] == "analysis"
+    assert not result["ok"] and "saved product" in result["diagnostics"]["error"]
+
+
+def test_preflight_reports_local_analysis_without_adding_library_files(client, temp_osii_root):
+    report = client.post("/api/intake/preflight", json={
+        "processors": [{"kind": "enricher", "name": "stats_keywords", "per_file": True}]
+    }).json()
+    result, = report["results"]
+    assert result["ok"], result
+    assert result["operation"] == "analysis" and result["action"] == "analyze"
+    assert not (temp_osii_root / "objects" / "sample").exists()

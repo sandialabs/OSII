@@ -9,10 +9,9 @@ OSII has four processor kinds. Their outputs are deliberately different:
 | Embedder | Ordered numeric vectors with model and dimension identity |
 | Enricher | One or more standard artifacts: `table`, `knowledge_graph`, `entity_list`, or `wiki_markdown` |
 
-The four names in the last row are **enrichment artifact types**, not extractor
-types. A wiki builder consumes already extracted text and may combine many
-documents, so it is an enricher even when people informally call it a wiki
-extractor.
+An artifact’s format describes how to read it. The operation describes how it
+was made. The enricher contract supports enrichment, [analysis](analysis.md)
+and synthesis. A generated wiki is synthesis even when returned by `/v1/enrich`.
 
 ## Extraction outputs
 

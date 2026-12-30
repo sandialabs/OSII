@@ -1,5 +1,7 @@
 # File inventory and progressive processing
 
+For the current local Queue, see [Scan a library without reading file contents](runbook-development.md#scan-a-library-without-reading-file-contents).
+
 > **Archived feature:** resumable discovery, Scan inventory, and scan/staging UI
 > are preserved on `archive/large-volume-discovery-2026-11-19`. The instructions
 > below describe that branch, not the current beta `main` workflow. Main uses

@@ -354,6 +354,21 @@ class DatabaseExplorer:
                 )
         return result
 
+    @contextmanager
+    def record_reader(self, table: str, columns: list[str]):
+        """Share admission, read-only transactions and schema checks with the row viewer."""
+        if not self._admission.acquire(blocking=False):
+            raise QueryBusy("A database query is already running. Retry when it finishes.")
+        try:
+            with self._read() as (conn, schema):
+                allowed = {field["name"] for field in self._relations(conn, schema).get(table, [])}
+                if not columns or not set(columns) <= allowed:
+                    raise QueryUnavailable("This table does not match the installed library schema.")
+                quote = self.engine.dialect.identifier_preparer.quote_identifier
+                yield conn, f"{quote(schema)}.{quote(table)}"
+        finally:
+            self._admission.release()
+
     def schema(self) -> dict:
         with self._read() as (conn, schema):
             tables = self._relations(conn, schema)

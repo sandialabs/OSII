@@ -1,3 +1,5 @@
+import { useListState } from "../../../components/ListHistory";
+import { MoreRows } from "../../../components/MoreRows";
 import type { ReactNode } from "react";
 // src/features/files/components/FileGrid.tsx
 import {
@@ -6,14 +8,14 @@ import {
   Checkbox,
   Button,
   CircularProgress,
-  Grid,
   MenuItem,
   Stack,
   TextField,
-  Typography, ToggleButton, ToggleButtonGroup,
+  Typography, ToggleButton, ToggleButtonGroup, Tooltip,
 } from "@mui/material";
+import { GridViewOutlined, ViewListOutlined } from "@mui/icons-material";
 import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import type { FileCardModel } from "../../../domain/files";
 import { FileCard } from "./FileCard";
@@ -31,10 +33,10 @@ type FileSort =
   | "size-asc";
 
 const SORT_OPTIONS: Array<{ value: FileSort; label: string }> = [
-  { value: "name-asc", label: "Alphabetical (A–Z)" },
-  { value: "name-desc", label: "Alphabetical (Z–A)" },
-  { value: "modified-desc", label: "Most recently modified" },
-  { value: "modified-asc", label: "Oldest modified" },
+  { value: "name-asc", label: "Name (A–Z)" },
+  { value: "name-desc", label: "Name (Z–A)" },
+  { value: "modified-desc", label: "Modified latest" },
+  { value: "modified-asc", label: "Modified earliest" },
   { value: "size-desc", label: "Largest first" },
   { value: "size-asc", label: "Smallest first" },
 ];
@@ -87,6 +89,8 @@ function compareFiles(left: FileCardModel, right: FileCardModel, sort: FileSort)
 
 type FileGridProps = {
   toolbarActions?: ReactNode;
+  fileAction?: (file: FileCardModel) => ReactNode;
+  layout?: "thumbnails" | ((files: FileCardModel[]) => ReactNode);
   files: FileCardModel[];
   title?: string;
   subtitle?: string;
@@ -102,6 +106,8 @@ type FileGridProps = {
 export function FileGrid({
   files,
   toolbarActions,
+  fileAction,
+  layout,
   title,
   subtitle,
   isLoading = false,
@@ -112,14 +118,13 @@ export function FileGrid({
   selectedIds,
   onToggle,
 }: FileGridProps) {
-  const {query:displayQuery}=useFileDisplay();
-  const display=displayQuery.data?.settings ?? defaultFileDisplay;
-  const [viewOverride,setViewOverride]=useState<FileDisplay["view"]|null>(null);
-  const view=viewOverride ?? display.view;
-  useEffect(()=>setViewOverride(null),[display.view]);
-  const [visibleCount, setVisibleCount] = useState(FILES_PER_PAGE);
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<FileSort>("name-asc");
+  const { query: displayQuery } = useFileDisplay();
+  const display = displayQuery.data?.settings ?? defaultFileDisplay;
+  const [viewOverride, setViewOverride] = useListState<FileDisplay["view"] | null>("layout", null);
+  const view = layout ? "thumbnails" : viewOverride ?? display.view;
+  const [visibleCount, setVisibleCount] = useListState("visible", FILES_PER_PAGE);
+  const [query, setQuery] = useListState("query", "");
+  const [sort, setSort] = useListState<FileSort>("sort", "name-asc");
   const filteredFiles = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const matchingFiles = normalizedQuery
@@ -137,12 +142,8 @@ export function FileGrid({
     [filteredFiles, visibleCount],
   );
 
-  const previews = useFilePreviews(visibleFiles.map(file => file.fileId),
+  const previews = useFilePreviews(typeof layout === "function" ? [] : visibleFiles.map(file => file.fileId),
     display.show_name && display.name_source === "descriptive_title");
-
-  useEffect(() => {
-    setVisibleCount(FILES_PER_PAGE);
-  }, [files, query, sort]);
 
   if (isLoading) {
     return (
@@ -181,28 +182,30 @@ export function FileGrid({
 
       {files.length > 0 || toolbarActions ? (
         <Stack
-          direction={{ xs: "column", sm: "row" }}
-          spacing={1}
-          alignItems={{ sm: "center" }}
+          direction="row"
+          gap={1}
+          flexWrap="wrap"
+          alignItems="center"
+          sx={{ "& .MuiButton-root": { textTransform: "none" } }}
         >
           <TextField
             size="small"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => { setQuery(event.target.value); setVisibleCount(FILES_PER_PAGE); }}
             placeholder="Filter by filename, path, or file type"
-            aria-label="Filter files"
+            inputProps={{ "aria-label": "Filter files" }}
             InputProps={{
               startAdornment: <SearchOutlinedIcon fontSize="small" sx={{ mr: 1, color: "text.secondary" }} />,
             }}
-            sx={{ flex: 1, minWidth: { sm: 280 } }}
+            sx={{ flex: "1 1 240px", minWidth: 0 }}
           />
           <TextField
             select
             size="small"
             label="Sort files"
             value={sort}
-            onChange={(event) => setSort(event.target.value as FileSort)}
-            sx={{ minWidth: 220 }}
+            onChange={(event) => { setSort(event.target.value as FileSort); setVisibleCount(FILES_PER_PAGE); }}
+            sx={{ width: { xs: 155, sm: 200 }, maxWidth: "100%" }}
           >
             {SORT_OPTIONS.map((option) => (
               <MenuItem key={option.value} value={option.value}>
@@ -210,7 +213,11 @@ export function FileGrid({
               </MenuItem>
             ))}
           </TextField>
-          <ToggleButtonGroup exclusive size="small" value={view} aria-label="Files layout" onChange={(_,value)=>{if(value)setViewOverride(value);}}><ToggleButton value="thumbnails">Thumbnails</ToggleButton><ToggleButton value="list">List</ToggleButton></ToggleButtonGroup>
+          {!layout && <ToggleButtonGroup exclusive size="small" value={view} aria-label="Files layout"
+            onChange={(_, value) => { if (value) setViewOverride(value); }}>
+            <Tooltip title="Thumbnails"><ToggleButton value="thumbnails" aria-label="Thumbnails"><GridViewOutlined fontSize="small" /></ToggleButton></Tooltip>
+            <Tooltip title="List"><ToggleButton value="list" aria-label="List"><ViewListOutlined fontSize="small" /></ToggleButton></Tooltip>
+          </ToggleButtonGroup>}
           {toolbarActions}
         </Stack>
       ) : null}
@@ -221,7 +228,7 @@ export function FileGrid({
       ) : filteredFiles.length === 0 ? (
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
           <Typography color="text.secondary">No files match “{query.trim()}”.</Typography>
-          <Button size="small" onClick={() => setQuery("")}>Clear filter</Button>
+          <Button size="small" onClick={() => { setQuery(""); setVisibleCount(FILES_PER_PAGE); }}>Clear filter</Button>
         </Stack>
       ) : (
         <Stack spacing={1}>
@@ -230,22 +237,32 @@ export function FileGrid({
               {filteredFiles.length} of {files.length} files match
             </Typography>
           ) : null}
-          <Grid container spacing={1.5}>
+          {typeof layout === "function" ? layout(visibleFiles) : <Box sx={{
+            display: "grid", gap: view === "list" ? 0.5 : 1.5,
+            gridTemplateColumns: view === "list" ? "minmax(0, 1fr)" : "repeat(auto-fill, minmax(min(170px, 100%), 1fr))",
+          }}>
             {visibleFiles.map((file) => {
               const preview = previews.items[file.fileId];
               return (
-              <Grid item xs={12} sm={view==="list"?12:6} md={view==="list"?12:4} lg={view==="list"?12:3} xl={view==="list"?12:2} key={file.fileId}>
-                <Box sx={{ position: "relative" }}>
+                <Box key={file.fileId} sx={{
+                  position: "relative", pl: view === "list" && onToggle ? 5 : 0, pr: view === "list" && fileAction ? 5 : 0,
+                  "@media (hover: hover)": {
+                    "& .file-action": { opacity: 0 },
+                    "&:hover .file-action, &:focus-within .file-action": { opacity: 1 },
+                  },
+                }}>
                   {onToggle && <Checkbox checked={selectedIds?.has(file.fileId) ?? false} onChange={() => onToggle(file.fileId)}
                     inputProps={{ "aria-label": `Select ${file.title}` }} sx={{ position: "absolute", top: 4, left: 4, zIndex: 1, bgcolor: "background.paper", borderRadius: 1 }} />}
                   <FileCard file={{ ...file, textPreview: preview?.text_preview,
                     synthesisPreview: preview?.synthesis_preview || file.synthesisPreview,
                     descriptiveTitle: preview?.descriptive_title }} onOpen={onOpen} display={display} list={view === "list"} />
+                  {fileAction && <Box className="file-action" sx={{
+                    position: "absolute", top: 4, right: 4, bgcolor: "background.paper", borderRadius: 1,
+                  }}>{fileAction(file)}</Box>}
                 </Box>
-              </Grid>
               );
             })}
-          </Grid>
+          </Box>}
         </Stack>
       )}
 
@@ -255,13 +272,7 @@ export function FileGrid({
             Showing {Math.min(visibleCount, filteredFiles.length)} of {filteredFiles.length} matching files
           </Typography>
           {visibleCount < filteredFiles.length ? (
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => setVisibleCount((count) => count + FILES_PER_PAGE)}
-            >
-              Load {Math.min(FILES_PER_PAGE, filteredFiles.length - visibleCount)} more
-            </Button>
+            <MoreRows cursor={visibleCount} load={() => setVisibleCount((count) => count + FILES_PER_PAGE)}>Load {Math.min(FILES_PER_PAGE, filteredFiles.length - visibleCount)} more</MoreRows>
           ) : null}
         </Stack>
       ) : null}

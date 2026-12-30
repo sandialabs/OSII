@@ -10,6 +10,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      // The desktop chooser checks that the browser's Origin matches Host.
+      "^/api/browse/choose-(folder|files)$": { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false },
       "/api": `http://127.0.0.1:${apiPort}`,
       "/artifact": `http://127.0.0.1:${apiPort}`,
       "/chat-api": {

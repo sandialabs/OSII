@@ -146,7 +146,7 @@ export function CollectionSuggestions({
       </Stack>
       {result && !result.can_prompt && (
         <Typography variant="caption" color="text.secondary">
-          A chat model must be configured in Setup to use a prompt. Starter
+          Connect a chat model in Intake &amp; Setup to use a prompt. Starter
           suggestions use saved library data.
         </Typography>
       )}

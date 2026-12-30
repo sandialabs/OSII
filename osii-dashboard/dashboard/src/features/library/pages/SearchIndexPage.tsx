@@ -1,3 +1,6 @@
+import { ToolHistory } from "../../../components/discovery/ToolHistory";
+import { ToolTitle } from "../../../components/workbench/ToolWorkspace";
+import { activeEmbedder } from "../../../domain/workflow";
 import { Alert, Button, LinearProgress, Paper, Stack, Typography } from "@mui/material";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -26,7 +29,7 @@ export function SearchIndexPage() {
     },
   });
 
-  const embedder = readiness.data?.embedders.find(item => item.id === readiness.data?.defaults.embedder);
+  const embedder = activeEmbedder(readiness.data);
   const semanticEmbedderReady = Boolean(embedder?.available && !embedder.lexical && embedder.id !== "local.hashing");
   const defaults = flows.data?.flows.find(flow => flow.id === "bundled");
   const processing = overview.data?.processing;
@@ -43,10 +46,13 @@ export function SearchIndexPage() {
 
   return (
     <Stack spacing={2} sx={{ maxWidth: 880 }}>
-      <Typography component="h1" variant="h5" fontWeight={750}>Search index</Typography>
+      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+        <ToolTitle title="Search index" icon="search" help="Build or replace the index for the whole library. The embedding model uses saved text to make related passages searchable. Follow the run in Queue." />
+        <ToolHistory tool="index" />
+      </Stack>
       <Paper variant="outlined" sx={{ p: 2 }}>
         <Stack spacing={1.5}>
-          <Typography variant="body2">Build a semantic search index from your library’s saved text.</Typography>
+          <Typography component="h2" fontWeight={700}>Entire library</Typography>
           {loading && <LinearProgress aria-label="Checking index readiness" />}
           {processing && <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap>
             <Typography variant="body2">Saved text <strong>{textCount.toLocaleString()}/{overview.data?.file_count.toLocaleString()}</strong></Typography>
@@ -54,8 +60,8 @@ export function SearchIndexPage() {
             {semanticEmbedderReady && <Typography variant="body2">Embedding model <strong>{embedder?.model || embedder?.display_name}</strong></Typography>}
           </Stack>}
           {readiness.isSuccess && !semanticEmbedderReady && (
-            <Alert severity="warning" action={<Button component={Link} to="/admin/processors?step=embedding">Model setup</Button>}>
-              Connect a working semantic embedding model.
+            <Alert severity="warning" action={<Button component={Link} to="/intake/advanced#models">Model setup</Button>}>
+              Connect an embedding model for AI-powered search.
             </Alert>
           )}
           {overview.isSuccess && (!textCount || unread > 0) && (

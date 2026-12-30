@@ -15,7 +15,10 @@ from osii.configuration import (
     resolve_tool_models,
     load_tools_config,
     save_tools_config,
+    tool_for_processor,
 )
+from osii.domain.model_provider_config import ADAPTERS
+from osii.domain.processor_models import save_bindings
 
 
 router = APIRouter(prefix="/api/admin/processors", tags=["processor-administration"])
@@ -154,6 +157,7 @@ def _tool_from_descriptor(
         "display_name": str(descriptor.get("display_name") or descriptor["name"]),
         "kind": str(descriptor["kind"]),
         "runtime": {"mode": "external", "endpoint": base_url},
+        "model_requirements": descriptor.get("model_requirements") or {},
         "model_access": _model_access(payload, descriptor, osii_root),
     }
 
@@ -182,6 +186,31 @@ async def create_processor_endpoint(request: Request, payload: dict):
     tool = _tool_from_descriptor({**payload, "base_url": base_url}, descriptor, osii_root)
     _save_tool(osii_root, tool_id, tool)
     return {"processor": next(item for item in _records(osii_root) if item["id"] == tool_id)}
+
+
+@router.put("/{processor_id}/models")
+def set_processor_models(request: Request, processor_id: str, bindings: dict[str, str]):
+    root = request.app.state.osii_root.resolve()
+    registration = tool_for_processor(processor_id, root)
+    requirements = {}
+    if registration:
+        _, tool = registration
+        address = (tool.get("runtime") or {}).get("endpoint", "")
+        descriptor = _cached_descriptor(address) if address else {}
+        if descriptor and descriptor.get("name") != processor_id:
+            raise HTTPException(409, "The endpoint now advertises a different processor.")
+        requirements = descriptor.get("model_requirements") or tool.get("model_requirements", {})
+    elif processor_id not in ADAPTERS:
+        from osii.processors.remote import discover_remote_processors
+        descriptor = next((item for item in discover_remote_processors() if item.get("name") == processor_id), None)
+        if not descriptor:
+            raise HTTPException(404, "Processor not found.")
+        requirements = descriptor.get("model_requirements") or {}
+    try:
+        save_bindings(root, processor_id, requirements, bindings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"saved": True}
 
 
 @router.put("/{endpoint_id}")

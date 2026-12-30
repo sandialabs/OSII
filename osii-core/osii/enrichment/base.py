@@ -20,6 +20,7 @@ class BaseEnricher(ABC):
     display_name: str = "Base Enricher"
     description: str = "Abstract enrichment producer."
     version: str = "1.0"
+    operation: str = "enrichment"
     config_schema: ClassVar[dict[str, Any]] = {}
 
     def describe(self) -> dict[str, Any]:
@@ -28,6 +29,7 @@ class BaseEnricher(ABC):
             "display_name": self.display_name,
             "description": self.description,
             "version": self.version,
+            "operation": self.operation,
             "config_schema": self.config_schema,
         }
 

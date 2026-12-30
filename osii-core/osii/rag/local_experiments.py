@@ -5,6 +5,7 @@ snapshot of a concurrently edited filesystem. No rebuild or configuration writes
 are initiated by profile selection.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 from dataclasses import asdict
 import hashlib
 import importlib.util
@@ -20,7 +21,8 @@ from osii.rag.models import ChatRequest, ChatResponse, CitationModel, CompareReq
 from osii.rag.strategies import Decision, Evidence, Question, Scope, StrategyError
 from osii.rag.strategies.decisions import decision_messages, parse_decision
 from osii.rag.strategies.experiments import run_profile
-from osii.rag.strategies.profiles import PROFILES, get_profile
+from osii.rag.strategies.profiles import PROFILES, get_profile, strategy_guide
+from osii.rag.strategies.tracing import AgentTrace
 
 
 class CorpusChanged(StrategyError):
@@ -33,7 +35,7 @@ def _model(settings):
     return primary, model if primary != "extractive" else "extractive"
 
 
-def profile_catalog(root: Path, reranker=None) -> dict:
+def profile_catalog(root: Path, reranker=None, *, postgres: bool = False) -> dict:
     settings = get_chat_settings(root)
     primary, model = _model(settings)
     installed = importlib.util.find_spec("haystack") is not None
@@ -45,14 +47,16 @@ def profile_catalog(root: Path, reranker=None) -> dict:
         elif profile.rerank and reranker is None:
             reason = "No Core RAG reranker is configured. See the RAG authoring guide."
         elif profile.strategy == "iterative" and primary == "extractive":
-            reason = "Select a chat model in Setup for iterative query planning."
+            reason = "Select a chat model in Intake & Setup for iterative query planning."
         items.append({**asdict(profile), "available": reason is None, "unavailable_reason": reason})
-    return {"profiles": items, "chat_model": model, "provider": primary}
+    return {"profiles": items, "chat_model": model, "provider": primary,
+            "guides": [strategy_guide(profile, postgres=postgres) for profile in (None, *PROFILES)]}
 
 
 class _Session:
     def __init__(self, root: Path, request, reranker=None, library=None):
         self.library = library
+        self.include_trace = request.include_trace
         self.root, self.scope, self.reranker = root.resolve(), deepcopy(request.scope.model_dump()), reranker
         self.question = Question(request.query, Scope(self.scope["scope_type"],
             self.scope.get({"folder": "folder_id", "collection": "collection_id", "object": "file_id"}.get(self.scope["scope_type"], "")) or ""),
@@ -129,20 +133,34 @@ class _Session:
         if not capability["available"]:
             raise StrategyError(capability["unavailable_reason"])
         actual_modes, calls = [], []
+        trace = AgentTrace(identifier) if self.include_trace else None
+        trace_args = {"trace": trace} if trace else {}
         self.guard()
 
         def retrieve(query, *, top_k):
+            with (trace.span("retrieval", "Search the selected scope", query=query, scope=self.scope,
+                             mode=profile.retrieval, top_k=top_k) if trace else nullcontext()) as stage:
+                values = scoped_passages(query, top_k=top_k)
+                if stage:
+                    stage.items = [{**self.rows[item.id], **asdict(item), "rank": rank}
+                                   for rank, item in enumerate(values, 1)]
+                    stage.outputs.update(output_count=len(values), retrieval_mode=actual_modes[-1])
+                return values
+
+        def scoped_passages(query, *, top_k):
             self.guard()
             manifest = self.root / "embeddings/chunks/chunks.jsonl"
             if self.library is not None:
                 from osii.domain.storage.retrieval import RetrievalRequest
-                found=self.library.retrieve(RetrievalRequest(query,self.library.scope(self.scope),profile.retrieval,top_k))
+                found=self.library.retrieve(RetrievalRequest(query,self.library.scope(self.scope),profile.retrieval,top_k),
+                                            **trace_args)
                 mode,rows=found.actual_mode,found.legacy_rows()
                 self.rows_for_query=deepcopy(rows)
             elif not manifest.is_file():
                 mode, rows = "empty", []
             else:
-                mode, rows = dashboard_search(self.root, query=query, mode=profile.retrieval, top_k=top_k, scope=deepcopy(self.scope))
+                mode, rows = dashboard_search(self.root, query=query, mode=profile.retrieval, top_k=top_k,
+                                              scope=deepcopy(self.scope), **trace_args)
             rows = [row for row in rows[:top_k] if (row["file_id"] in self.filters if self.library is not None else
                 file_matches_scope(file_id=row["file_id"],source_relpath=row.get("source_relpath", ""),scope_filters=self.filters))]
             passages = self.indexed_passages(rows)
@@ -178,19 +196,48 @@ class _Session:
             return values
 
         def decide(context):
+            with (trace.span("decision", "Choose an answer or next action",
+                             input_count=len(context.evidence), can_retrieve=context.can_retrieve)
+                  if trace else nullcontext()) as stage:
+                decision = make_decision(context)
+                if stage:
+                    stage.outputs.update(action=decision.action, follow_up_query=decision.query,
+                                         citation_ids=list(decision.citation_ids), model=decision.model)
+                return decision
+
+        def make_decision(context):
             self.guard()
             if not context.evidence:
                 return Decision("abstain", model=self.model)
             if self.primary == "extractive":
                 return Decision("answer", answer="Source excerpts (extractive baseline):\n\n" + "\n\n".join(e.text for e in context.evidence[:5]),
                     citation_ids=tuple(e.id for e in context.evidence[:5]), model="extractive")
-            content, usage, model = complete_experiment_messages(provider=self.primary, settings=self.settings,
-                model=self.model, messages=decision_messages(context), max_tokens=min(900, self.settings.chat_max_tokens))
-            calls.append({"model": model, "usage": usage})
+            messages = decision_messages(context)
+            token_limit = min(900, self.settings.chat_max_tokens)
+            with (trace.span("generation", "Ask configured chat model", model=self.model,
+                             provider=self.primary, messages=messages, output_token_limit=token_limit)
+                  if trace else nullcontext()) as stage:
+                call = {"model": self.model, "usage": {}, "status": "error"}
+                calls.append(call)
+                content, usage, model = complete_experiment_messages(provider=self.primary, settings=self.settings,
+                    model=self.model, messages=messages, max_tokens=token_limit)
+                call.update(model=model, usage=usage, status="completed")
+                if stage:
+                    stage.outputs.update(response=content[:16000], response_truncated=len(content) > 16000,
+                                         usage=usage, model=model)
             self.guard()
             return parse_decision(content, model=model, usage=usage)
 
-        experiment = run_profile(self.question, profile, retrieve=retrieve, decide=decide, reranker=self.reranker)
+        try:
+            experiment = run_profile(self.question, profile, retrieve=retrieve, decide=decide,
+                                     reranker=self.reranker, trace=trace)
+        except CorpusChanged:
+            raise
+        except StrategyError as exc:
+            if trace:
+                exc.agent_trace = trace.export(scope=self.scope, corpus_check=self.corpus_check,
+                    stop_reason="error", chat_calls=len(calls), chat_usage=calls)
+            raise
         self.guard()
         result = experiment.result
         citations = [CitationModel(**{k: self.rows[e.id].get(k) for k in
@@ -200,13 +247,16 @@ class _Session:
             warnings.append("Hybrid retrieval used a keyword fallback; compatible semantic results were unavailable.")
         if "empty" in actual_modes:
             warnings.append("No chunk index is available. Process documents in Intake before comparing retrieval quality.")
-        trace = {**asdict(experiment), "profile": asdict(profile), "corpus_check": self.corpus_check,
+        details = {**asdict(experiment), "profile": asdict(profile), "corpus_check": self.corpus_check,
             "consistency": "postgres-revision-guard" if self.library is not None else "local-read-guard", "actual_retrieval_modes": actual_modes, "chat_calls": len(calls),
             "chat_usage": calls, "reranker_calls": sum(event.reranker_called for event in experiment.retrieval),
             "usage_scope": "Chat calls are measured; query embedding and custom reranker token usage is not reported by these adapters.", "warnings": warnings}
         return ChatResponse(answer=result.answer, citations=citations, provider=self.primary, model=calls[-1]["model"] if calls else self.model,
             retrieval_mode="hybrid" if "hybrid" in actual_modes else actual_modes[0] if actual_modes else "empty",
-            profile_id=profile.id, experiment=trace)
+            profile_id=profile.id, experiment=details,
+            agent_trace=trace.export(scope=self.scope, corpus_check=self.corpus_check,
+                stop_reason=result.stop_reason, chat_calls=len(calls), chat_usage=calls, warnings=warnings,
+                usage_scope=details["usage_scope"]) if trace else None)
 
 
 def answer_experiment(root: Path, request: ChatRequest, *, reranker=None, library=None) -> ChatResponse:
@@ -227,6 +277,7 @@ def compare_profiles(root: Path, request: CompareRequest, *, reranker=None, libr
         except CorpusChanged:
             raise
         except StrategyError as exc:
-            runs.append(ComparedRun(profile_id=identifier, status="error", error=str(exc)))
+            runs.append(ComparedRun(profile_id=identifier, status="error", error=str(exc),
+                                    agent_trace=getattr(exc, "agent_trace", None)))
     session.guard()
     return ComparisonResponse(query=request.query, scope=request.scope, corpus_check=session.corpus_check, model=session.model, runs=runs)

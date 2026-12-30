@@ -1,48 +1,34 @@
 import { useState } from "react";
 import {
-  Alert, Autocomplete, Button, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControlLabel, LinearProgress, MenuItem, Radio, RadioGroup, Stack, TextField, Typography,
+  Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle,
+  FormControlLabel, LinearProgress, Radio, RadioGroup, Stack, Typography,
 } from "@mui/material";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { findCatalogFiles, queueObjectExtraction } from "../../../api/objects";
+import { useMutation } from "@tanstack/react-query";
+import { queueObjectExtraction } from "../../../api/objects";
 import { runCollectionSynthesis, runObjectSynthesis } from "../../../api/jobs";
-import { createProcessingRun, queueSavedFileEmbeddings, type QueueStage } from "../../../api/queue";
+import { createProcessingRun, queueSavedFileEmbeddings } from "../../../api/queue";
 import type { ScopeDescribeRequest } from "../../../api/types";
 import { ScopePicker } from "../../../components/discovery/ScopePicker";
 import { sourceExtension } from "../../../domain/fileCompatibility";
+import { actionLabels } from "../../../domain/processorActions";
 import { ToolActionPanel } from "../../files/components/ToolActionPanel";
-import { actionLabels, hasQueueScope, QueueActionMap, useQueueActions, type QueueTarget } from "./QueueActionMap";
+import { hasQueueScope, QueueActionMap, useQueueActions, type QueueChoice, type QueueTarget } from "./QueueActionMap";
 
-const scopeLabels = { object: "File", folder: "Folder", collection: "Collection", root: "Library" };
-const emptyScope: Record<ScopeDescribeRequest["scope_type"], ScopeDescribeRequest> = {
-  object: { scope_type: "object", file_id: "" },
-  folder: { scope_type: "folder", folder_id: "" },
-  collection: { scope_type: "collection", collection_id: "" },
-  root: { scope_type: "root" },
-};
-
-export function QueueActionDialog({ target, initialStage, onClose, onQueued }: {
+export function QueueActionDialog({ target, initialChoice, onClose, onQueued }: {
   target: QueueTarget | null;
-  initialStage?: QueueStage;
+  initialChoice?: QueueChoice;
   onClose: () => void;
   onQueued: (runId: string) => void;
 }) {
-  const [scope, setScope] = useState(target ? target.scope : emptyScope.object);
-  const [file, setFile] = useState<Awaited<ReturnType<typeof findCatalogFiles>>["items"][number] | null>(null);
-  const [search, setSearch] = useState("");
-  const [choice, setChoice] = useState("");
-  const [stage, setStage] = useState(initialStage);
-  const files = useQuery({
-    queryKey: ["queue-target-files", search],
-    queryFn: ({ signal }) => findCatalogFiles(search, signal),
-    enabled: !target && scope?.scope_type === "object",
-  });
-  const filename = file?.filename ?? target?.name;
+  const [scope, setScope] = useState<ScopeDescribeRequest | null>(target ? target.scope : { scope_type: "object", file_id: "" });
+  const [filename, setFilename] = useState(target?.name);
+  const [processorId, setProcessorId] = useState("");
+  const [task, setTask] = useState(initialChoice);
   const { actions, catalog, document, kind: type } = useQueueActions(target ?? { scope, path: null, name: filename ?? "" });
-  const selected = actions.find(option => option.stage === stage);
-  const methods = selected?.methods ?? [];
-  const embed = stage === "embedding" && !selected?.reason;
-  const method = methods.find(item => item.id === choice) ?? (methods.length === 1 ? methods[0] : undefined);
+  const selected = actions.find(option => option.stage === task?.stage);
+  const methods = selected?.choices.find(option => option.action === task?.action)?.methods ?? [];
+  const embed = task?.stage === "embedding" && !selected?.reason;
+  const method = methods.find(item => item.id === processorId) ?? (methods.length === 1 ? methods[0] : undefined);
   const scopeTool = method?.execution === "scope";
   const job = useMutation({
     mutationFn: async () => {
@@ -71,49 +57,27 @@ export function QueueActionDialog({ target, initialStage, onClose, onQueued }: {
     },
     onSuccess: onQueued,
   });
-  const chooseScope = (next: ScopeDescribeRequest) => {
+  const chooseScope = (next: ScopeDescribeRequest, item?: { label: string }) => {
     setScope(next);
-    setFile(null);
-    setSearch("");
-    setStage(undefined);
-    setChoice("");
+    setFilename(item?.label);
+    setTask(undefined);
+    setProcessorId("");
     job.reset();
   };
   const locked = job.isPending;
   return <Dialog open onClose={locked ? undefined : onClose} fullWidth maxWidth="sm">
-    <DialogTitle>{initialStage ? actionLabels[initialStage] : "Queue action"}</DialogTitle>
+    <DialogTitle>{initialChoice ? actionLabels[initialChoice.action] : "New run"}</DialogTitle>
     <DialogContent>
       <Stack spacing={1.5} sx={{ pt: 1 }}>
-        {target ? <Typography variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>{target.name}</Typography> : <>
-          <TextField select size="small" label="Scope" value={type} disabled={locked}
-            onChange={event => chooseScope(emptyScope[event.target.value as typeof type])}>
-            {Object.entries(scopeLabels).map(([kind, label]) => <MenuItem key={kind} value={kind}>{label}</MenuItem>)}
-          </TextField>
-          {type === "object" ? <Autocomplete size="small" options={files.data?.items ?? []} value={file} loading={files.isFetching}
-            disabled={locked} filterOptions={options => options} getOptionLabel={option => option.filename}
-            isOptionEqualToValue={(a, b) => a.file_id === b.file_id} getOptionKey={option => option.file_id}
-            onInputChange={(_, input, reason) => { if (reason === "input" || reason === "clear") setSearch(input); }}
-            onChange={(_, item) => {
-              setFile(item);
-              setScope({ scope_type: "object", file_id: item?.file_id ?? "" });
-              setStage(undefined);
-              setChoice("");
-              job.reset();
-            }}
-            renderInput={params => <TextField {...params} label="Find a saved file" />}
-            renderOption={(props, option) => <li {...props} key={option.file_id}><Stack minWidth={0}>
-              <Typography variant="body2">{option.filename}</Typography>
-              <Typography variant="caption" color="text.secondary" noWrap>{option.source_relpath}</Typography>
-            </Stack></li>} />
-            : scope && scope.scope_type !== "root" && <ScopePicker value={scope} onChange={chooseScope} allowedTypes={[scope.scope_type]} disabled={locked} />}
-        </>}
+        {target ? <Typography variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>{target.name}</Typography>
+          : scope && <ScopePicker value={scope} onChange={chooseScope} disabled={locked} stacked />}
         {catalog.isPending && <LinearProgress aria-label="Loading actions" />}
-        {(catalog.error || files.error || job.error) && <Alert severity="error">{(catalog.error || files.error || job.error)?.message}</Alert>}
-        {!initialStage && hasQueueScope(scope) && <QueueActionMap actions={actions} value={stage} disabled={locked}
-          onChoose={next => { setStage(next); setChoice(""); job.reset(); }} />}
+        {(catalog.error || job.error) && <Alert severity="error">{(catalog.error || job.error)?.message}</Alert>}
+        {!initialChoice && hasQueueScope(scope) && <QueueActionMap actions={actions} value={task} disabled={locked}
+          onChoose={next => { setTask(next); setProcessorId(""); job.reset(); }} />}
         {selected?.reason && <Typography variant="body2" color="text.secondary">{selected.reason}</Typography>}
-        {!selected?.reason && methods.length > 1 && <RadioGroup aria-label="Processor" value={choice}
-          onChange={event => { setChoice(event.target.value); job.reset(); }}>
+        {!selected?.reason && methods.length > 1 && <RadioGroup aria-label="Processor" value={processorId}
+          onChange={event => { setProcessorId(event.target.value); job.reset(); }}>
           {methods.map(item => <FormControlLabel key={item.id} value={item.id} disabled={locked}
             control={<Radio size="small" sx={{ p: 0.5 }} />} label={item.label} sx={{ mx: 0 }} />)}
         </RadioGroup>}

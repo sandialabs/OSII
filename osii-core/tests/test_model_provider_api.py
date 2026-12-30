@@ -493,6 +493,42 @@ def test_explicit_model_probe_preserves_defaults(client, monkeypatch, capability
     assert load_models_config() == before
 
 
+def test_saved_advanced_options_apply_to_model_tests_and_can_be_cleared(client, monkeypatch):
+    from osii.configuration import load_models_config
+    provider = "/api/admin/model-providers/controlled"
+    response = client.put(provider, json={
+        "type": "openai", "base_url": "https://test.invalid/v1", "enabled": True,
+        "chat_model": "writer", "embedding_model": "embedding",
+        "advanced": {
+            "chat": {"temperature": 0.4, "token_parameter": "max_completion_tokens"},
+            "embeddings": {"dimensions": 2},
+            "project": "proj_example",
+        },
+    })
+    assert response.status_code == 200, response.text
+    models = load_models_config()["models"]
+    assert models["controlled"]["advanced"] == models["controlled-embedding"]["advanced"]
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        data = {"data": [{"embedding": [0.1, 0.2]}]} if url.endswith("/embeddings") else {
+            "choices": [{"message": {"content": "OK"}}]}
+        return FakeResponse(payload=data)
+
+    monkeypatch.setattr("requests.post", post)
+    for capability, model in [("chat", "writer"), ("embedding", "embedding")]:
+        result = client.post(provider + "/test-model", json={"capability": capability, "model": model})
+        assert result.json()["ok"], result.text
+    assert calls[0]["json"]["temperature"] == 0.4
+    assert "max_completion_tokens" in calls[0]["json"]
+    assert calls[1]["json"]["dimensions"] == 2
+    assert all(call["headers"]["OpenAI-Project"] == "proj_example" for call in calls)
+    assert client.put(provider, json={"advanced": {"limits": {"requests_per_minute": -1}}}).status_code == 422
+    assert client.put(provider, json={"advanced": {}}).status_code == 200
+    assert "advanced" not in load_models_config()["models"]["controlled"]
+
+
 def test_explicit_model_probe_validates_input(client):
     assert client.post("/api/admin/model-providers/absent/test-model", json={"model": "x", "capability": "chat"}).status_code == 404
     client.put("/api/admin/model-providers/probe", json={"type": "openai", "base_url": "https://test.invalid/v1"})

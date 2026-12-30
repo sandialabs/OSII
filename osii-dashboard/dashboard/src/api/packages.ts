@@ -1,4 +1,4 @@
-import { ApiError, buildApiUrl } from "./client";
+import { ApiError, buildApiUrl, buildHeaders } from "./client";
 
 export type PackageImportResult = {
   ok: boolean;
@@ -12,7 +12,7 @@ export type PackageImportResult = {
 export async function importOsiiPackage(file: File): Promise<PackageImportResult> {
   const body = new FormData();
   body.append("package", file);
-  const response = await fetch(buildApiUrl("/api/packages/import"), { method: "POST", body });
+  const response = await fetch(buildApiUrl("/api/packages/import"), { method: "POST", headers: buildHeaders(), body });
   const data = await response.json();
   if (!response.ok) {
     const detail = typeof data?.detail === "string" ? data.detail : `Import failed with status ${response.status}`;

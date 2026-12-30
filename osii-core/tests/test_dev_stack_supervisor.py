@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 
@@ -255,12 +256,17 @@ def test_service_plan_uses_nested_components_without_concurrent_uv_sync():
     assert "tesseract-opencv" not in by_name
     assert by_name["csv-extractor"].port == 8097
     assert by_name["collection-table"].port == 8098
+    assert by_name["structured-evidence"].port == 8115
     assert by_name["banyan"].port == 8101
     assert by_name["banyan"].working_directory == ROOT / "osii-processor-modules" / "banyan"
     assert "banyan_extract.integrations.osii_extractor:app" in by_name["banyan"].command
     environments = {dict(service.environment)["UV_PROJECT_ENVIRONMENT"]
                     for service in services if service.working_directory.is_relative_to(ROOT / "osii-processor-modules")}
-    assert len(environments) == 3
+    assert by_name["semantic-evidence"].port == 8116
+    assert len(environments) == len({
+        service.working_directory for service in services
+        if service.working_directory.is_relative_to(ROOT / "osii-processor-modules")
+    })
     assert "tika" not in by_name
     assert str(ROOT / "osii-env") not in environments
 
@@ -269,7 +275,7 @@ def test_toolbox_opt_out_retains_manual_controls_and_core_only_omits_services():
     env = {"OSII_START_PROCESSOR_MODULES": "false"}
     services = DEV_STACK.service_commands("uv", "npm", env, core_only=False)
     tools = [s for s in services if s.working_directory.is_relative_to(ROOT / "osii-processor-modules")]
-    assert len(tools) == 5 and all(not s.start_automatically for s in tools)
+    assert tools and all(not s.start_automatically for s in tools)
     assert all("--no-sync" not in s.command for s in tools)
     core = DEV_STACK.service_commands("uv", "npm", {}, core_only=True)
     assert {s.name for s in core} == {"api", "worker", "dashboard"}
@@ -304,9 +310,14 @@ def test_toolbox_environment_registers_custom_ports_without_changing_routes(monk
     assert "http://127.0.0.1:18101" in DEV_STACK.build_environment(False)["OSII_PROCESSORS"].split(",")
 
 
-@pytest.mark.parametrize("enabled, core_only, expected", [(True, False, 3), (False, False, 0), (True, True, 0)])
-def test_toolbox_dependencies_prepare_once_per_isolated_environment(monkeypatch, tmp_path, enabled, core_only, expected):
-    for manifest in (ROOT / "osii-processor-modules").glob("*/processor-module.toml"):
+@pytest.mark.parametrize("enabled, core_only", [(True, False), (False, False), (True, True)])
+def test_toolbox_dependencies_prepare_once_per_isolated_environment(monkeypatch, tmp_path, enabled, core_only):
+    manifests = list((ROOT / "osii-processor-modules").glob("*/processor-module.toml"))
+    expected = sum(
+        any(item.get("enabled_by_default", True) for item in tomllib.loads(path.read_text())["processors"])
+        for path in manifests
+    ) if enabled and not core_only else 0
+    for manifest in manifests:
         target = tmp_path / "osii-processor-modules" / manifest.parent.name
         target.mkdir(parents=True)
         shutil.copyfile(manifest, target / manifest.name)

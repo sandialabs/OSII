@@ -5,6 +5,7 @@ from pathlib import Path
 
 import tomli_w
 
+from osii.domain.file_visibility import managed_roots
 from osii.domain.processing.intake import expand_queue_to_files
 from osii.domain.storage.root_descriptor import write_root_toml
 from osii.domain.storage.folders import folder_stats, get_or_create_folder_id
@@ -126,6 +127,7 @@ def main():
         max_total_size=None,
         shared_root=data_root,
         upload_root=data_root,
+        skipped_roots=managed_roots(osii_root),
     )
 
     parser_routes_path = Path("config/parser_routes.toml").resolve()

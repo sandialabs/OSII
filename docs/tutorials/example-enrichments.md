@@ -4,15 +4,13 @@ OSII includes two small, dependency-free enrichment examples that demonstrate
 the standard table and entity-list artifact formats. They work on one document
 or an aggregate scope such as a collection and require no model service.
 
-On a collection, open **Other products**, choose a connected **Method** and
-select **Run**. The result appears under **Saved products** when the job
+On a collection, open **⋯ → Saved results**, choose a connected **Method** and
+select **Run**. The result appears on that page when the job
 finishes. Open **Saved artifacts** on a file to inspect its individual results.
 
-At root and collection scope, the same keyword artifact supplies the compact
-suggestion chips in Search, Chat, collection pages, and **Home → Library
-Insights**. If the snapshot does not exist, those views offer an explicit
-**Generate keyword snapshot** action. OSII does not generate it automatically
-or implement a second transient keyword algorithm in the dashboard.
+Open **Search → Explore by keyword** to see saved terms for the selected
+source. Choose **Generate keyword snapshot** if none exist. This works
+offline. Chat and report starters are independent of these terms.
 
 ## Noun/adjective phrase keywords
 
@@ -38,12 +36,10 @@ compare or replace it with a domain NLP Processor without changing the artifact
 consumer. It avoids an implicit spaCy/NLTK model download in the guaranteed
 local profile.
 
-Despite that deliberately compact implementation, multiword noun/adjective
-frequency is often an unusually effective overview of messy corpora: repeated
-phrases preserve more subject context than isolated high-frequency words. A
-suggestion chip always launches ordinary scope-aware hybrid search, so the
-user can inspect the grounded evidence rather than treating the ranking as a
-summary claim.
+For example, “project milestones” can become “project milestone”.
+A frequent pair can also be part of a longer name. A batch sample gives
+examples from individual batches, so its first entry has no special
+significance. Select a term in Search to inspect matching passages.
 
 ## Named entity candidates
 

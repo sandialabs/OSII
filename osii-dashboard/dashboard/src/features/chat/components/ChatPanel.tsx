@@ -1,10 +1,12 @@
-// src/features/chat/components/ChatPanel.tsx
-import { useEffect, useMemo, useRef, useState } from "react";
+import { WorkHistory, useSaveWork } from "../../../components/discovery/WorkHistory";
+import { useEffect, useId, useRef, useState } from "react";
 import { sourceLabel } from "../../../domain/citations";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { compareRag, getRagProfiles } from "../../../api/chat";
-import { RagProfileControls, RagRunDetails, RagComparisonPanel } from "./RagExperiments";
+import { InspectAgentTrace, RagProfileControls, RagRunDetails, RagComparisonPanel } from "./RagExperiments";
 import type { RagComparison, RagTrace } from "../types";
+import type { AgentTrace, TraceEvidence } from "../traceTypes";
+import { ApiError } from "../../../api/client";
 import {
   Alert,
   Box,
@@ -15,7 +17,6 @@ import {
   Chip,
   CircularProgress,
   Divider,
-  Link,
   Stack,
   TextField,
   Typography,
@@ -32,16 +33,18 @@ import rehypeKatex from "rehype-katex";
 
 import { useChat } from "../../../hooks/useChat";
 import { usePdfThumbnail } from "../../../hooks/usePdfThumbnail";
-import { useCollection } from "../../../hooks/useCollections";
+import { ToolTitle } from "../../../components/workbench/ToolWorkspace";
+import { ScopePicker } from "../../../components/discovery/ScopePicker";
 import { getObjectSourceUrl } from "../../../api/source";
 import type {
   ChatCitation,
   ChatMessage,
   ScopeDescribeRequest,
 } from "../../../api/types";
-import { buildCollectionRoute, buildFileRoute } from "../../../utils/routes";
-import { RecentActivity } from "../../../components/discovery/RecentActivity";
+import { buildFileRoute } from "../../../utils/routes";
+import { libraryId } from "../../../api/librarySession";
 import { ScopeSuggestions } from "../../../components/discovery/ScopeSuggestions";
+import { removeThreadPrompts } from "../../../utils/activityHistory";
 import { useActivityHistory } from "../../../hooks/useActivityHistory";
 
 type ChatPanelProps = {
@@ -54,6 +57,7 @@ type DisplayChatMessage = ChatMessage & {
   fallbackUsed?: boolean;
   model?: string | null;
   experiment?: RagTrace | null;
+  agentTrace?: AgentTrace | null;
 };
 
 function scopeLabel(scope: ScopeDescribeRequest): string {
@@ -63,10 +67,10 @@ function scopeLabel(scope: ScopeDescribeRequest): string {
   return "File";
 }
 
-function prepareAnswerMarkdown(text: string): string {
-  return text.replace(/【(\d+)†L\d+(?:-L?\d+)?】/g, (_match, sourceNumber) => {
-    return ` [${sourceNumber}](citation:${sourceNumber})`;
-  });
+function prepareAnswerMarkdown(text: string, count: number): string {
+  return text.replace(/【(\d+)†L\d+(?:-L?\d+)?】/g, "[$1]")
+    .replace(/\[(\d+)\](?!\()/g, (original, number) =>
+      Number(number) > 0 && Number(number) <= count ? '[' + number + '](#citation-' + number + ')' : original);
 }
 
 function getCitationForMarker(
@@ -135,19 +139,38 @@ function CitationThumbnail({
   );
 }
 
-export function ChatPanel({ scope }: ChatPanelProps) {
+type SavedChat = { failed?: boolean; scope: ScopeDescribeRequest; messages: DisplayChatMessage[]; profileId: string };
+
+export function ChatPanel({ scope: initialScope }: ChatPanelProps) {
+  const [scope, setScope] = useState(initialScope);
+  const thread = useRef("");
+  const restored = useRef(false);
+  const work = useSaveWork<SavedChat>("chat");
   const navigate = useNavigate();
   const chatMutation = useChat();
   const recentPrompts = useActivityHistory("chat_prompt");
+
+  function openTraceSource(item: TraceEvidence) {
+    if (!item.file_id) return;
+    const origin = item.source_origin;
+    const page = item.page ?? origin?.page ?? (Array.isArray(origin?.pages) ? origin.pages[0] : undefined);
+    const segment = item.segment_id ?? (Array.isArray(origin?.segment_ids) ? origin.segment_ids[0] : undefined);
+    navigate(buildFileRoute({ fileId: item.file_id, charStart: item.char_start, charEnd: item.char_end,
+      page: typeof page === "number" ? page : undefined, segmentId: typeof segment === "string" ? segment : undefined }));
+  }
 
   const [profileId, setProfileId] = useState("default");
   const [comparisonIds, setComparisonIds] = useState(["lexical-v1", "hybrid-v1"]);
   const [comparison, setComparison] = useState<RagComparison | null>(null);
   const [comparisonError, setComparisonError] = useState("");
-  const profilesQuery = useQuery({ queryKey: ["rag-profiles"], queryFn: getRagProfiles });
+  const [panel, setPanel] = useState<"tips" | "options" | null>("tips");
+  const panelId = useId();
+  const profilesQuery = useQuery({
+    queryKey: ["rag-profiles"], queryFn: getRagProfiles, enabled: panel === "options",
+  });
   const comparisonMutation = useMutation({ mutationFn: compareRag });
   const epoch = useRef(0);
-  const scopeKey = JSON.stringify(scope);
+  const scopeKey = JSON.stringify(initialScope);
   const busy = chatMutation.isPending || comparisonMutation.isPending;
 
   useEffect(() => {
@@ -159,22 +182,43 @@ export function ChatPanel({ scope }: ChatPanelProps) {
 
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<DisplayChatMessage[]>([]);
+  function start(chat?: SavedChat, id = "") {
+    epoch.current += 1;
+    thread.current = id; restored.current = Boolean(chat);
+    setInput(""); setScope(chat?.scope ?? scope);
+    setHistory(chat?.messages ?? []); setComparison(null); setComparisonError("");
+    if (chat) setProfileId(chat.profileId);
+    setPanel(chat ? null : "tips"); chatMutation.reset();
+  }
+  const removed = (id: string) => {
+    removeThreadPrompts(id);
+    if (thread.current === id) start();
+  };
+  const questionField = useRef<HTMLTextAreaElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const pane = conversation.current;
-    if (pane) pane.scrollTop = pane.scrollHeight;
+    if (pane) pane.scrollTop = restored.current && history.length <= 2 ? 0 : pane.scrollHeight;
   }, [history, chatMutation.isPending]);
 
-  const collectionQuery = useCollection(
-    scope.scope_type === "collection" ? scope.collection_id : "",
-    scope.scope_type === "collection",
-  );
+  const selectPrompt = (prompt: string) => {
+    setInput(prompt);
+    setPanel(null);
+    questionField.current?.focus();
+  };
+
+  const reuse = {
+    questions: (chat: SavedChat) => chat.messages.filter(message => message.role === "user").map(message => message.content),
+    select: selectPrompt, shortcuts: recentPrompts,
+  };
 
   const handleSend = async () => {
     const query = input.trim();
     if (!query) return;
-    recentPrompts.add({ text: query, scope });
+    restored.current = false;
+    const id = thread.current || (thread.current = crypto.randomUUID());
 
+    if (!libraryId()) recentPrompts.add({ text: query, scope });
     const requestHistory = boundedHistory();
     const requestEpoch = epoch.current;
 
@@ -185,6 +229,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
 
     setHistory(nextHistory);
     setInput("");
+    if (panel === "tips") setPanel(null);
 
     try {
       const response = await chatMutation.mutateAsync({
@@ -192,9 +237,9 @@ export function ChatPanel({ scope }: ChatPanelProps) {
         scope,
         history: requestHistory,
         profile_id: profileId,
+        include_trace: true,
       });
-      if (requestEpoch !== epoch.current) return;
-      setHistory([
+      const messages: DisplayChatMessage[] = [
         ...nextHistory,
         {
           role: "assistant",
@@ -204,14 +249,21 @@ export function ChatPanel({ scope }: ChatPanelProps) {
           fallbackUsed: response.fallback_used,
           model: response.model,
           experiment: response.experiment,
+          agentTrace: response.agent_trace,
         },
-      ]);
+      ];
+      work.save(id, messages[0].content, { scope, profileId, messages });
+      if (requestEpoch === epoch.current) setHistory(messages);
     } catch (error) {
       if (requestEpoch !== epoch.current) return;
+      work.save(id, nextHistory[0].content, { scope, profileId, failed: true, messages: [
+        ...nextHistory, { role: "assistant", content: "Chat request failed." },
+      ] });
       setHistory([
         ...nextHistory,
         {
           role: "assistant",
+          agentTrace: error instanceof ApiError ? (error.data as { agent_trace?: AgentTrace } | null)?.agent_trace : undefined,
           content:
             error instanceof Error
               ? `Chat request failed: ${error.message}`
@@ -232,7 +284,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
     setComparison(null); setComparisonError("");
     try {
       const result = await comparisonMutation.mutateAsync({ query: input.trim(), scope,
-        history: boundedHistory(), profile_ids: comparisonIds });
+        history: boundedHistory(), profile_ids: comparisonIds, include_trace: true });
       if (requestEpoch === epoch.current) setComparison(result);
     } catch (error) {
       if (requestEpoch === epoch.current) setComparisonError((error as Error).message);
@@ -252,89 +304,55 @@ export function ChatPanel({ scope }: ChatPanelProps) {
 
   const latestCitations = latestAssistantMessage?.citations ?? chatMutation.data?.citations ?? [];
 
-  const scopeDisplay = useMemo(() => {
-    if (scope.scope_type === "root") {
-      return {
-        label: "Root",
-        value: "All files",
-        href: null as string | null,
-      };
-    }
-
-    if (scope.scope_type === "folder") {
-      return {
-        label: "Folder",
-        value: scope.folder_id,
-        href: null as string | null,
-      };
-    }
-
-    if (scope.scope_type === "collection") {
-      return {
-        label: "Collection",
-        value: collectionQuery.data?.collection.name ?? scope.collection_id,
-        href: buildCollectionRoute(scope.collection_id),
-      };
-    }
-
-    return {
-      label: "File",
-      value: scope.file_id,
-      href: null as string | null,
-    };
-  }, [scope, collectionQuery.data?.collection.name]);
-
   return (
-    <Stack spacing={2.25}>
+    <Stack spacing={1.5}>
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-        <Chip label={scopeDisplay.label} size="small" color="primary" variant="outlined" />
-        {scopeDisplay.href ? (
-          <Link
-            component="button"
-            type="button"
-            underline="hover"
-            color="text.secondary"
-            onClick={() => navigate(scopeDisplay.href!)}
-            sx={{ fontSize: "0.8rem" }}
-          >
-            {scopeDisplay.value}
-          </Link>
-        ) : (
-          <Typography variant="caption" color="text.secondary">
-            {scopeDisplay.value}
-          </Typography>
-        )}
+        <ToolTitle title="Chat" icon="chat" help="Ask follow-up questions using passages from the selected documents. In History, open a chat to resume it or choose Reuse to edit a previous question here." />
+        <Box sx={{ maxWidth: "100%", minWidth: 0 }}>
+          <ScopePicker label="Ask about" value={scope} disabled={busy} onChange={next => {
+            if (JSON.stringify(scope) === JSON.stringify(next)) return;
+            start();
+            setScope(next);
+          }} />
+        </Box>
+        <Stack direction="row" gap={0.25} flexWrap="wrap" sx={{ ml: { sm: "auto" }, "& .MuiButton-root": { color: "text.primary", textTransform: "none" } }}>
+          {history.length > 0 && <Button size="small" disabled={busy} onClick={() => start()}>New chat</Button>}
+          <WorkHistory<SavedChat> kind="chat" restore={start} reuse={reuse} disabled={busy} settle={work.settle} onRemove={removed} />
+          {([
+            ["tips", "Quick tips"],
+            ["options", "Chat options"],
+          ] as const).map(([id, label]) => (
+            <Button key={id} size="small" color={panel === id ? "primary" : "inherit"}
+              aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}
+              onClick={() => setPanel(current => current === id ? null : id)}>
+              {label}
+            </Button>
+          ))}
+        </Stack>
       </Stack>
 
-      <Box component="details">
-        <Box component="summary" sx={{ cursor: "pointer", fontSize: "0.875rem", fontWeight: 650 }}>Chat options</Box>
-        <Stack spacing={1} sx={{ pt: 1, maxHeight: 320, overflow: "auto" }}>
+      {work.error && <Alert severity="warning">{work.error}</Alert>}
+      {!history.length && !comparison && panel === "tips" &&
+        <WorkHistory<SavedChat> cards kind="chat" restore={start} reuse={reuse} disabled={busy} onRemove={removed} />}
+      {panel && <Stack id={panelId} spacing={1} sx={{ maxHeight: "min(40dvh, 320px)", overflow: "auto" }}>
+        {panel === "tips" && <ScopeSuggestions scope={scope} tool="chat" onSelect={selectPrompt} />}
+        {panel === "options" && <>
+          {profilesQuery.isLoading && <CircularProgress size={18} aria-label="Loading chat options" />}
           {profilesQuery.data && <RagProfileControls catalog={profilesQuery.data} selected={profileId}
-            onSelect={value => { epoch.current += 1; setProfileId(value); setHistory([]); setComparison(null); setComparisonError(""); chatMutation.reset(); }}
+            onSelect={value => { epoch.current += 1; thread.current = ""; setProfileId(value); setHistory([]); setComparison(null); setComparisonError(""); chatMutation.reset(); }}
             comparison={comparisonIds} onComparison={setComparisonIds} busy={busy}
             onCompare={() => void handleCompare()} canCompare={Boolean(input.trim())} />}
           {profilesQuery.error && <Alert severity="info">RAG experiment controls are unavailable: {profilesQuery.error.message}</Alert>}
           {comparisonMutation.isPending && <Typography>Comparing selected modes…</Typography>}
           {comparisonError && <Alert severity="error">{comparisonError}</Alert>}
-          {comparison && profilesQuery.data && <RagComparisonPanel value={comparison} catalog={profilesQuery.data} onDownload={downloadComparison} />}
-          <ScopeSuggestions scope={scope} mode="questions" onSelect={setInput} />
-          <RecentActivity
-            kind="chat_prompt"
-            entries={recentPrompts.entries}
-            onSelect={(entry) => setInput(entry.text)}
-            onDelete={recentPrompts.remove}
-            onClear={recentPrompts.clear}
-          />
-        </Stack>
-      </Box>
+        </>}
+      </Stack>}
+      {comparison && profilesQuery.data && <RagComparisonPanel value={comparison} catalog={profilesQuery.data}
+        onDownload={downloadComparison} onOpenEvidence={openTraceSource} />}
 
       <Box ref={conversation} role="log" aria-label="Conversation" tabIndex={0}
-        sx={{ minHeight: 120, maxHeight: "min(55dvh, 700px)", overflowY: "auto", overflowWrap: "anywhere" }}>
-        {history.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
-            Ask a question about these files.
-          </Typography>
-        ) : (
+        sx={{ minHeight: history.length ? 120 : 0, maxHeight: "min(52dvh, 700px)", overflowY: "auto", overflowWrap: "anywhere" }}>
+        {history.length === 0 ? null : (
           <Stack spacing={1.5}>
             {history.map((message, index) => (
               <Card key={`${message.role}-${index}`} variant="outlined">
@@ -344,11 +362,16 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                       {message.role === "user" ? "You" : `Assistant · ${message.provider ?? "unknown provider"}${message.fallbackUsed ? " (fallback)" : ""}`}
                     </Typography>
 
-                    {message.experiment && <RagRunDetails trace={message.experiment} />}
+                    {message.agentTrace ? <InspectAgentTrace trace={message.agentTrace} onOpenEvidence={openTraceSource} /> :
+                      message.experiment && <RagRunDetails trace={message.experiment} />}
                     {message.role === "assistant" ? (
                       <Box
                         sx={{
                           "& p": { mt: 0, mb: 1.1 },
+                          "& table": { display: "block", overflowX: "auto", borderCollapse: "collapse", my: 1.5 },
+                          "& td, & th": { p: 1, borderBottom: 1, borderColor: "divider", textAlign: "left" },
+                          "& th": { bgcolor: "action.hover" },
+                          "& td[align=right], & th[align=right]": { textAlign: "right", fontVariantNumeric: "tabular-nums" },
                           "& ul, & ol": { pl: 3, my: 1 },
                           "& li": { mb: 0.5 },
                           "& pre": {
@@ -361,7 +384,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                             fontFamily: 'Consolas, "Courier New", monospace',
                           },
                           "& a": {
-                            color: "primary.main",
+                            color: "text.primary",
                             fontWeight: 700,
                             textDecoration: "none",
                           },
@@ -374,27 +397,18 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                             a: (props) => {
                               const href = String(props.href ?? "");
 
-                              if (href.startsWith("citation:")) {
-                                const marker = href.replace("citation:", "");
+                              if (href.startsWith("#citation-")) {
+                                const marker = href.replace("#citation-", "");
                                 const citation = getCitationForMarker(marker, message.citations);
 
                                 return (
                                   <Box
-                                    component="button"
-                                    type="button"
-                                    onClick={() => {
-                                      if (!citation) return;
-
-                                      navigate(
-                                        buildFileRoute({
-                                          fileId: citation.file_id,
-                                          charStart: citation.char_start,
-                                          charEnd: citation.char_end,
-                                          page: citation.page,
-                                          segmentId: citation.segment_id,
-                                        }),
-                                      );
-                                    }}
+                                    component="a"
+                                    href={citation ? buildFileRoute({
+                                      fileId: citation.file_id, charStart: citation.char_start,
+                                      charEnd: citation.char_end, page: citation.page, segmentId: citation.segment_id,
+                                    }) : undefined}
+                                    target="_blank" rel="noopener noreferrer"
                                     title={sourceLabel(Number(marker), citation?.filename, citation?.source_relpath)}
                                     sx={{
                                       border: "1px solid rgba(20,184,166,0.35)",
@@ -428,7 +442,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
                             },
                           }}
                         >
-                          {prepareAnswerMarkdown(message.content)}
+                          {prepareAnswerMarkdown(message.content, message.citations?.length ?? 0)}
                         </ReactMarkdown>
                       </Box>
                     ) : (
@@ -457,7 +471,7 @@ export function ChatPanel({ scope }: ChatPanelProps) {
         if (!busy) void handleSend();
       }}>
         <TextField fullWidth multiline minRows={1} maxRows={5} size="small"
-          inputProps={{ maxLength: 4000 }} label="Question" value={input}
+          inputRef={questionField} inputProps={{ maxLength: 4000 }} label="Question" value={input}
           onChange={event => setInput(event.target.value)} />
         <Button type="submit" variant="contained" endIcon={<SendOutlinedIcon />} disabled={busy || !input.trim()}>
           Send
@@ -472,19 +486,11 @@ export function ChatPanel({ scope }: ChatPanelProps) {
           <Stack spacing={1.25} sx={{ mt: 1, maxHeight: "38dvh", overflow: "auto" }}>
             {latestCitations.map((citation, index) => (
               <Card key={`${citation.file_id}-${citation.chunk_id}-${index}`}>
-                <CardActionArea
-                  onClick={() =>
-                    navigate(
-                      buildFileRoute({
-                        fileId: citation.file_id,
-                        charStart: citation.char_start,
-                        charEnd: citation.char_end,
-                        page: citation.page,
-                        segmentId: citation.segment_id,
-                      }),
-                    )
-                  }
-                >
+                <CardActionArea component="a" target="_blank" rel="noopener noreferrer"
+                  href={buildFileRoute({
+                    fileId: citation.file_id, charStart: citation.char_start, charEnd: citation.char_end,
+                    page: citation.page, segmentId: citation.segment_id,
+                  })}>
                   <CardContent>
                     <Stack direction="row" spacing={1.25} alignItems="flex-start">
                       <CitationThumbnail
@@ -533,26 +539,10 @@ export function ChatPanel({ scope }: ChatPanelProps) {
 
                         <Divider />
 
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          startIcon={<OpenInNewOutlinedIcon />}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            navigate(
-                              buildFileRoute({
-                                fileId: citation.file_id,
-                                charStart: citation.char_start,
-                                charEnd: citation.char_end,
-                                page: citation.page,
-                                segmentId: citation.segment_id,
-                              }),
-                            );
-                          }}
-                          sx={{ alignSelf: "flex-start" }}
-                        >
-                          Open Source
-                        </Button>
+                        <Stack direction="row" alignItems="center" gap={0.5}>
+                          <OpenInNewOutlinedIcon fontSize="small" />
+                          <Typography variant="body2" fontWeight={650}>Open source</Typography>
+                        </Stack>
                       </Stack>
                     </Stack>
                   </CardContent>

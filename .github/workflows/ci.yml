@@ -62,7 +62,7 @@ jobs:
       - name: Install Chromium for browser tests
         run: uv run --frozen --python 3.12 --package osii --extra dev --with playwright==1.65.2 python -m playwright install --with-deps chromium
       - name: OSII-local workflows in Chromium
-        run: uv run --frozen --python 3.12 --package osii --extra dev --with playwright==1.65.2 --with docx2txt==0.9 python -m pytest osii-dashboard/dashboard/tests/test_local_browser.py -q
+        run: uv run --frozen --python 3.12 --package osii --extra dev --with playwright==1.65.2 --with docx2txt==0.9 python -m pytest osii-dashboard/dashboard/tests/test_local_browser.py osii-dashboard/dashboard/tests/test_continuous_browser.py -q
       - name: Upload browser trace on failure
         if: failure()
         uses: actions/upload-artifact@v7

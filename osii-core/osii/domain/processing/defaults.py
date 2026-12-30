@@ -24,7 +24,7 @@ INTAKE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': 
 
 PRESETS = [
     {"id": "text", "label": "Read text only", "synthesize": False, "build_embeddings": False, "enrich": False},
-    {"id": "search", "label": "Read + semantic search", "synthesize": False, "build_embeddings": True, "enrich": False},
+    {"id": "search", "label": "Read + AI-powered search", "synthesize": False, "build_embeddings": True, "enrich": False},
     {"id": "summary-search", "label": "Read + summaries + search", "synthesize": True, "build_embeddings": True, "enrich": False},
     {"id": "full", "label": "All processes", "synthesize": True, "build_embeddings": True, "enrich": True},
 ]

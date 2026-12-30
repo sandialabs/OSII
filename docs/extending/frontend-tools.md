@@ -13,10 +13,36 @@ clear through layout, short headings, and the controls themselves. Use a
 labeled question-mark button for optional explanation and show errors beside the
 action they affect. Avoid nested drawers and repeated instructions.
 
-Use the shared product vocabulary in `src/domain/libraryProducts.ts` and the
-`LibraryFlow` component to show what a tool **reads** and **writes**. List saved
-outputs in the relevant file or collection view. Use a dedicated workspace for
-running processors and reviewing their progress.
+Declare inputs and outputs with `flow` and the product names in
+`src/domain/libraryProducts.ts`. Make the boundary visible in the controls.
+For example, **Suggest metadata** pairs a document picker with the six fields
+the user can review. **Compare fields** needs a saved table and columns.
+Avoid generic input/output badges.
+
+- Put `ToolTitle`, the source picker and history in one row that wraps on small
+  screens. In `src/components/discovery/`, use `ScopePicker` with `allowedTypes`
+  for supported file, folder, collection and library scopes. Use `SourcePicker`
+  for one-off selections or `LibrarySourcePicker` for a library and its scans.
+- Show recent uses across the active library, even after changing source.
+  `WorkHistory` restores saved searches, chats and reports. `ToolHistory`
+  links to runs or saved products. The shared processor page already passes
+  the processor ID. Opening history must never resubmit a job.
+- For a view without a run, call `useRecentView` with a short title, source
+  and local route. It keeps a link per destination in this browser, separated
+  by library and tool. Keep queries, credentials and document content out
+  of links. Page through the entire history and use `ConfirmRemoval` before
+  removing an entry. Removing a link must leave the underlying product intact.
+- Keep the primary action beside its inputs and show saved results for that
+  selection. Make the empty state useful before the first run.
+- A search or preview should show results directly. Name the separate save
+  action and destination when there is one. Distinguish browser history,
+  exported files and library products.
+- Use `ToolCards` for the directory and Home. Keep the tool name stable,
+  describe the outcome in one line and show the reason when unavailable.
+  `features/files/pages/ToolsPage.tsx` groups registered tools by purpose.
+  Scope processors appear from the catalog without a second frontend registry.
+  Start the processor descriptor’s `description` with a short sentence about
+  its purpose. The card uses that sentence and help can show more detail.
 
 | Library data | Where to find it |
 | --- | --- |
@@ -26,11 +52,53 @@ running processors and reviewing their progress.
 | Collection membership | Collections |
 | Report drafts | Create a Report, with browser drafts and export |
 | Search chunks and embeddings | Search and Topic Explorer use the index; Library Overview shows coverage |
-| Run status, errors, and logs | Intake & Queue |
+| Run status, errors, and logs | Queue |
 
 Core owns storage. OSII-local saves library products in sidecars by default.
 The PostgreSQL profile exposes the same products through Core. Preserve source
 identity and provenance across processors, edits, and deployments.
+
+### Add a Document Q&A action
+
+The **Document Q&A** workspace uses a small list of permitted operations.
+The user chooses the scope and model. The model proposes up to four steps.
+Core validates them and computes the results. For read actions a second
+model request explains those results. The dashboard draws tables and charts from the rows.
+
+1. In `osii-core/osii/domain/document_qa/tools.py`, extend `Step` and
+   `execute`. Enforce scope in the query, bound the result and return data
+   with source identifiers. Keep read actions free of side effects.
+2. In `osii-core/osii/api/document_qa.py`, describe the step for the planner
+   and review which fields can enter the answer prompt. Model requests use
+   the signed Model Gateway connection selected by the user.
+3. Add the typed result in `src/features/ask/api.ts` and a React view in
+   `Results.tsx`. Never evaluate model code or HTML. For writes, follow
+   `prepare_queue` and require user review through the regular action API.
+4. Exercise invalid plans, collection isolation and remote confirmation in
+   `osii-core/tests/test_document_qa.py`. Check the handoff in
+   `osii-dashboard/dashboard/tests/test_local_browser.py`.
+
+For any question over all saved text, use the
+[comprehensive review strategy](rag-strategies.md#replace-comprehensive-question-review).
+This mode bypasses planning, previews locally and queues work only after
+approval. `Coverage.tsx` renders the resulting answer and per-file outcomes.
+
+For structured charts that save products, start with `domain/document_qa/` in Core.
+
+- `candidates.py` defines the allowed studies and maps each one to
+  `toolchest.structured-evidence`. Keep file, page and character references
+  on each candidate. Themes use one strongest matching passage per theme
+  per file. Figures check later mentions too.
+- `review.py` validates replies against each group of up to 32 passages.
+  For figures, Core supplies literal quotes and requires one decision per
+  candidate in groups of up to 16. The worker checkpoints validated groups and stops above 2,048
+  candidates instead of silently sampling.
+- `analysis.py` publishes an evidence table, calls `core.field-counts` on that
+  revision and resolves saved results. The durable scope worker checks the
+  input state before publishing. Keep each new study behind the explicit
+  approval endpoint and cover it in `osii-core/tests/test_qa_analysis.py`.
+- `src/features/ask/Analysis.tsx` renders the proposal, progress and plots.
+  Plot the returned counts and link each selection to its source rows.
 
 ### Declare compatible inputs
 
@@ -64,6 +132,9 @@ services in Setup. Declare supported `scope_types`,
   Return canonical text segments/source artifacts. An alternative OCR engine
   needs no OCR-specific sidebar page.
 - A **synthesizer** or **embedder** appears in the corresponding Intake step.
+- A descriptor with `operation="analysis"` gets a tile under **Analysis** and
+  a Queue action. Set `input_product="table"` to select a saved revision.
+  [Table-column fields](../reference/processor-api/analysis.md) use the selected table’s columns.
 - An **enricher** appears in the **Toolbox**. Declare `wiki_markdown` to appear in
   the **Create a wiki** method selector or `document_metadata` for **Suggest
   metadata**. Other registered scope methods get their own Toolbox entry and
@@ -244,7 +315,7 @@ product adapters are implemented.
 Local Toolbox routes get a breadcrumb back to Toolbox through the route
 registry. Use `PageBreadcrumbs` on nested views with a named parent, such as
 `Collections → Collection name → Wikis`, or a parent section with a stable
-anchor, such as Setup’s Processors list. Link each parent to its canonical
+anchor, such as the Processors section in Services. Link each parent to its canonical
 destination so the trail works when opening a bookmark. Use tabs for modes
 within the same task, such as reading, editing, and comparing wiki revisions.
 

@@ -67,7 +67,7 @@ def _read_semantic_index(directory: str, signature: tuple[tuple[int, int], ...])
     try:
         metadata = tomllib.loads((root / "segments.meta.toml").read_text(encoding="utf-8"))["embeddings"]
         if metadata.get("semantic") is not True:
-            return {"status": "incompatible", "detail": "This is a lexical compatibility index, not semantic embeddings."}, frozenset()
+            return {"status": "incompatible", "detail": "Build an index with an embedding model for AI-powered search."}, frozenset()
         index = faiss.read_index(str(root / "segments.faiss"))
         count, dimension = index.ntotal, index.d
         del index
@@ -86,7 +86,7 @@ def _read_semantic_index(directory: str, signature: tuple[tuple[int, int], ...])
             raise ValueError("Index, vector mapping, and metadata counts or dimensions disagree.")
         return {"status": "ready", "detail": "Saved index and vector mapping validated.", "model": metadata.get("model"), "provider": metadata.get("provider"), "dimensions": dimension}, frozenset(file_ids)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
-        return {"status": "invalid", "detail": f"Rebuild the semantic index: {exc}"}, frozenset()
+        return {"status": "invalid", "detail": f"Rebuild the AI-powered search index. {exc}"}, frozenset()
 
 
 def _semantic_index(osii_root: Path) -> tuple[dict[str, Any], frozenset[str]]:
@@ -102,7 +102,7 @@ def _semantic_index(osii_root: Path) -> tuple[dict[str, Any], frozenset[str]]:
             for path in (directory / "segments.faiss", directory / "segments.mapping.jsonl", directory / "segments.meta.toml")
         )
     except OSError:
-        return {"status": "missing", "detail": "Run semantic embeddings in Intake after selecting an embedding model.", "model": model, "provider": provider}, frozenset()
+        return {"status": "missing", "detail": "Connect an embedding model and build the AI-powered search index.", "model": model, "provider": provider}, frozenset()
     details, file_ids = _read_semantic_index(str(directory), signature)
     if details["status"] == "ready" and (details.get("model") != model or details.get("provider") != provider):
         return {"status": "incompatible", "detail": "The saved index does not match the selected model connection."}, frozenset()
@@ -168,7 +168,7 @@ def get_scope_overview(osii_root: Path, scope: dict, *, source_root: Path | None
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             unreadable.append(f"{file_id}: {exc}")
     return {
-        **({"library_metadata": library_metadata.summary()} if library_metadata is not None else {}),
+        **({"library_metadata": {"review_available": True, **library_metadata.summary()}} if library_metadata is not None else {}),
         "scope": scope, "file_count": len(file_ids), "size_known_count": len(sizes),
         "total_size_bytes": sum(sizes), "average_size_bytes": sum(sizes) / len(sizes) if sizes else None,
         "missing_metadata_count": missing_metadata,

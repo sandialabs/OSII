@@ -10,6 +10,29 @@ schemas. Hosted deployments require an administrator session to inspect them.
 See the [resource model](resource-model.md) and
 [search semantics](search-semantics.md) for identifiers and result interpretation.
 
+## Processing options in a local library
+
+Use `/api/scopes/processing-options` to review existing files. Keep the same
+library selected for all requests. Review does not run a processor.
+
+| Request relative to this path | Purpose |
+| --- | --- |
+| `GET` | Discover file methods, compatible models and recent plans. |
+| `POST` | Supply `scope`, a display `label`, `method` and optional model `bindings`. Narrow the scope with `file_ids` or a catalog `folder` path. Returns a plan ID and counts. |
+| `POST /{id}/prepare` | Check another page while `counts.pending` is positive. |
+| `GET /{id}` | Read eligibility counts, ordered sample paths, trial and remainder runs, failures and comparison previews. |
+| `POST /{id}/queue` | Supply `mode` and boolean `trial`. Use `true` for up to five files and `false` for the outstanding files. Without a trial, false queues the reviewed selection. |
+
+Modes are cumulative. `missing` covers gaps, `refresh` adds outdated results,
+`different` includes other models or settings, and `all` includes current
+results. Edited or incompatible results stay excluded. The first submission
+locks the mode. Repeating either submission returns the existing plan.
+A changed processor or model configuration requires a new review.
+
+Use the returned run ID with the usual run controls, including
+`POST /api/runs/{run_id}/retry`. See [Processing options](../../extending/processing-options.md)
+for the processor contract and recovery behavior.
+
 ## Base assumptions
 
 These filesystem locations describe the default sidecar backend. The optional
@@ -54,6 +77,14 @@ Collection metadata must survive:
 Collection membership must reference stable object identifiers such as `file_id`, not only transient filesystem paths.
 
 ## Core endpoint families
+
+### Read-only inspection
+
+The local [Data Viewer](../database-query.md#record-api-for-osii-local) lists
+approved tables and reads records by key under `/api/admin/database/records`.
+For read-only SQL, use `GET /api/admin/database/schema` and
+`POST /api/admin/database/query` on SQLite or PostgreSQL. Both accept a
+`scan` query parameter to inspect a single saved SQLite scan in OSII-local.
 
 ### Tool compatibility
 
@@ -128,6 +159,8 @@ in the JSON response.
 
 - `GET /api/intake/readiness`
 - `GET /api/browse`
+- `POST /api/browse/choose-folder` (local desktop picker, see below)
+- `POST /api/browse/choose-files` (local multi-file picker)
 - `GET /api/browse/roots` (navigation shortcuts without directory enumeration)
 - `GET /api/browse/page?path=...&limit=100` (isolated, nonrecursive directory page)
 - `GET /api/browse/page?cursor=...&limit=100` (continue the same directory iterator)
@@ -138,13 +171,25 @@ in the JSON response.
 - `GET /api/folder-synthesizers`
 - `POST /api/runs`
 - `GET /api/runs` (run history, durable queue state, and worker heartbeat)
-- `GET /api/runs/{run_id}`
+- `GET /api/runs/{run_id}` (full record)
+- `GET /api/runs/{run_id}/inspection` (paged diagnostics)
 - `GET /api/runs/{run_id}/logs`
 - `POST /api/runs/{run_id}/{pause|resume|cancel|retry}`
 - `POST /api/runs/recover` safely requeues only work whose worker lease expired
 - `POST /api/embeddings/build`
 - `GET /api/embeddings/build/{job_id}`
 - `GET /api/embeddings/meta`
+
+Use `inspection` for the Run diagnostics page. It returns the run header,
+whole-run counters, available controls, 25 file rows from zero-based `offset`
+and five failures from `issue_offset`. Optional `query` and `failed_only`
+filter Intake file rows. Batched tool sources use the existing
+`/api/enrichment-jobs/runs/{run_id}/sources` endpoint. Full traces, products
+and log lines stay out of the inspection response.
+
+For log pages, pass `limit` (1–100) to read the newest lines in chronological
+order. Pass the returned `start` as the next exclusive `before` to go back.
+Omitting `limit` preserves the original full log response.
 
 `POST /api/resolve` supplies the detailed processing plan for Intake review.
 `POST /api/runs` queues the selected paths with a lightweight preview instead
@@ -162,11 +207,146 @@ and cancelled runs remain terminal.
 `GET /api/queue` returns a paged view of durable processing history. For intake
 and index runs, it returns one row per file, plus a rollup for a recorded folder
 tree, destination collection, or full index rebuild. A scoped tool produces one
-row for the target scope. `query`, `kind`, `disposition`, `sort`, and `descending`
-filter and sort before `offset` and `limit` are applied. Rows include stage
-status, recorded processors, a run ID, and permitted run controls. Diagnostics
-and logs are available on the existing run endpoint. Set `disposition=paused`
-to find rows waiting for a run to resume. Text search also matches row status.
+row for the target scope. Rows include stage status, processors, run ID,
+run controls and the file count for file-based runs. Open the run for logs
+and diagnostics.
+
+- `view=history` (the API default) returns all attempts. The dashboard uses
+  `view=current` to group finished runs by target and process before counting,
+  sorting and paging. Live runs stay separate. Repeated results include
+  `attempts` and a `group` token. Pass that token with `view=history` for
+  the matching finished runs.
+- `query` matches names, paths, processors, run IDs and status labels.
+  `kind` filters the scope. Set `stage` to `scan`, `extraction`, `enrichment`, `analysis`,
+  `synthesis` or `embedding` to restrict `disposition` to that step.
+  The default `stage=all` uses the row's overall status.
+- `counts` summarizes matching rows before the disposition filter and
+  pagination. `paused` is a subset of `active`. `failed` includes partial
+  and blocked results. `skipped` identifies skipped work. `total` includes
+  the disposition filter.
+- The dashboard uses `sort=work` for active work first, then newest history.
+  The API default remains `sort=priority`. Column sorts accept `descending`.
+  All sorting and filtering happens before `offset` and `limit`.
+
+For local libraries, `GET /api/queue` includes `scan_source` and `scan_job`.
+The latter is null before the first scan. Otherwise it contains the active or
+most recently updated scan for that root, independent of filters and pagination.
+It includes `run_id`, `run_status`, `updated_at`, `controls`, `file_count`
+and `folders`. Reading this progress uses saved state without walking the drive.
+Use `POST /api/runs/{run_id}/retry` to continue unfinished folders after an error.
+
+When `scan_source` is present, `POST /api/queue/scan` queues a metadata-only
+walk of the open library folder. The request takes no path. HTTP 202 returns
+`run_id` and `existing`. A repeated request opens the live or paused scan.
+Standard run controls apply. The run has `workflow=scan`, an empty `items`
+list and `scan` progress. A failed scan can have usable partial results.
+
+`GET /api/runs/{run_id}/inventory` returns the source and an `inventory`
+object (null before initialization). It includes file and completed folder
+counts, bytes, issue count, the 20 most frequent extensions, `entries` and
+a `next` cursor. Use `after` with this cursor, `limit` (1–100, default 50),
+`suffix=.pdf` or `suffix=` for extensionless files. Set `order` to `largest`,
+`smallest`, `newest`, `oldest` or `found` (default). Restart at `after=0`
+when changing order or filters. File rows have a relative
+folder, name, bytes and Unix millisecond timestamps `modified_ms` and
+`created_ms` (nullable). Use `issues=true` to page through folder errors.
+`query` matches a case-insensitive literal substring of the relative path.
+`folder` selects one exact folder (empty for the root). Counts, `types`
+and `largest_types` (up to six by bytes) describe the full snapshot.
+The local dashboard requests `include_system=false` on inventory and
+`GET /api/catalog/browse` to hide older housekeeping entries before paging.
+The API default remains true. New scans omit those files at discovery.
+
+`GET /api/workbench/home` lists up to 20 recent local scan snapshots in
+`scans`. To queue a fixed selection, send `scan_run_id`, `scan_entries` and
+`processing_flow_id` (for example `quick-start:local`) to `POST /api/runs`.
+Copy 1–500 distinct file rows from a single inventory. Core checks each
+`id`, `folder`, `name`, `bytes` and `modified_ms` against the local snapshot.
+Do not combine these with `queue_paths` or an archived selection. Workers
+check source identity, file type, size and modification time around hashing.
+The scan itself never reads file contents.
+
+`GET /api/intake/quick-start` returns per-role verification, `ready` when
+at least one role is verified and a `flow_id` for the verified combination.
+Send that value as `processing_flow_id` to `POST /api/runs`.
+`quick-start:language` enables summaries, `quick-start:embedding` enables
+indexing, `quick-start` requires both and `quick-start:local` reads text only.
+Core checks the requested roles again when queueing. For a named flow, pass
+its `fingerprint` as `flow_fingerprint` to reject a change after review with
+HTTP 409. A one-time reader uses `extractor_overrides` and `save_variant`
+on an extraction-only run.
+
+**Source picker** queries the active library. `GET /api/scopes/sources`
+accepts repeated `kind` values (`object`, `folder`, `collection`), a name or path
+query `q`, `offset` and `limit` (1–48 per kind). Use `parent=` for top-level
+folders or a folder ID for its direct children. The response includes
+`items` and `more`. `POST /api/scopes/sources/resolve` accepts an `items`
+array of up to 48 `{kind, id}` references for labels and recent sources.
+
+**Document Q&A** is available in OSII-local with filesystem storage.
+
+- `GET /api/document-qa/models` returns enabled chat aliases, models, hosts,
+  destination fingerprints and the `remote` flag.
+- `POST /api/document-qa/selections` takes `{"file_ids": [...]}` and returns
+  a `selection` key and unique file `count`. Core stores the IDs under
+  `state/qa-selections/` in the active library so links and jobs can reopen
+  the selection. `GET /api/document-qa/selections/{key}` returns `file_ids`.
+  Missing files or an unavailable selection require a new choice.
+- `POST /api/scopes/sources/folder?path=…` resolves a Files tree path to a
+  `folder_id` or a one-off selection when no folder record exists.
+- `GET /api/document-qa/preview` returns recent files, file-type counts and
+  the metadata-only count for processed sources. Choose at most one of
+  `file`, `folder`, `collection`, `selection` or `scan` using its ID or key.
+  Omitting the source selects the processed library.
+- `POST /api/document-qa` accepts the same optional scope in JSON, plus
+  `question`, `alias`, `fingerprint`, optional `previous` (up to four messages)
+  and `confirmed` (required true for remote models). A changed destination
+  returns 409. The response includes `answer`, `model`, `warning` and `panels`.
+  Each panel contains the validated step, rows, and a `more` flag. For a
+  single file or one-off selection, passage panels also include
+  `files_with_evidence` and `partial_coverage`. The latter is true if any
+  selected file is absent from that panel’s returned passages. Row
+  references such as `[S1]` are local to that answer. A `prepare_queue`
+  panel is a proposal. Only an explicit `POST /api/runs` submits the job.
+  For processed sources, an analysis proposal returns an
+  `offer` with `documents`, a membership digest and a `study`.
+  Use `whole_scope: true` for structured charts. Use `comprehensive: true`
+  for any self-contained question over saved text. This second option
+  bypasses the model planner, ignores recent chat and needs no remote consent
+  until submission. Its local preview includes `characters`, `missing`,
+  `sections` and `combine_calls` (maximum additional requests before retries).
+  Neither proposal queues work.
+- `POST /api/document-qa/analysis` takes the same question, connection and
+  scope, plus `approved: true`, `membership` and `study` from the offer. Study
+  kinds are `question` (comprehensive, no subjects), `roles` (one role in
+  `subjects`), `figures` (one to four named
+  subjects) and `themes` (empty subjects). Returns 202 with `run_id`. Changed
+  membership or destination requires a new proposal. Comprehensive offers
+  also bind the question, preferred text revisions, strategy and section size.
+  Confirm remote sharing with `confirmed: true`. Scans are unsupported.
+- `GET /api/document-qa/analyses` lists up to 12 recent questions and their
+  latest completed run IDs for the chosen source.
+- `GET /api/document-qa/analysis/{run_id}` takes the original source query
+  parameter if applicable. Returns status, coverage and review progress.
+  Comprehensive runs return `review` with whole-run counts and a page of
+  `documents`. Filter by filename with `query` and by `outcome` (`found`,
+  `none`, `pending`, `failed`, `missing`). Page with `offset` and the returned
+  `limit` up to `matched`. Each document has section and character counts
+  and any verified quotes. The final `answer` and `citations` are independent
+  of the current page. For structured charts, the completed `result`
+  includes source rows, distinct counts, periods, any inferred
+  vocabulary and exact evidence and count revision references. When no passages
+  qualify, groups are empty and only the evidence revision is required.
+  Use the regular run controls to pause, resume, cancel or retry.
+- `GET /api/document-qa/analysis/{run_id}/coverage.csv` with the original source
+  returns one row per file for a completed comprehensive run, including
+  outcomes, section counts, character counts, file IDs and saved text digests.
+
+`GET /api/queue/activity` returns counts of running, queued, and paused jobs,
+plus worker availability and details for up to three running jobs. Running
+counts include jobs finishing a pause or cancellation. Details include the
+current filename and stage when available and indicate whether embeddings are
+running. The dashboard uses this endpoint for the persistent status indicator.
 
 `POST /api/embeddings/build` optionally accepts 1–10,000 `file_ids` with saved
 text. It queues incremental embeddings for those files with the configured
@@ -979,7 +1159,7 @@ Example response:
 }
 ```
 
-The current public route is a simple semantic search endpoint.
+The current public route provides AI-powered search.
 
 Richer scope-aware search behavior exists in backend service logic, but should not be treated as public route behavior unless and until it is exposed as a formal route.
 
@@ -1001,6 +1181,22 @@ In particular:
 
 The backend also exposes discovery and orchestration routes for extraction, synthesis, run control, and embeddings.
 
+OSII-local opens the desktop folder chooser only on an explicit
+`POST /api/browse/choose-folder` from the same loopback origin with
+`X-OSII-Dialog: folder`. No body is required. The response contains
+`{"path": "/absolute/folder"}` or `{"path": null}` on cancellation. This
+request neither registers nor scans the folder. A second dialog returns
+`409`. Mounted mode returns `404` and an unavailable desktop picker returns
+`503`. The dashboard can fall back to the paged folder browser.
+
+`POST /api/browse/choose-files` uses the same local restrictions with
+`X-OSII-Dialog: files`. It returns `files` with absolute paths, names and
+byte sizes, `skipped` paths with reasons, and the last selected `directory`.
+Cancel returns two empty lists and a null directory. The picker reads only
+selected file metadata. It skips hidden files, nonregular files and files over
+50 MiB. Selections above 10,000 files or 1 GiB return `422`. Intake combines
+successive selections by path and submits the reviewed paths to the run API.
+
 These include:
 
 - `GET /api/intake/readiness`
@@ -1015,7 +1211,8 @@ These include:
 - `GET /api/folder-synthesizers`
 - `POST /api/runs`
 - `GET /api/runs`
-- `GET /api/runs/{run_id}`
+- `GET /api/runs/{run_id}` (full record)
+- `GET /api/runs/{run_id}/inspection` (paged diagnostics)
 - `GET /api/runs/{run_id}/logs`
 - `POST /api/runs/{run_id}/{pause|resume|cancel|retry}`
 - `POST /api/runs/recover`
@@ -1211,25 +1408,39 @@ Model provider GET/PUT payloads support optional `display_name` (up to 200
 characters), persisted in `models.toml`. Updating it changes the friendly label
 without renaming stable provider IDs, defaults, credentials, or processor bindings.
 
+Local OpenAI-compatible connections accept an optional `advanced` object on
+create and update. It may contain `limits`, `chat`, `embeddings`,
+`connect_timeout_seconds`, `read_timeout_seconds`, `organization`, and
+`project`. Supply an empty object to clear saved controls. Model tests use the
+saved settings. See [Advanced API settings](../../operations/model-endpoints.md#advanced-api-settings)
+for field behavior and the scope of rate limits.
+
 
 ### Beta Intake and named processing flows
 
+- Local `GET /api/libraries` includes each library's `emoji` and `color`.
+  `POST /api/libraries` and `PATCH /api/libraries/{id}` accept an optional
+  emoji and a six-digit hex accent color alongside the name. Omitting these
+  fields on rename preserves the current appearance.
 - `GET /api/processing-flows` lists built-in and saved named flows, routing order,
   method choices, fingerprint, and any matching sample-test report.
 - `PUT /api/processing-flows/{id}` saves `name`, `description`, ordered `routes`,
-  `synthesizer_name`, `enricher_name`, `chunk_size`, and `chunk_overlap` in
-  `processors.toml`. Route validation enforces declared input types. Tests are
+  `synthesizer_name`, `enricher_name`, `chunk_size` and `chunk_overlap` in
+  `processors.toml`. Boolean flags `run_synthesis`, `run_enrichment` and
+  `build_embeddings` each default to true for named flows. They enable the
+  Synthesizer, Enricher and Embedder respectively. Route validation enforces declared input types. Tests are
   invalidated on edits. The bundled and advanced-OCR flows can be customized.
 - `POST /api/processing-flows/{id}/test` tests each reader/fallback with the
   definition page (physical page 6) of bundled
   `scripts/demo-data/nist-cloud-computing.pdf` where appropriate, then tiny
-  synthesis, enrichment, and embedding requests. Reports include runtime/error
+  requests for enabled methods. Reports include processor kinds, resolved
+  operations, Enricher actions and runtime/error
   diagnostics. A chain passes when at least one reader passes; failed optional
   fallbacks remain visible. Other steps must all pass. No library artifacts are
   written. Configuration fingerprints include the bundled sample’s content and page,
   preventing reuse of results after sample or settings changes.
 - `POST /api/runs` accepts optional `processing_flow_id`. Such jobs always run
-  extraction, synthesis, enrichment, and embeddings, with route/method/settings
+  extraction and the enabled per-file steps, with route/method/settings
   snapshots in durable payloads and `processing_flow` in run reports. They do not
   repeat model preflight while queueing. Older callers and explicit flags remain
   compatible when no flow ID is supplied. Runtime provider outages can still fail

@@ -1,0 +1,14 @@
+schema_version = 1
+id = "semantic-evidence"
+extras = []
+
+[[processors]]
+id = "semantic-evidence"
+processor_id = "evidence.semantic"
+kind = "enricher"
+display_name = "Semantic evidence"
+description = "Ask a question and review AI interpretations alongside the original passages."
+port = 8116
+command = ["-m", "uvicorn", "semantic_evidence.app:app"]
+model_access = "gateway"
+model_requirements = { chat = "required", embedding = "required" }

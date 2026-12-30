@@ -1,5 +1,21 @@
 # EmbeddingGemma 2
 
+**Try [demo.py](demo.py)** from this folder:
+`uv run --python 3.12 python demo.py`.
+See the question and document prompts with sample vectors. Add `--live` to use
+the local engine and weights configured below.
+
+Choose this for **meaning-based search without sending passages to an
+external provider**. It needs saved text and the two local assets below.
+It does not read PDFs, answer questions or create summaries.
+
+**Try it:** build the search index in a small demo library that includes
+the NIST cloud paper. Compare keyword and semantic searches for “renting
+computing resources”. Inspect the returned passages, not just their scores.
+Related wording may match without exact words; a match does not prove the
+paper makes the claim. Use the same weights for indexing and queries; rebuild
+after switching. For exact strings, try keyword search first.
+
 Optional Processor API embedder for local semantic search. It starts a CPU-only
 llama.cpp server when first used, sends bounded text requests over an
 authenticated loopback connection, and returns normalized 256-dimensional

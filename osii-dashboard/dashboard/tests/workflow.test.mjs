@@ -2,6 +2,52 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { filesNeedingAttention, runFilesForNewQueue } from "../src/domain/processingRun.ts";
 import { libraryWorkflowSteps, queuePollInterval } from "../src/domain/workflow.ts";
+import { insideLibrary, mergePickedFiles } from "../src/domain/fileSelection.ts";
+import { acceptsFileText, actionLabels, groupProcessorActions, methodLabel } from "../src/domain/processorActions.ts";
+
+test("synthesis actions stay distinct even when processors return the same Markdown format", () => {
+  const method = (id, action) => ({ id, action, operation: "synthesis", outputs: ["wiki_markdown"] });
+  const summary = method("preview", "summary.write");
+  const wiki = method("article", "wiki.write");
+  const secondWiki = method("index", "wiki.write");
+  const other = method("another-tool", "enrich");
+  const groups = groupProcessorActions("synthesis", [wiki, summary, secondWiki, other]);
+  assert.deepEqual(groups.map(({action, methods}) => [actionLabels[action], methods]), [
+    ["Create wiki", [wiki, secondWiki]], ["Summarize", [summary]], ["Write from sources", [other]],
+  ]);
+  assert.deepEqual(groupProcessorActions("synthesis", [wiki]), [{action: "wiki.write", methods: [wiki]}]);
+  assert.deepEqual(groupProcessorActions("analysis", [other]), [{action: "analysis", methods: [other]}]);
+});
+
+test("library selection respects path components, case and drive roots", () => {
+  assert.ok(insideLibrary("/Reports/one.txt", "/Reports/"));
+  assert.ok(insideLibrary("c:/Books/one.txt", "C:\\"));
+  assert.ok(insideLibrary("\\\\SERVER\\Share\\a.txt", "\\\\server\\share"));
+  assert.ok(insideLibrary("//SERVER/Share/a.txt", "\\\\server\\share"));
+  assert.ok(!insideLibrary("/Reports-old/notes", "/Reports"));
+  assert.ok(!insideLibrary("/reports/notes", "/Reports"));
+  assert.ok(!insideLibrary("D:/Notes", "C:/"));
+  assert.ok(!insideLibrary("/Reports/../Notes", "/Reports"));
+});
+
+test("file picks combine by full path, including Windows drives and shares", () => {
+  const file = path => ({ path, size_bytes: 4 });
+  const first = [file("C:/A/one.pdf"), file("//storage/team/test.txt"), file("/a/doc"), file("/b/doc")];
+  const second = [file("c:\\a\\One.pdf"), file("/a/doc"), file("/b/DOC")];
+  const result = mergePickedFiles(first, second);
+  assert.deepEqual(result, [second[0], first[1], first[2], first[3], second[2]]);
+  assert.equal(mergePickedFiles([file("\\\\Storage\\One\\Plan.pdf")], [file("\\\\storage\\one\\plan.PDF")]).length, 1);
+});
+
+test("picking another group checks combined limits and preserves the old selection", () => {
+  const first = [{ path: "/a", size_bytes: 1024 ** 3 }];
+  const next = [{ path: "/b", size_bytes: 1 }];
+  assert.throws(() => mergePickedFiles(first, next), /1 GiB/);
+  assert.equal(first.length, 1);
+  assert.deepEqual(mergePickedFiles(first, first), first);
+  const full = Array.from({length: 10000}, (_, i) => ({ path: "/" + i, size_bytes: 0 }));
+  assert.throws(() => mergePickedFiles(full, next), /10,000/);
+});
 
 const ready = () => ({
   defaults: { extractor: "local.native-text", embedder: "openai.embedder" },
@@ -17,6 +63,18 @@ const overview = () => ({
     indexed_count: 3,
     semantic_index: { status: "ready", dimensions: 3 },
   },
+});
+
+test("search uses the selected provider even when another embedder is offline", () => {
+  const data = ready();
+  data.embedders = [
+    { id: "ollama.embedder", available: false },
+    { id: "gateway", aliases: ["openai.embedder"], available: true, dimensions: 3 },
+  ];
+  const complete = () => libraryWorkflowSteps(data).find(step => step.id === "embedding").complete;
+  assert.equal(complete(), true);
+  data.defaults.embedder = "ollama.embedder";
+  assert.equal(complete(), false);
 });
 
 test("model setup alone is not completed intake", () => {
@@ -80,7 +138,7 @@ test("all six checkpoints require reachable models, readable text and matching i
 });
 
 // Source references may provide regions, only a page/text span, or no location.
-import { pageBoundingRegions } from "../src/domain/textGrounding.ts";
+import { findOcrHit, pageBoundingRegions } from "../src/domain/textGrounding.ts";
 
 test("source regions preserve optional geometry and confidence by page", () => {
   const segments = [
@@ -143,6 +201,9 @@ test("flow reports distinguish fatal errors from successful fallback recovery", 
   assert.equal(flowTestError({ok: false, diagnostics: {error: 'processor failed: HTTP 500: {"detail":{"error":"No module named fastapi","traceback":"long trace"}}'}}), "No module named fastapi");
   assert.match(flowTestError({ok: null}), /No compatible sample/);
   assert.equal(flowStepLabel({step: "synthesize", processor: "custom-wiki", ok: false}), "Generate summaries");
+  assert.equal(flowStepLabel({step: "enrich", operation: "synthesis", action: "wiki.write", ok: true}), "Create wiki");
+  assert.equal(flowStepLabel({step: "enrich", operation: "analysis", ok: true}), "Analyze");
+  assert.equal(flowStepLabel({processor: "embedding-synthesizer", ok: false}), "Processor test");
   assert.equal(flowStepLabel({step: "enrich", processor: "custom", ok: true}), "Enrich documents");
 });
 
@@ -200,4 +261,43 @@ test("a run that fails while preparing intake exposes unfinished originals", () 
     error_phase: "save intake manifest", items: [item] };
   assert.deepEqual(filesNeedingAttention([run]), [item]);
   assert.deepEqual(runFilesForNewQueue(run), [item]);
+});
+
+test("literal OCR hits respect the chunk, page, repeated values and segment-local offsets", () => {
+  const boxes = ["OPEN", "North", "OPEN"].map((text, index) => ({
+    text, char_start: index * 6, char_end: index * 6 + text.length,
+    bbox: [0.2, index * 0.1, 0.3, index * 0.1 + 0.08], offset_space: "segment-text",
+  }));
+  const segments = [1, 2].map(page => ({
+    id: "p" + page, kind: "text", span: { char_start: page * 100, char_end: page * 100 + 16 },
+    source_origin: { page, regions: boxes },
+  }));
+  const hit = findOcrHit(segments, "open", 205, 216);
+  assert.deepEqual(hit, { page: 2, segmentId: "p2", start: 12, end: 16 });
+  assert.deepEqual(pageBoundingRegions(segments, 2, hit).map(r => !!r.highlighted), [false, false, true]);
+  assert.ok(pageBoundingRegions(segments, 1, hit).every(r => !r.highlighted));
+  assert.deepEqual(findOcrHit(segments, "North open", 110, 216), { ...hit, start: 6 });
+  assert.equal(findOcrHit(segments, "OPEN", 205, 215), undefined);
+  assert.equal(findOcrHit(segments, "unrelated", 0, 216), undefined);
+  assert.equal(findOcrHit(segments, "OPEN"), undefined);
+});
+
+test("summary and wiki results retain separate processors and actions", async () => {
+  const { recordedFileStages, runReport } = await import("../src/domain/processingRun.ts");
+  const run = { enricher_operation: "synthesis", enricher_action: "wiki.write", items: [] };
+  const item = { steps: { synthesizer: "done", enricher: "error" }, synthesizer: "one", enricher: "two" };
+  assert.deepEqual(recordedFileStages(run, item, new Set()), [
+    { label: "Summarize", processor: "one", status: "done" },
+    { label: "Create wiki", processor: "two", status: "error" },
+  ]);
+  assert.equal(runReport(run).enricher_action, "wiki.write");
+});
+
+test("per-file actions use processor contracts and declared scopes", () => {
+  const wiki = { action: "wiki.write", descriptor: { operation: "synthesis", capabilities: { scope_types: ["object"] } } };
+  assert.equal(methodLabel("enricher", wiki), "Create wiki");
+  assert.equal(methodLabel("synthesizer", { descriptor: { capabilities: { output_kinds: ["wiki_markdown"] } } }), "Summarize");
+  assert.equal(acceptsFileText(wiki), true);
+  assert.equal(acceptsFileText({ descriptor: { input_product: "table" } }), false);
+  assert.equal(acceptsFileText({ descriptor: { capabilities: { scope_types: ["collection"] } } }), false);
 });

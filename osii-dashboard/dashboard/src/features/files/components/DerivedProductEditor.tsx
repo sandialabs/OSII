@@ -10,23 +10,57 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { Link } from "react-router-dom";
+import { buildRunRoute } from "../../../utils/routes";
 import { apiJson } from "../../../api/client";
 import type { ScopeDescribeRequest } from "../../../api/types";
 import { citationMarkdown } from "../../../domain/citations";
 import { MathpixText } from "../../../components/text/MathpixText";
 import { EnrichmentArtifactView } from "./EnrichmentArtifactView";
 
+type ModelTarget = { model: string; alias: string; endpoint_type: string };
 type Revision = {
   id: string;
   origin: string;
   created_at: string | null;
   data: unknown;
   parent?: string;
+  provenance?: {
+    operation?: string;
+    tool?: string;
+    version?: string;
+    input_product?: { title: string; filename: string; revision: string };
+    run_id?: string;
+    model_targets?: Record<string, ModelTarget>;
+    system_prompt?: string;
+    config?: Record<string, unknown>;
+  };
 };
+function GenerationDetails({ revision }: { revision?: Revision }) {
+  const info = revision?.provenance;
+  if (revision?.origin !== "generated" || !info?.system_prompt) return null;
+  const chat = info.model_targets?.chat;
+  return <Typography component="details" variant="body2" sx={{ overflowWrap: "anywhere" }}>
+    <summary style={{ cursor: "pointer" }}><strong>How this was made</strong>{chat && ` · ${chat.model}`}</summary>
+    <Stack spacing={0.5} sx={{ pt: 1 }}>
+      <span>{info.tool} v{info.version}
+        {info.run_id && <> · <Link to={buildRunRoute(info.run_id)}>View run</Link></>}</span>
+      {Object.entries(info.model_targets ?? {}).map(([key, target]) =>
+        <span key={key}><strong>{key}</strong> {target.model} · {target.alias} ({target.endpoint_type})</span>)}
+      {info.config && <Typography variant="body2" component="pre" sx={{ whiteSpace: "pre-wrap" }}>
+        {JSON.stringify(info.config, null, 2)}
+      </Typography>}
+      <strong>Model instructions</strong>
+      <span style={{ whiteSpace: "pre-wrap" }}>{info.system_prompt}</span>
+    </Stack>
+  </Typography>;
+}
+
 type History = {
   permissions?: { edit: boolean };
   library_id: string;
   current: string;
+  input_state?: string;
   data: unknown;
   revisions: Revision[];
 };
@@ -46,7 +80,7 @@ function Editor({
   summaryFileId,
 }: {
   history: History;
-  address: Record<string, unknown>;
+  address: { scope: ScopeDescribeRequest; family: string; filename: string };
   summaryFileId?: string;
 }) {
   const client = useQueryClient();
@@ -121,11 +155,14 @@ function Editor({
   };
   const render = (data: unknown) => {
     const plain = asText(data);
-    if (plain === null) return <EnrichmentArtifactView data={data} />;
+    if (plain === null) return <EnrichmentArtifactView data={data}
+      source={source && revision?.origin === "generated" ? { ...source, scope: address.scope } : undefined} />;
     if (address.family !== "synthesis") return <MathpixText text={plain} />;
     return <MathpixText text={citationMarkdown(plain, summaryFileId ? [{ file_id: summaryFileId }] : [])} />;
   };
   const candidate = history.revisions.find((item) => item.id === selected);
+  const revision = tab === "history" ? candidate : history.revisions.find(item => item.id === history.current);
+  const source = revision?.provenance?.input_product;
   const generatedCandidate = history.revisions.some(
     (item) =>
       item.id !== history.current &&
@@ -145,6 +182,14 @@ function Editor({
         <Tab value="edit" label={draft ? "Resume draft" : "Edit"} disabled={history.permissions?.edit === false || dataRecord.artifact_type === "scope_batch_run"} />
         <Tab value="history" label={`History (${history.revisions.length})`} />
       </Tabs>
+      {tab !== "edit" && <GenerationDetails key={revision?.id} revision={revision} />}
+      {source && <Typography variant="caption" color="text.secondary" title={source.filename + " · " + source.revision}>
+        <strong>Source</strong> {source.title} · revision {source.revision.slice(0, 10)} · {revision?.provenance?.tool}
+      </Typography>}
+      {revision?.provenance?.system_prompt && tab === "read" && history.input_state === "stale" &&
+        <Alert severity="warning">Source text or membership has changed since this run.</Alert>}
+      {source && tab === "read" && history.input_state === "stale" &&
+        <Alert severity="warning">The source table has changed since this analysis.</Alert>}
       {generatedCandidate ? (
         <Alert severity="info">
           A generated version is saved in History. Your edits remain current.

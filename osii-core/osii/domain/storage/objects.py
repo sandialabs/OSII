@@ -134,6 +134,18 @@ def update_synthesis_provenance(
     if path.exists():
         payload = tomllib.loads(path.read_text(encoding="utf-8"))
 
+    # A summary-only pass must not erase metadata inferred by an earlier
+    # combined pass, or attribute those suggestions to the new summarizer.
+    from osii.domain.artifacts.products import current_product_provenance
+    if current_product_provenance().get("processing_method") and not (config or {}).get("document_metadata"):
+        from osii.domain.artifacts.artifact_staleness import get_artifact_staleness
+        earlier = payload.get("synthesis", {})
+        previous = earlier.get("config", {})
+        stale = (get_artifact_staleness(osii_store, file_id) or {}).get("stale", {})
+        if previous.get("document_metadata") and not stale.get("document_metadata", stale.get("syntheses")):
+            config = {**(config or {}), "document_metadata": previous["document_metadata"],
+                      "metadata_processor": previous.get("metadata_processor", earlier.get("name")),
+                      "metadata_model": previous.get("metadata_model", previous.get("model", ""))}
     payload["synthesis"] = {
         "name": synthesizer_name,
         "version": synthesizer_version,

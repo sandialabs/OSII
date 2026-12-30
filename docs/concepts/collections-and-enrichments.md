@@ -1,8 +1,15 @@
 # Collections and enrichments
 
-A **collection** answers “Which documents belong together for this
+A **library** has a single root folder or drive. Use a separate library for
+each group of documents you want to analyze independently.
+
+A **collection** within a library answers “Which documents belong together for this
 question?” OSII saves their identities so you can search, chat or generate
 products across the same selection without copying the original files.
+
+OSII assigns each collection a color. Open the collection and choose
+**Collection actions → Edit collection** to pick a swatch or custom color.
+**Save** updates the collection card and heading. The library keeps its own color.
 
 <div class="osii-map" role="group" aria-label="Two folders supply three documents to the Field reports collection. Its table retains links to each report.">
   <div class="om-flow">
@@ -10,7 +17,7 @@ products across the same selection without copying the original files.
     <div class="om-arrow" aria-hidden="true"></div>
     <div class="om-node om-data"><strong>Field reports</strong> Collection members<br>A · B · C</div>
     <div class="om-arrow" aria-hidden="true"></div>
-    <div class="om-node om-product"><strong>Collection table</strong> Rows linked to the source reports <span class="om-path">Other products</span></div>
+    <div class="om-node om-product"><strong>Collection table</strong> Rows linked to the source reports <span class="om-path">Saved results</span></div>
   </div>
 </div>
 
@@ -27,16 +34,24 @@ OSII stores collection membership by document identity. Moving an original file 
 
 ## Create one during Intake
 
-In **Intake**, choose **Add folder tree** and select the folder. Enter a
-name in **New collection name (optional)** to keep the processed files
-together. For files already in the library, use **Collection Builder**.
+In **Intake & Setup**, open **Choose files or folder → Choose subfolder** and select a folder within
+the open library. Enter a name in **New collection name (optional)** to keep
+those files together. Leave it blank to process files without creating a
+collection. For files already in the library, use **Collection Builder**.
 
 The collection is created when the run is queued. Each document is added as it finishes processing. This means an interrupted run, a paused run, or an individual processing error cannot leave a collection claiming documents that OSII did not successfully prepare. You can add or remove members later from the collection page.
 
 ## Collections make enrichments useful together
 
-On a collection page, open **Wikis** for saved wikis or expand **Other products**
-for tables and other artifacts. The collection owns the combined product.
+Open a collection to browse its files or ask a question about them.
+The name above the title links to the whole library. The **Collection**
+badge matches the color on the collection card. OSII assigns a color
+automatically and keeps it when you rename the collection.
+Choose **Wikis** to read articles. The **⋯** menu opens **Collection actions**.
+Choose **Saved results** for tables and other artifacts, **Collection overview**
+for topics and file types, or **Processing status** to check coverage and runs.
+
+The collection owns the combined product.
 If you add a fourth report, the existing table still describes the original
 three. Rerun the method to include the new member. Deleting a saved wiki
 leaves the collection members and their source files intact.
@@ -47,5 +62,5 @@ Use a collection when the meaningful set of documents is defined by purpose rath
 
 In the dashboard table view, `Source File` is hidden at first to keep broad tables compact. It is always available from **Columns**, and copied CSV includes whichever columns are currently visible.
 
-See [the proposed radio review](five-operations.md) for an example of how
-a collection table could support a separate analysis.
+See [the radio review](five-operations.md) for an example of how
+a collection table supports a separate analysis.

@@ -3,6 +3,7 @@ export type TraceEvidence = {
   text?: string; text_characters?: number; text_truncated?: boolean; representation?: string;
   rank?: number; score?: number; reason?: string; char_start?: number; char_end?: number;
   source_origin?: Record<string, unknown>;
+  page?: number; segment_id?: string;
 };
 
 export type TraceStage = {
@@ -15,7 +16,7 @@ export type TraceStage = {
 export type AgentTrace = {
   schema_version: string; id: string; profile_id: string; created_at: string; elapsed_seconds: number;
   capture_level: "detailed" | "summary"; stages: TraceStage[]; persistence: string;
-  corpus_revision?: number; scope?: unknown; query?: string; stop_reason?: string;
+  corpus_revision?: number; corpus_check?: string; scope?: unknown; query?: string; stop_reason?: string;
   chat_calls?: number; chat_usage?: { model: string; status: string; usage: Record<string, unknown> }[];
   warnings?: string[]; usage_scope?: string; evaluation?: Record<string, unknown>;
 };

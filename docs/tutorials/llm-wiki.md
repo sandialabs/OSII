@@ -17,15 +17,14 @@ enricher and remains the only component that writes `.osii`.
 
 1. Start OSII with `make dev` on macOS/Linux or
    `.\scripts\osii.ps1 dev` on Windows.
-2. Open **Setup**, connect Ollama or an OpenAI-compatible provider, and select
+2. Open **Intake & Setup → Advanced → Model connections**, connect Ollama or an OpenAI-compatible provider, and select
    a chat-capable model connection.
-3. Start the optional wiki processors from **Setup → Advanced & diagnostics →
-   Local capability services**. Or use a separate terminal:
+3. Start the optional wiki processors from **Services → Service controls and logs**. Or use a separate terminal:
 
    Use the source commands in
    `osii-processor-modules/llm-wiki-enrichers/README.md`. Container build commands
    are archived; local capability controls start the Python services.
-4. In **Setup → Register running processor**, register
+4. In **Services → Register a processor service**, register
    `http://127.0.0.1:8099` and `http://127.0.0.1:8100`.
 
 For source-only development commands and OpenAI-compatible routing, see
@@ -44,7 +43,7 @@ The concept/entity processor also saves an entity list and a concept table
 with the scope's other artifacts.
 
 Processor settings, including the prompt, temperature, and input budget, are
-descriptor-driven and appear in Setup. The chosen model connection is a tool
+descriptor-driven and appear in Services. The chosen model connection is a tool
 binding in `processors.toml`, not a processor-specific URL. No frontend change is
 required to expose the same supported schema fields from a new processor.
 

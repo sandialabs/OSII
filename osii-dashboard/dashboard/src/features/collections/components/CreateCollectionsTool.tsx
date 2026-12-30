@@ -1,4 +1,7 @@
-import { ToolContext } from "../../../components/workbench/ToolContext";
+import { ToolHistory } from "../../../components/discovery/ToolHistory";
+import { MoreRows } from "../../../components/MoreRows";
+import { AskSources } from "../../../components/discovery/AskSources";
+import { ToolTitle } from "../../../components/workbench/ToolWorkspace";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -56,7 +59,7 @@ export function CreateCollectionsTool({
     queryFn: () =>
       apiJson<{
         items?: { id: string; name: string; can_manage?: boolean }[];
-        collections?: { id: string; name: string }[];
+        collections?: { id: string; name: string; updated_utc: string }[];
       }>("/api/collections"),
   });
   const choices = (
@@ -69,6 +72,7 @@ export function CreateCollectionsTool({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [saved, setSaved] = useState<Set<string>>(new Set());
+  const [folderLimit, setFolderLimit] = useState(50);
   const [reviewOpen, setReviewOpen] = useState(false),
     [limit, setLimit] = useState(40);
   const catalog = useQuery({
@@ -174,15 +178,15 @@ export function CreateCollectionsTool({
   };
   return (
     <Stack spacing={1.5} sx={{ maxWidth: 1000, mx: "auto" }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center">
-        <Typography component="h1" variant="h5" fontWeight={700}>
-          Collection Builder
-        </Typography>
-        <Button component={Link} to="/collections">
+      <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
+        <ToolTitle title="Collection Builder" icon="collections" help="Start from a suggestion, individual files, folders or related topics. Saving a collection groups the files without moving them." />
+        <ToolHistory tool="collections" disabled={busy || existing.isPending} extra={() => (existing.data?.collections ?? [])
+          .map(row => ({ id: row.id, title: row.name, updated: row.updated_utc, to: "/collections/" + encodeURIComponent(row.id) }))
+          .sort((a, b) => b.updated.localeCompare(a.updated))} />
+        <Button component={Link} sx={{ ml: "auto" }} to="/collections">
           View collections
         </Button>
       </Stack>
-      <ToolContext id="create-collections" />
       <Tabs
         value={mode}
         onChange={(_, value) => setMode(value)}
@@ -291,6 +295,11 @@ export function CreateCollectionsTool({
               <Autocomplete
                 multiple
                 options={groups}
+                onInputChange={() => setFolderLimit(50)}
+                ListboxProps={{ onScroll: ({ currentTarget: list }) => {
+                  if (folderLimit < groups.length && list.scrollHeight - list.scrollTop - list.clientHeight < 160)
+                    setFolderLimit(folderLimit + 50);
+                } }}
                 value={groups.filter((group) => folders.includes(group.path))}
                 onChange={(_, value) =>
                   setFolders(value.map((group) => group.path))
@@ -306,7 +315,7 @@ export function CreateCollectionsTool({
                         .toLocaleLowerCase()
                         .includes(state.inputValue.toLocaleLowerCase()),
                     )
-                    .slice(0, 50)
+                    .slice(0, folderLimit)
                 }
                 disabled={busy || !catalog.isSuccess}
                 renderInput={(input) => (
@@ -346,6 +355,7 @@ export function CreateCollectionsTool({
                 <Typography variant="body2" color="text.secondary" aria-live="polite">
                   {ids.length} selected · {visibleMatches.length} matching
                 </Typography>
+                {ids.length > 0 && <AskSources label="Ask about selected files" fileIds={ids} />}
                 <Button size="small" disabled={busy || (!selectedOnly && !ids.length)} onClick={() => {
                   setSelectedOnly(!selectedOnly);
                   setLimit(40);
@@ -417,16 +427,12 @@ export function CreateCollectionsTool({
                     />
                   </ListItemButton>
                 ))}
+              {limit < visibleMatches.length && <li><MoreRows cursor={limit} load={() => setLimit(limit + 40)}>Show more matching files</MoreRows></li>}
               </List>
               {catalog.isSuccess && !!documents.length && !visibleMatches.length && (
                 <Typography variant="body2" color="text.secondary">
                   {selectedOnly && !ids.length ? "No selected files." : "No matching files."}
                 </Typography>
-              )}
-              {limit < visibleMatches.length && (
-                <Button size="small" sx={{ alignSelf: "start" }} onClick={() => setLimit(limit + 40)}>
-                  Show more matching files
-                </Button>
               )}
             </>
           )}

@@ -15,6 +15,11 @@ export type WorkflowStep = {
   action: string;
 };
 
+export function activeEmbedder(readiness?: IntakeReadiness) {
+  return readiness?.embedders.find(item =>
+    item.id === readiness.defaults.embedder || item.aliases?.includes(readiness.defaults.embedder));
+}
+
 export function libraryWorkflowSteps(
   readiness?: IntakeReadiness,
   overview?: ScopeOverview,
@@ -25,9 +30,7 @@ export function libraryWorkflowSteps(
       item.id === readiness.defaults.extractor ||
       item.aliases?.includes(readiness.defaults.extractor),
   );
-  const embedding = readiness?.embedders.find(
-    (item) => item.id === readiness.defaults.embedder,
-  );
+  const embedding = activeEmbedder(readiness);
   const count = overview?.file_count ?? 0;
   const textCount = overview?.processing.text_count ?? 0;
   const indexedCount = overview?.processing.indexed_count ?? 0;
@@ -52,7 +55,7 @@ export function libraryWorkflowSteps(
     },
     {
       id: "embedding",
-      label: "Connect embeddings",
+      label: "Connect AI-powered search",
       complete: Boolean(
         embedding?.available &&
           !embedding.lexical &&
@@ -60,8 +63,8 @@ export function libraryWorkflowSteps(
       ),
       detail:
         embedding?.detail ||
-        "Select a default embedding model and validate that it returns vectors. A language model alone does not enable semantic search.",
-      action: "Set up embeddings",
+        "Select an embedding model and test it for AI-powered search.",
+      action: "Set up AI-powered search",
     },
     {
       id: "language",
@@ -92,8 +95,8 @@ export function libraryWorkflowSteps(
           embedding.dimensions ===
             overview?.processing.semantic_index.dimensions),
       detail: count
-        ? `${indexedCount} of ${count} library documents have current vectors. Open Search index to build from saved text.`
-        : "Build embeddings once your library has saved text.",
+        ? `${indexedCount} of ${count} library documents are ready for AI-powered search. Open Search index to build from saved text.`
+        : "Build the search index once your library has saved text.",
       action: "Open search index",
     },
   ];

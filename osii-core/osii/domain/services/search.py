@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import nullcontext
 
 from osii.domain.artifacts.text_spans import get_text_by_span
 from osii.domain.scopes.collections import list_collections_for_file
@@ -20,7 +21,7 @@ def _safe_snippet(osii_root: Path, file_id: str, char_start, char_end) -> str | 
         char_end=char_end,
     )
     if snippet:
-        return snippet[:400].strip()
+        return snippet[:1200].strip()
     return None
 
 
@@ -65,9 +66,9 @@ def _source_grounding(
     )
 
 
-def _suppress_redundant_overlaps(results: list[dict], *, top_k: int) -> list[dict]:
+def _suppress_redundant_overlaps(results: list[dict], *, top_k: int, excluded: list | None = None) -> list[dict]:
     selected: list[dict] = []
-    for candidate in results:
+    for index, candidate in enumerate(results):
         start = candidate.get("char_start")
         end = candidate.get("char_end")
         redundant = False
@@ -86,9 +87,25 @@ def _suppress_redundant_overlaps(results: list[dict], *, top_k: int) -> list[dic
                     break
         if not redundant:
             selected.append(candidate)
+        elif excluded is not None:
+            excluded.append({**candidate, "reason": "overlapping passage"})
         if len(selected) >= top_k:
+            if excluded is not None:
+                excluded.extend({**row, "reason": "passage count limit"} for row in results[index + 1:])
             break
     return selected
+
+
+def _restrict(filters):
+    """Keep in-scope matches from being crowded out by higher global scores."""
+    if filters["scope_type"] == "root":
+        return {}
+
+    def include(row):
+        return file_matches_scope(file_id=row["file_id"], source_relpath=row.get("source_relpath", ""),
+                                  scope_filters=filters)
+
+    return {"include": include}
 
 
 def _lexical_candidates(
@@ -99,7 +116,7 @@ def _lexical_candidates(
     scope: dict | None = None,
 ) -> list[dict]:
     scope_filters = build_scope_filters(osii_root, scope)
-    rows = lexical_search_chunks(osii_root, query, top_k=max(top_k * 5, top_k))
+    rows = lexical_search_chunks(osii_root, query, top_k=max(top_k * 5, top_k), **_restrict(scope_filters))
     results = []
 
     for row in rows:
@@ -152,10 +169,12 @@ def _semantic_candidates(
     top_k: int,
     *,
     scope: dict | None = None,
+    trace=None,
 ) -> list[dict]:
     scope_filters = build_scope_filters(osii_root, scope)
 
-    rows = search_segments(osii_root, query, top_k=max(top_k * 5, top_k))
+    rows = search_segments(osii_root, query, top_k=max(top_k * 5, top_k), **_restrict(scope_filters),
+                           **({"trace": trace} if trace else {}))
     results = []
 
     for row in rows:
@@ -224,6 +243,7 @@ def dashboard_search(
     top_k: int = 10,
     scope: dict | None = None,
     group_by: str | None = None,
+    trace=None,
 ) -> tuple[str, list[dict]]:
     mode = mode.strip().lower()
     if mode not in {"semantic", "lexical", "hybrid"}:
@@ -231,39 +251,29 @@ def dashboard_search(
 
     retrieval_mode_used = mode
 
+    def candidates(kind, label, search, **kwargs):
+        with (trace.span(kind, label, query=query, candidate_limit=top_k * 5) if trace else nullcontext()) as stage:
+            rows = search(osii_root, query, top_k=top_k, scope=scope, **kwargs)
+            if stage:
+                stage.items = [{**row, "rank": rank} for rank, row in enumerate(rows, 1)]
+                stage.outputs.update(output_count=len(rows))
+            return rows
+
+    def semantic():
+        return candidates("semantic_search", "Semantic passage ranking", _semantic_candidates,
+                          **({"trace": trace} if trace else {}))
+
     if mode == "semantic":
-        results = _semantic_candidates(
-            osii_root,
-            query,
-            top_k=top_k,
-            scope=scope,
-        )
-
+        results = semantic()
     elif mode == "lexical":
-        results = _lexical_candidates(
-            osii_root,
-            query,
-            top_k=top_k,
-            scope=scope,
-        )
-
+        results = candidates("bm25", "BM25 passage ranking", _lexical_candidates)
     else:
         try:
-            sem = _semantic_candidates(
-                osii_root,
-                query,
-                top_k=top_k,
-                scope=scope,
-            )
+            sem = semantic()
         except Exception:
             sem = []
 
-        lex = _lexical_candidates(
-            osii_root,
-            query,
-            top_k=top_k,
-            scope=scope,
-        )
+        lex = candidates("bm25", "BM25 passage ranking", _lexical_candidates)
 
         if not sem:
             retrieval_mode_used = "lexical"
@@ -271,15 +281,31 @@ def dashboard_search(
                 item["match_type"] = "hybrid"
             results = lex
         else:
-            fused = reciprocal_rank_fusion([sem, lex])
+            with (trace.span("rank_fusion", "Reciprocal-rank fusion", input_count=len(sem) + len(lex)) if trace else nullcontext()) as stage:
+                fused = reciprocal_rank_fusion([sem, lex])
+                if stage:
+                    stage.items = [{**row, "rank": rank} for rank, row in enumerate(fused, 1)]
+                    stage.outputs.update(output_count=len(fused))
             for item in fused:
                 item["match_type"] = "hybrid"
             results = fused
 
-    results = _suppress_redundant_overlaps(results, top_k=top_k)
-
+    if mode == "hybrid":
+        from osii.search.evidence_ranking import refine
+        with (trace.span("rank_refinement", "Rank by match and source diversity", input_count=len(results)) if trace else nullcontext()) as stage:
+            results = refine(query, results)
+            if stage:
+                stage.items = results
     if (group_by or "").strip().lower() == "file":
         results = _group_results_by_file(results, top_k=top_k)
+    with (trace.span("passage_selection", "Select non-overlapping passages", input_count=len(results),
+                     top_k=top_k) if trace else nullcontext()) as stage:
+        excluded = [] if stage else None
+        results = _suppress_redundant_overlaps(results, top_k=top_k, excluded=excluded)
+        if stage:
+            stage.items = [{**row, "rank": rank} for rank, row in enumerate(results, 1)]
+            stage.excluded = excluded
+            stage.outputs.update(output_count=len(results))
 
     return retrieval_mode_used, results
 

@@ -94,7 +94,7 @@ Virginica CSV partitions is a new product over several sources, so it is an
 enrichment rather than extraction.
 
 Create an **Iris dataset** collection containing the three processed CSV
-objects. Open **Other products**, choose **Dataset collection table** under
+objects. Open **⋯ → Saved results**, choose **Dataset collection table** under
 **Method**, then select **Run**. Each
 merged row retains its source file and a character span in the grounded
 extraction.

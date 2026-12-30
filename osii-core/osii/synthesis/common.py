@@ -59,8 +59,12 @@ def write_synth_text(
 ) -> Path:
     ensure_object_synth_dir(osii_store, file_id)
     path = object_synth_text_path(osii_store, file_id)
-    from osii.domain.artifacts.products import write_text_product
-    write_text_product(osii_store, path, text)
+    from osii.domain.artifacts.products import current_product_provenance, product_provenance, write_text_product
+    provenance = current_product_provenance()
+    if synthesizer_name:
+        provenance.update(tool=synthesizer_name, version=synthesizer_version)
+    with product_provenance(provenance):
+        write_text_product(osii_store, path, text)
     clear_artifacts_stale(osii_store, file_id, "syntheses")
 
     if synthesizer_name and synthesizer_version:

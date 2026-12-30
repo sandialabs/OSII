@@ -1,11 +1,12 @@
 import { Breadcrumbs, Link, Typography } from "@mui/material";
 import { folderBreadcrumbs } from "../contents";
 
-export function BrowseBreadcrumbs({ path, onNavigate }: {
+export function BrowseBreadcrumbs({ path, libraryName, onNavigate }: {
   path: string;
+  libraryName?: string;
   onNavigate: (path: string) => void;
 }) {
-  const items = folderBreadcrumbs(path);
+  const items = folderBreadcrumbs(path, libraryName);
   return (
     <Breadcrumbs aria-label="Folder path" separator="›" maxItems={6} itemsAfterCollapse={3}>
       {items.map((item, index) => index === items.length - 1 ? (

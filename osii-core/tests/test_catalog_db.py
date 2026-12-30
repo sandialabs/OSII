@@ -163,3 +163,64 @@ def test_content_revisions_can_share_a_source_path_after_cache_upgrade(temp_osii
     assert {page["items"][0]["file_id"], second["items"][0]["file_id"]} == {"old-content", "new-content"}
     assert manifest.exists()
     assert rebuild_catalog(temp_osii_root)["counts"]["documents"] == 2
+
+
+def test_browse_libraries_project_saved_paths_without_changing_collection_membership(client, temp_data_root, temp_osii_root):
+    from osii.domain.processing.pathing import external_catalog_path
+    from osii.domain.scopes.membership import list_scope_file_ids
+
+    home = temp_data_root.parent.parent
+    archive = home / "archive_%"
+    paths = {
+        "on-disk": f"{temp_data_root.name}/report.txt",
+        "offline": external_catalog_path(archive / "report.txt"),
+        "nested": external_catalog_path(archive / "reports" / "report.txt"),
+        "neighbor": external_catalog_path(archive.with_name(archive.name + "-elsewhere") / "report.txt"),
+    }
+    for identifier, path in paths.items():
+        write_meta_toml(temp_osii_root, identifier, path, "report.txt", "text/plain", 12,
+                        "2026-01-01T00:00:00Z", identifier)
+        write_provenance_toml(temp_osii_root, identifier, "test", status="done",
+                              extractor_name="native_text", extractor_version="1")
+    rebuild_catalog(temp_osii_root)
+    route = "/api/catalog/libraries"
+    assert client.get(route).json()["items"][0]["path"] == str(temp_data_root)
+    assert not archive.exists()
+    saved = client.post(route, json={"path": str(archive)})
+    assert saved.status_code == 200, saved.text
+    library = saved.json()
+    assert client.post(route, json={"path": str(archive / ".")}).json()["id"] == library["id"]
+
+    response = client.get("/api/catalog/browse", params={"library": library["id"]})
+    assert [(row["name"], row["file_id"]) for row in response.json()["items"]] == [
+        ("reports", None), ("report.txt", "offline"),
+    ]
+    response = client.get("/api/catalog/browse", params={"library": library["id"], "path": "reports"})
+    assert response.json()["items"][0]["file_id"] == "nested"
+    assert client.get("/api/catalog/browse", params={"library": library["id"], "path": "../my_data"}).status_code == 422
+
+    # A root above the intake location can contain both stored path namespaces.
+    ancestor = client.post(route, json={"path": str(home)}).json()
+    response = client.get("/api/catalog/browse", params={"library": ancestor["id"]})
+    assert {row["path"] for row in response.json()["items"]} == {
+        archive.name, archive.name + "-elsewhere", temp_data_root.parent.name,
+    }
+    subfolder = f"{temp_data_root.parent.name}/{temp_data_root.name}"
+    response = client.get("/api/catalog/browse", params={"library": ancestor["id"], "path": subfolder})
+    assert response.json()["items"][0]["file_id"] == "on-disk"
+
+    collection = client.post("/api/collections", json={"name": "Cross-library review"}).json()["collection"]
+    members = ["offline", "on-disk"]
+    assert client.post(f"/api/collections/{collection['id']}/members", json={"file_ids": members}).is_success
+    assert client.patch(f"{route}/{library['id']}", json={"name": "Archived reports"}).is_success
+    assert any(item["name"] == "Archived reports" for item in client.get(route).json()["items"])
+    assert client.delete(f"{route}/{library['id']}").is_success
+    assert set(list_scope_file_ids(temp_osii_root, {"scope_type": "collection", "collection_id": collection["id"]})) == set(members)
+    assert not archive.exists()
+
+
+def test_mounted_browse_library_rejects_other_locations(client, test_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(test_app.state, "filesystem_mode", "mounted")
+    response = client.post("/api/catalog/libraries", json={"path": str(tmp_path / "elsewhere")})
+    assert response.status_code == 403
+    assert client.post("/api/catalog/libraries", json={"path": "relative/path"}).status_code == 422

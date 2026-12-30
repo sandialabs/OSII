@@ -253,6 +253,6 @@ Review the source and recognized text together. When a method returns regions,
 you can view its boxes over the original.
 
 OCR saves an extraction version. Choose **Make primary** to use that version
-for future processing. Open **File products** to read file metadata, text
-versions, summaries, wikis, and artifacts. Check **Intake & Queue** for run
-history and retries.
+for future processing. In **Files**, open the document and expand **File details**
+for metadata. Use the **Original file** menu to read saved text, summaries and
+other results. Check **Queue** for run history and retries.

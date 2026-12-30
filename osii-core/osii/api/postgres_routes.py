@@ -10,6 +10,7 @@ import fnmatch
 from functools import lru_cache
 import hashlib
 import json
+from osii.domain.file_visibility import excluded_source, managed_roots
 from pathlib import Path
 import time
 from typing import Annotated
@@ -19,6 +20,8 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from osii.domain.read.contracts import ReadScope, cursor_encode, cursor_decode
+from osii.domain.scopes.collection_colors import collection_color
+from osii.domain.processing.run_inspection import InspectionQuery, inspect_run, log_page
 from osii.domain.processing.queue_view import QueueQuery, queue_page, scope_label
 from osii.domain.storage.authoring import AuthoringConflict, ProductRef
 from osii.domain.storage.retrieval import RetrievalRequest
@@ -91,7 +94,7 @@ def home(request: Request):
         or primary == "openai"
         and bool(settings.openai_chat_model)
     )
-    return home_state(
+    state = home_state(
         documents=counts["documents"],
         text_documents=counts["texts"],
         indexed_documents=counts["indexed"],
@@ -99,6 +102,7 @@ def home(request: Request):
         index_ready=bool(counts["indexed"]),
         setup_dismissed=bool(lib.setting("setup_dismissed", False)),
     )
+    return {**state, "document_qa": False}
 
 
 @router.post("/api/admin/setup/dismiss")
@@ -557,7 +561,7 @@ def create_collection(request: Request, payload: dict):
     lib.set_setting(
         "collection_metadata:" + row.collection_id,
         {
-            "color": payload.get("color"),
+            "color": collection_color(row.collection_id, payload.get("color")),
             "kind": payload.get("kind", "manual"),
             "created_utc": created,
             "updated_utc": created,
@@ -597,7 +601,8 @@ def update_collection(request: Request, collection_id: str, payload: dict):
         "collection_metadata:" + collection_id,
         {
             **meta,
-            **{k: payload[k] for k in ("kind", "color") if k in payload},
+            "kind": payload.get("kind", meta.get("kind", "manual")),
+            "color": collection_color(collection_id, payload.get("color"), meta.get("color")),
             "updated_utc": datetime.now(UTC).isoformat(),
         },
     )
@@ -918,6 +923,35 @@ def runs(request: Request):
     }
 
 
+@router.get("/api/queue/activity")
+def get_queue_activity(request: Request):
+    lib = library(request)
+    counts = lib.query("""
+        SELECT count(*) FILTER (WHERE status = 'queued') AS queued,
+               count(*) FILTER (WHERE status = 'paused') AS paused,
+               count(*) FILTER (WHERE status IN ('running', 'pausing', 'cancelling')) AS running
+        FROM jobs
+        WHERE status IN ('queued', 'paused', 'running', 'pausing', 'cancelling')
+    """)[0]
+    runs = lib.query("""
+        SELECT id AS run_id,
+               CASE status WHEN 'pausing' THEN 'pause_requested'
+                           WHEN 'cancelling' THEN 'cancel_requested' ELSE status END AS status,
+               COALESCE(payload #>> '{processing_flow,name}', payload->>'tool_label', 'Intake') AS title,
+               (SELECT count(*) FROM jsonb_array_elements(payload->'items') AS item
+                WHERE item->>'status' = 'done') AS completed,
+               jsonb_array_length(payload->'items') AS total,
+               COALESCE(payload->>'indexing_status' = 'running', false) AS embedding,
+               (SELECT item->>'display' FROM jsonb_array_elements(payload->'items') AS item
+                WHERE item->>'status' = 'running' LIMIT 1) AS file,
+               NULL AS stage
+        FROM jobs WHERE status IN ('running', 'pausing', 'cancelling')
+        ORDER BY created_at, id LIMIT 3
+    """) if counts["running"] else []
+    live = time.time() - lib.setting("local_worker", {}).get("heartbeat", 0) < 15
+    return {**counts, "runs": runs, "worker_available": live}
+
+
 @router.get("/api/queue")
 def queue_rows(request: Request, filters: Annotated[QueueQuery, Query()]):
     lib = library(request)
@@ -953,12 +987,18 @@ def run(request: Request, run_id: str):
     return workflow(request).run_view(row)
 
 
+@router.get("/api/runs/{run_id}/inspection")
+def run_inspection(request: Request, run_id: str, filters: Annotated[InspectionQuery, Query()]):
+    return inspect_run(run(request, run_id), filters, stage_retries=False)
+
+
 @router.get("/api/runs/{run_id}/logs")
-def run_logs(request: Request, run_id: str):
+def run_logs(request: Request, run_id: str, limit: int | None = Query(None, ge=1, le=100),
+             before: int | None = Query(None, ge=0)):
     row = workflow(request).queue.get(run_id)
     if row is None:
         raise HTTPException(404, "Run not found")
-    return {"run_id": run_id, "logs": row.logs}
+    return log_page(run_id, row.logs, limit, before)
 
 
 @router.post("/api/runs/{run_id}/{action}")
@@ -1158,10 +1198,11 @@ def browse(
         parse_patterns(exclude_patterns),
     )
     entries = []
+    managed = managed_roots(request.app.state.osii_root)
     for child in sorted(
         current.iterdir(), key=lambda p: (p.is_file(), p.name.casefold())
     ):
-        if not show_hidden and child.name.startswith("."):
+        if excluded_source(child, managed) or (not show_hidden and child.name.startswith(".")):
             continue
         is_file = child.is_file()
         rel = (
@@ -1255,7 +1296,7 @@ def resolve(request: Request, payload: dict):
         upload_root=uploads,
         excluded_paths=payload.get("excluded_paths", []),
         follow_file_links=not skipped_roots,
-        skipped_roots=skipped_roots,
+        skipped_roots=skipped_roots or managed_roots(request.app.state.osii_root),
     )
     if getattr(request.app.state, "filesystem_mode", "local") == "mounted":
         for path in found:
@@ -1673,7 +1714,7 @@ def chat_profiles(request: Request):
     from osii.rag.local_experiments import profile_catalog
 
     return profile_catalog(
-        library(request).backend.root, request.app.state.rag_reranker
+        library(request).backend.root, request.app.state.rag_reranker, postgres=True
     )
 
 
@@ -1703,7 +1744,7 @@ def topic_space(request, scope):
     identity = json.loads(next(iter(identities)))
     if not identity or identity["provider"] == "local.hashing":
         raise HTTPException(
-            409, "Topics require semantic embeddings, not lexical hashing vectors"
+            409, "Topics require an embedding model for AI-powered search."
         )
     docs = [
         {
@@ -2125,6 +2166,7 @@ def rescan_sources(request: Request, payload: dict):
         max_total_size=None,
         shared_root=shared,
         upload_root=request.app.state.upload_originals_root,
+        skipped_roots=managed_roots(request.app.state.osii_root),
     )
     by_hash = {}
     for path in selected:

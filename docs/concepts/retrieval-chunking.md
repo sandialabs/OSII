@@ -73,8 +73,8 @@ derived indexes. Canonical extracted text is unchanged.
 
 ## Choosing another strategy
 
-Expand **Retrieval chunking** beside **Build semantic embeddings** in Intake or
-Process library.
+In **Intake & Setup → Advanced → Defaults**, adjust the chunk size and overlap
+for AI-powered search. The underlying processing API supports these methods.
 
 - **Sentence-aligned windows** are the normal choice for prose and mixed
   technical documents.

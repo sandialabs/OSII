@@ -42,13 +42,17 @@ def get_suggested_metadata(osii_store: Path, file_id: str) -> dict:
     from osii.domain.storage.store import provenance_path
     from osii.domain.document_metadata import METADATA_ENRICHER, synthesis_labels
     try:
-        from osii.domain.document_metadata import read_manual_metadata_product
-        _, manual = read_manual_metadata_product(osii_store, file_id)
+        from osii.domain.document_metadata import generated_metadata_product, read_manual_metadata_product
+        revision, manual = read_manual_metadata_product(osii_store, file_id)
+        overlay = None
         if manual and manual.get("document_metadata"):
-            labels = synthesis_labels(manual)
+            overlay = synthesis_labels(manual)
             if manual.get("metadata_sources"):
-                labels["metadata_sources"] = manual["metadata_sources"]
-            return labels
+                overlay["metadata_sources"] = manual["metadata_sources"]
+            # Some older automatic reviews were saved in the manual slot.
+            # Only a rerun made against that exact generated revision can replace it.
+            if not generated_metadata_product(manual):
+                return overlay
         stale = (get_artifact_staleness(osii_store, file_id) or {}).get("stale", {})
         if not stale.get("document_metadata", stale.get("enrichments")):
             path = object_dir(osii_store, file_id) / "enrichments" / f"document_metadata--{METADATA_ENRICHER}.json"
@@ -57,16 +61,30 @@ def get_suggested_metadata(osii_store: Path, file_id: str) -> dict:
                     metadata = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
                     suggestions = synthesis_labels(metadata) if isinstance(metadata, dict) else {}
                     if suggestions.get("document_metadata"):
-                        return {**suggestions, "metadata_processor": METADATA_ENRICHER}
+                        # The record may contain only a connection alias. Prefer the
+                        # model frozen at submission, never today's connection settings.
+                        if overlay is not None and (
+                            not revision or metadata.get("supersedes_generated_metadata") != revision
+                        ):
+                            return overlay
+                        provenance = metadata.get("provenance") or {}
+                        models = metadata.get("models") or provenance.get("models") or {}
+                        chat = models.get("chat") if isinstance(models, dict) else None
+                        return {**suggestions, "metadata_processor": METADATA_ENRICHER,
+                                "metadata_model": chat.get("model") if isinstance(chat, dict) else None}
                 except (OSError, ValueError, TypeError):
                     pass
+        if overlay is not None:
+            return overlay
         if stale.get("syntheses"):
             return {}
         provenance = tomllib.loads(provenance_path(osii_store, file_id).read_text(encoding="utf-8"))
         synthesis = provenance.get("synthesis", {})
         labels = synthesis_labels(synthesis.get("config", {}))
         if labels.get("document_metadata"):
-            labels["metadata_processor"] = synthesis.get("name")
+            config = synthesis.get("config", {})
+            labels["metadata_processor"] = config.get("metadata_processor") or synthesis.get("name")
+            labels["metadata_model"] = config.get("metadata_model", config.get("model")) or None
         return labels
     except (OSError, ValueError, TypeError):
         return {}

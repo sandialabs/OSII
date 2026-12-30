@@ -12,7 +12,7 @@ class CredentialFileError(ValueError):
 
     def __init__(self, variable: str):
         super().__init__(f"{variable} points to an unreadable or invalid key file. "
-                         "Clear this optional setting or replace the key in Setup.")
+                         "Clear this optional setting or replace the key in Intake & Setup.")
 
 
 def read_credential_file(path: str, variable: str) -> str:

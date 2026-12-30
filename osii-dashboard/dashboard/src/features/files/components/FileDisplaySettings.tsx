@@ -30,7 +30,7 @@ export function FileDisplaySettings() {
             <Alert severity="error" action={<Button onClick={() => void query.refetch()}>Retry</Button>}>Could not load display settings.</Alert>
           ) : (
             <Stack spacing={2} sx={{ pt: 1 }}>
-              <TextField select label="Default Files view" size="small" value={settings.view}
+              <TextField select label="Default flat view" size="small" value={settings.view}
                 onChange={event => setDraft({ ...settings, view: event.target.value as FileDisplay["view"] })}>
                 <MenuItem value="thumbnails">Thumbnails</MenuItem>
                 <MenuItem value="list">List</MenuItem>

@@ -7,17 +7,18 @@ import { useObjectPreferredText } from "../../../hooks/useObjectPreferredText";
 import { FileSourcePanel } from "./FileSourcePanel";
 import { GroundedSegmentEditor } from "./GroundedSegmentEditor";
 import { SplitFileView } from "./SplitFileView";
-import { findBestMatchingSegment } from "../../../domain/textGrounding";
+import { findBestMatchingSegment, findOcrHit } from "../../../domain/textGrounding";
 import { ReportPassage } from "../../research/ReportPassage";
 import type { DocumentViewMode } from "./DocumentWorkspace";
 
 type ReadingTarget = { page?: number | null; segmentId?: string | null };
 
 export function DocumentReadingPane({
-  fileId, mime, versionId, mode, page, segmentId, charStart, charEnd, onPageChange,
+  fileId, filename, mime, versionId, mode, page, segmentId, charStart, charEnd, searchPhrase, onPageChange,
   onJumpToSource, onEditingChange, editable = false, showEdits = false, citedPassage = false,
 }: {
   fileId: string;
+  filename?: string;
   mime: string | null;
   versionId?: string;
   mode: DocumentViewMode;
@@ -25,6 +26,7 @@ export function DocumentReadingPane({
   segmentId?: string | null;
   charStart?: number | null;
   charEnd?: number | null;
+  searchPhrase?: string;
   onPageChange: (page: number) => void;
   onJumpToSource?: (target: ReadingTarget) => void;
   onEditingChange?: (editing: boolean) => void;
@@ -46,15 +48,16 @@ export function DocumentReadingPane({
   if (mode !== "source" && version.isPending) return <CircularProgress size={24} aria-label="Loading document text" />;
   if (mode !== "source" && version.isError) return <Alert severity="error">Could not load this text.</Alert>;
 
+  const hit = findOcrHit(segments, searchPhrase, charStart, charEnd);
   const match = !segmentId && (charStart != null || charEnd != null)
     ? findBestMatchingSegment({ segments, charStart: charStart ?? null, charEnd: charEnd ?? null })
     : null;
-  const activeSegmentId = segmentId ?? match?.id ?? null;
+  const activeSegmentId = hit?.segmentId ?? segmentId ?? match?.id ?? null;
   const segmentPage = match?.source_origin?.page;
-  const activePage = page ?? (typeof segmentPage === "number" ? segmentPage : 1);
+  const activePage = hit?.page ?? page ?? (typeof segmentPage === "number" ? segmentPage : 1);
 
   if (mode === "source") {
-    return <FileSourcePanel fileId={fileId} mime={mime} page={activePage} onPageChange={onPageChange} segments={segments} />;
+    return <FileSourcePanel fileId={fileId} filename={filename} mime={mime} page={activePage} onPageChange={onPageChange} segments={segments} hit={hit} />;
   }
 
   const props = {
@@ -62,6 +65,6 @@ export function DocumentReadingPane({
     readOnly: !editable, showEdits, expectedExtractionId: versionId, onEditingChange, onJumpToSource,
   };
   return mode === "text" ? <GroundedSegmentEditor {...props} /> : (
-    <SplitFileView {...props} mime={mime} page={activePage} onPageChange={onPageChange} />
+    <SplitFileView {...props} filename={filename} hit={hit} mime={mime} page={activePage} onPageChange={onPageChange} />
   );
 }

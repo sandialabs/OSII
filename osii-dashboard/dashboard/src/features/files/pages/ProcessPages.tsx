@@ -1,3 +1,4 @@
+import { ToolHistory } from "../../../components/discovery/ToolHistory";
 import { useState } from "react";
 import { Alert, Button, LinearProgress, Stack, TextField, MenuItem, Typography } from "@mui/material";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,10 +8,11 @@ import { createProcessingRun } from "../../../api/queue";
 import type { ScopeDescribeRequest } from "../../../api/types";
 import type { PickedFile } from "../../../components/discovery/LocationBrowser";
 import { ScopePicker } from "../../../components/discovery/ScopePicker";
-import { LibraryFlow } from "../../../components/workbench/LibraryFlow";
+import { ToolTitle, ToolWorkspace } from "../../../components/workbench/ToolWorkspace";
+import { ScopeWikis } from "./ReadWikisPage";
 import { PageBreadcrumbs } from "../../../components/workbench/PageBreadcrumbs";
 import { useObjectSynthesisJob } from "../../../hooks/useObjectSynthesisJob";
-import { buildRunRoute, buildWikiRoute, READ_WIKIS_PATH, wikiRouteScope } from "../../../utils/routes";
+import { buildRunRoute, buildScopedRoute, READ_WIKIS_PATH, routeScope } from "../../../utils/routes";
 import { FileSelectionPanel } from "../../queue/components/FileSelectionPanel";
 import { useProcessingFlows } from "../../queue/components/ProcessingFlowSelect";
 import { ScopeEnrichmentsPanel } from "../components/ScopeEnrichmentsPanel";
@@ -31,28 +33,47 @@ function ScopeProcess({ title, action, methods, methodId }: {
 }) {
   const wiki = action === "wiki.write";
   const metadata = action === "metadata.suggest";
+  const analysis = methods[0]?.operation === "analysis";
+  const table = methods[0]?.inputs?.includes("table");
   const matchingScopes = scopeTypes.filter(type => methods.some(method => method.scopes.includes(type)));
   const allowed = matchingScopes.length ? matchingScopes : metadata ? ["object" as const] : [...scopeTypes];
-  const [search] = useSearchParams();
-  const [selection, setSelection] = useState(() => wiki ? wikiRouteScope(search) : undefined);
+  const [search, setSearch] = useSearchParams();
+  const selection = routeScope(search);
   const scope = selection && allowed.includes(selection.scope_type) ? selection : toEmptyScope[allowed[0]];
+  const setSelection = (next: ScopeDescribeRequest) =>
+    setSearch(new URLSearchParams(buildScopedRoute("", next)), { replace: true });
   const ready = scope.scope_type === "root" || Boolean(scope.scope_type === "object" ? scope.file_id
     : scope.scope_type === "collection" ? scope.collection_id : scope.folder_id);
 
-  return <Stack spacing={2} sx={{ maxWidth: 1000 }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} flexWrap="wrap">
-      <Typography component="h1" variant="h5" fontWeight={750}>{title}</Typography>
-      {wiki && <Button component={Link} to={buildWikiRoute(READ_WIKIS_PATH, ready ? scope : undefined)}>Saved wikis</Button>}
+  const result = wiki ? "Saved wikis" : metadata ? "Document metadata" : analysis ? "Saved findings"
+    : methods[0]?.outputs?.includes("table") ? "Saved tables" : "Saved results";
+  const empty = allowed.length > 1 ? "Choose a source to view results." : "Choose a " + ({ collection: "collection", folder: "folder", object: "document", root: "library" }[scope.scope_type]) + " to view results.";
+  return <Stack spacing={1.5}>
+    <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+      <ToolTitle title={title} icon={wiki ? "wiki" : analysis ? "insights" : metadata ? "report" : undefined}
+        help={metadata ? "Suggest fields from this document’s extracted text. Check the evidence and edit individual values here. File properties stay unchanged."
+          : wiki ? "Create an article from saved text. Open a saved wiki to read, edit or restore a version."
+          : table ? "Select the saved table and columns to compare. The finding links back to the selected revision."
+          : methods[0]?.description || "This processor uses saved text. Its results stay with the selected file, folder, collection or library."} />
+      <ScopePicker value={scope} onChange={setSelection} allowedTypes={allowed} />
+      <ToolHistory tool={wiki ? "wiki" : metadata ? "metadata" : "processor"} method={methodId} title={title} />
+      {wiki && <Button sx={{ ml: "auto" }} component={Link} to={buildScopedRoute(READ_WIKIS_PATH, ready ? scope : undefined)}>Open Wikis</Button>}
     </Stack>
-    <LibraryFlow reads={["text"]} writes={metadata ? ["metadata"] : ["artifacts"]} />
-    <ScopePicker value={scope} onChange={setSelection} allowedTypes={allowed} />
-    {methods.length === 0 && <Alert severity="info" action={<Button component={Link} to="/admin/processors">Setup</Button>}>
-      Connect a {wiki ? "wiki" : "metadata"} processor to run this tool.
-    </Alert>}
-    {ready && methods.length > 0 && <ToolActionPanel key={JSON.stringify(scope)} scope={scope} action={action} methodId={methodId} compact />}
-    {ready && metadata && scope.scope_type === "object" && <SuggestedMetadata fileId={scope.file_id} />}
-    {ready && methodId && <ScopeEnrichmentsPanel scope={scope} showActions={false}
-      filter={product => product.family === "enrichment" && product.filename.endsWith(`--${methodId}.json`)} />}
+    <ToolWorkspace source={table ? "Table to analyze" : metadata ? "Document text" : "Source documents"} result={result} controls={<>
+      {methods.length === 0 && <Alert severity="info" action={<Button component={Link} to="/services#processors-heading">Services</Button>}>
+        Connect a {wiki ? "wiki" : "metadata"} processor to run this tool.
+      </Alert>}
+      {ready && methods.length > 0 && <ToolActionPanel key={JSON.stringify(scope)} scope={scope} action={action} methodId={methodId} compact />}
+      {!ready && methods.length > 0 && <Button variant="contained" disabled>
+        {wiki ? "Create wiki" : metadata ? "Suggest metadata" : analysis ? "Analyze" : methods[0].outputs?.includes("table") ? "Create table" : "Run"}
+      </Button>}
+    </>}>
+      {metadata ? <SuggestedMetadata showFields fileId={ready && scope.scope_type === "object" ? scope.file_id : undefined} />
+        : !ready ? <Typography variant="body2" color="text.secondary">{empty}</Typography>
+        : wiki ? <ScopeWikis scope={scope} search={search} listOnly />
+        : methodId && <ScopeEnrichmentsPanel embedded key={JSON.stringify([scope, search.get("file")])} scope={scope} showActions={false} openFile={search.get("file")}
+          filter={product => product.family === "enrichment" && (product.tool ? product.tool === methodId : product.filename.endsWith(`--${methodId}.json`))} />}
+    </ToolWorkspace>
   </Stack>;
 }
 
@@ -81,7 +102,7 @@ export function ScopeProcessorPage() {
     {catalog.isPending ? <LinearProgress aria-label="Loading processor" />
       : catalog.isError ? <Alert severity="error" action={<Button onClick={() => void catalog.refetch()}>Retry</Button>}>Could not load the processor.</Alert>
       : method ? <ScopeProcess key={method.id} title={method.label} action={method.action} methods={[method]} methodId={method.id} />
-      : <Alert severity="info" action={<Button component={Link} to="/admin/processors">Setup</Button>}>This processor is unavailable.</Alert>}
+      : <Alert severity="info" action={<Button component={Link} to="/services#processors-heading">Services</Button>}>This processor is unavailable.</Alert>}
   </Stack>;
 }
 
@@ -98,8 +119,10 @@ export function ReadFilesPage() {
     },
   });
   return <Stack spacing={2} sx={{ maxWidth: 900 }}>
-    <Typography component="h1" variant="h5" fontWeight={750}>Read files</Typography>
-    <LibraryFlow reads={["source"]} writes={["text", "artifacts"]} />
+    <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+      <ToolTitle title="Read files" icon="files" help="Queue extraction for files missing text. Existing text is kept. Open the run to check individual files." />
+      <ToolHistory tool="read" />
+    </Stack>
     <FileSelectionPanel files={files} onFiles={setFiles} />
     {job.error && <Alert severity="error">{job.error.message}</Alert>}
     <Button variant="contained" sx={{ alignSelf: "flex-start" }} disabled={!files.length || job.isPending} onClick={() => job.mutate()}>
@@ -110,7 +133,8 @@ export function ReadFilesPage() {
 
 export function SummarizeFilePage() {
   const navigate = useNavigate();
-  const [scope, setScope] = useState<ScopeDescribeRequest>(toEmptyScope.object);
+  const [search, setSearch] = useSearchParams();
+  const scope = routeScope(search) ?? toEmptyScope.object;
   const [selected, setSelected] = useState("");
   const catalog = useQuery(catalogQuery);
   const flows = useProcessingFlows();
@@ -120,24 +144,31 @@ export function SummarizeFilePage() {
   const method = methods.find(item => item.id === selected) ?? methods.find(item => item.id === preferred) ?? methods[0];
   const job = useObjectSynthesisJob(fileId);
   return <Stack spacing={2} sx={{ maxWidth: 900 }}>
-    <Typography component="h1" variant="h5" fontWeight={750}>Create a summary</Typography>
-    <LibraryFlow reads={["text"]} writes={["summaries", "metadata"]} />
-    <ScopePicker value={scope} onChange={setScope} allowedTypes={["object"]} />
-    {catalog.isPending && <LinearProgress aria-label="Loading summarizers" />}
-    {catalog.error && <Alert severity="error">{catalog.error.message}</Alert>}
-    {catalog.isSuccess && !method && <Alert severity="info" action={<Button component={Link} to="/admin/processors">Setup</Button>}>
-      Connect a summarizer to run this tool.
-    </Alert>}
-    {method && <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} spacing={1}>
-      <TextField select size="small" label="Method" value={method.id} onChange={event => setSelected(event.target.value)} sx={{ minWidth: 230 }}>
-        {methods.map(item => <MenuItem key={item.id} value={item.id}>{item.label}</MenuItem>)}
-      </TextField>
-      <Button variant="contained" disabled={!fileId || job.isPending || catalog.data?.permissions?.run === false}
-        onClick={() => job.mutate({ synthesizer_name: method.id }, { onSuccess: run => navigate(buildRunRoute(run.run_id)) })}>
-        {job.isPending ? "Starting…" : "Create summary"}
-      </Button>
-    </Stack>}
-    {job.error && <Alert severity="error">{job.error.message}</Alert>}
-    {fileId && <ScopeEnrichmentsPanel scope={scope} showActions={false} filter={product => product.family === "synthesis"} />}
+    <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+      <ToolTitle title="Create a summary" icon="report" help="Summarize the selected file’s saved text. Follow progress in Queue and return here to inspect the summary." />
+      <ScopePicker value={scope} onChange={next => setSearch(new URLSearchParams(buildScopedRoute("", next)))}
+        allowedTypes={["object"]} />
+      <ToolHistory tool="summary" />
+    </Stack>
+    <ToolWorkspace source="Document text" result="Saved summaries" controls={<>
+      {catalog.isPending && <LinearProgress aria-label="Loading summarizers" />}
+      {catalog.error && <Alert severity="error">{catalog.error.message}</Alert>}
+      {catalog.isSuccess && !method && <Alert severity="info" action={<Button component={Link} to="/services#processors-heading">Services</Button>}>
+        Connect a summarizer to run this tool.
+      </Alert>}
+      {method && <Stack spacing={1.5}>
+        <TextField select size="small" label="Method" value={method.id} onChange={event => setSelected(event.target.value)} sx={{ minWidth: 230 }}>
+          {methods.map(item => <MenuItem key={item.id} value={item.id}>{item.label}</MenuItem>)}
+        </TextField>
+        <Button variant="contained" disabled={!fileId || job.isPending || catalog.data?.permissions?.run === false}
+          onClick={() => job.mutate({ synthesizer_name: method.id }, { onSuccess: run => navigate(buildRunRoute(run.run_id)) })}>
+          {job.isPending ? "Starting…" : "Create summary"}
+        </Button>
+      </Stack>}
+      {job.error && <Alert severity="error">{job.error.message}</Alert>}
+    </>}>
+      {fileId ? <ScopeEnrichmentsPanel key={fileId} embedded scope={scope} showActions={false} filter={product => product.family === "synthesis"} />
+        : <Typography variant="body2" color="text.secondary">Choose a document to see its summaries.</Typography>}
+    </ToolWorkspace>
   </Stack>;
 }

@@ -49,7 +49,7 @@ def test_comparison_holds_settings_and_scope_and_does_not_write_index(client,tem
     def search(root,**kwargs):
         seen.append(kwargs);return 'lexical',hits()
     monkeypatch.setattr('osii.rag.local_experiments.dashboard_search',search)
-    r=client.post('/api/chat/compare',json={'query':'source?','scope':{'scope_type':'object','file_id':'b'},'profile_ids':['lexical-v1','hybrid-v1']})
+    r=client.post('/api/chat/compare',json={'query':'source?','scope':{'scope_type':'object','file_id':'b'},'profile_ids':['lexical-v1','hybrid-v1'],'include_trace':True})
     assert r.status_code==200,r.text
     result=r.json()
     assert [call['mode'] for call in seen]==['lexical','hybrid']
@@ -59,6 +59,10 @@ def test_comparison_holds_settings_and_scope_and_does_not_write_index(client,tem
         assert {e['file_id'] for e in trace['result']['evidence']}=={'b'}
         assert response['citations'][0]['source_origin']['page']==2
         assert trace['chat_calls']==0 and trace['corpus_check']==result['corpus_check']
+        agent_trace = response['agent_trace']
+        assert agent_trace['corpus_check'] == result['corpus_check']
+        assert {'retrieval', 'context_selection', 'decision'} <= {s['kind'] for s in agent_trace['stages']}
+        assert {item['file_id'] for step in agent_trace['stages'] for item in step['items']} == {'b'}
     assert result['runs'][1]['response']['experiment']['warnings']
     assert manifest.read_bytes()==original
 
@@ -117,10 +121,15 @@ def test_iterative_chat_follows_query_with_same_configured_model_and_no_fallback
         return json.dumps(value),{'prompt_tokens':10,'completion_tokens':5},'gemma4'
     monkeypatch.setattr('osii.rag.local_experiments.dashboard_search',search)
     monkeypatch.setattr('osii.rag.local_experiments.complete_experiment_messages',completion)
-    r=client.post('/api/chat',json={'query':'Which source?','scope':{'scope_type':'root'},'profile_id':'iterative-v1'})
+    r=client.post('/api/chat',json={'query':'Which source?','scope':{'scope_type':'root'},'profile_id':'iterative-v1','include_trace':True})
     assert r.status_code==200,r.text
     assert queries==['Which source?','calibration isotope'] and models==['gemma4','gemma4']
     assert r.json()['experiment']['chat_calls']==2 and r.json()['citations'][0]['file_id']=='b'
+    stages = r.json()['agent_trace']['stages']
+    assert [s['inputs']['query'] for s in stages if s['kind'] == 'retrieval'] == queries
+    decisions = [s['outputs'] for s in stages if s['kind'] == 'decision']
+    assert decisions[0]['follow_up_query'] == 'calibration isotope'
+    assert decisions[1]['action'] == 'answer'
 
 
 def test_compare_preserves_partial_mode_failure_and_has_no_provider_fallback(client,temp_osii_root,monkeypatch):
@@ -136,9 +145,12 @@ def test_compare_preserves_partial_mode_failure_and_has_no_provider_fallback(cli
         ctx=json.loads(kw['messages'][1]['content'])
         return json.dumps({'action':'answer','answer':'Evidence','citation_ids':[ctx['evidence'][0]['id']]}),{},'chosen-model'
     monkeypatch.setattr('osii.rag.local_experiments.complete_experiment_messages',completion)
-    r=client.post('/api/chat/compare',json={'query':'q','scope':{'scope_type':'root'},'profile_ids':['lexical-v1','hybrid-v1']})
+    r=client.post('/api/chat/compare',json={'query':'q','scope':{'scope_type':'root'},'profile_ids':['lexical-v1','hybrid-v1'],'include_trace':True})
     assert r.status_code==200,r.text
     assert [run['status'] for run in r.json()['runs']]==['error','ok'] and calls==['openai','openai']
+    failed_trace = r.json()['runs'][0]['agent_trace']
+    assert failed_trace['stop_reason'] == 'error'
+    assert any(s['kind'] == 'decision' and s['status'] == 'error' for s in failed_trace['stages'])
 
 
 def test_experiments_use_full_indexed_passages_instead_of_display_snippets(client,temp_osii_root,monkeypatch):

@@ -12,7 +12,7 @@ function EvidenceTable({ items, onOpen }: { items: TraceEvidence[]; onOpen?: (it
     <TableBody>{items.map((item, i) => <TableRow key={`${item.id ?? item.chunk_id}-${i}`}>
       <TableCell sx={{ verticalAlign: "top", maxWidth: 240, overflowWrap: "anywhere" }}>
         <Typography variant="body2">{item.source_relpath ?? item.filename ?? item.file_id ?? item.id}</Typography>
-        <Typography variant="caption">{item.representation} {item.char_start != null ? ` · Characters ${item.char_start}–${item.char_end}` : ""}</Typography>
+      <Typography variant="caption">{item.representation} {item.char_start != null ? ` · Characters ${item.char_start}–${item.char_end}` : ""}</Typography>
         {item.file_id && onOpen && <Button size="small" onClick={() => onOpen(item)}>Open source</Button>}
         <Box component="details"><Box component="summary" sx={{ cursor: "pointer" }}>Identity and geometry</Box><Box component="pre" sx={codeStyle}>{json({ id: item.id ?? item.chunk_id, file_id: item.file_id, source_origin: item.source_origin })}</Box></Box>
       </TableCell>
@@ -24,6 +24,25 @@ function EvidenceTable({ items, onOpen }: { items: TraceEvidence[]; onOpen?: (it
       </TableCell>
     </TableRow>)}</TableBody>
   </Table></TableContainer>;
+}
+
+function StageValues({ value }: { value: Record<string, unknown> }) {
+  if (!Object.keys(value).length) return <Typography variant="body2" color="text.secondary">None recorded</Typography>;
+  return <Stack component="dl" spacing={0.75} sx={{ m: 0 }}>
+    {Object.entries(value).map(([key, detail]) => <Box key={key}>
+      <Typography component="dt" variant="caption" color="text.secondary" sx={{ textTransform: "capitalize" }}>
+        {key.replace(/_/g, " ")}
+      </Typography>
+      <Box component="dd" sx={{ m: 0 }}>
+        {key === "messages" && Array.isArray(detail) ? detail.map((message, index) => (
+          <Box component="details" key={index} sx={{ bgcolor: "action.hover", px: 1, py: 0.5 }}>
+            <Box component="summary" sx={{ cursor: "pointer" }}>{String(message.role)} message</Box>
+            <Box component="pre" sx={codeStyle}>{String(message.content)}</Box>
+          </Box>
+        )) : <Box component="pre" sx={codeStyle}>{typeof detail === "string" ? detail : json(detail)}</Box>}
+      </Box>
+    </Box>)}
+  </Stack>;
 }
 
 export function AgentTraceViewer({ trace, onOpenEvidence }: { trace: AgentTrace; onOpenEvidence?: (item: TraceEvidence) => void }) {
@@ -54,7 +73,11 @@ export function AgentTraceViewer({ trace, onOpenEvidence }: { trace: AgentTrace;
   }
   return <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}><Stack spacing={2}>
     <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap"><Typography variant="h6">Agent trace</Typography><Chip size="small" label={trace.capture_level} /><Chip size="small" label={trace.stop_reason ?? "completed"} /><Button onClick={download}>Download trace JSON</Button></Stack>
-    <Typography variant="body2">{trace.profile_id} · Corpus revision {trace.corpus_revision ?? "unknown"} · {trace.elapsed_seconds.toFixed(2)}s · Chat calls: {trace.chat_calls ?? "unknown"}</Typography>
+    <Typography variant="body2">{trace.profile_id} · {trace.elapsed_seconds.toFixed(2)}s
+      {trace.chat_calls != null && ` · Chat calls: ${trace.chat_calls}`}
+      {trace.corpus_revision != null && ` · Corpus revision ${trace.corpus_revision}`}
+      {trace.corpus_check && ` · Corpus check ${trace.corpus_check}`}
+    </Typography>
     {trace.warnings?.map(w => <Alert key={w} severity="info">{w}</Alert>)}
     <Typography variant="caption" color="text.secondary">Quality is not measured for this live run. Inspect supporting evidence and compare against labeled questions. {trace.usage_scope}</Typography>
     {!detailed && <Alert severity="info">Administrators can inspect queries, candidates, exclusions, and model usage. This view shows execution counts and status.</Alert>}
@@ -62,14 +85,25 @@ export function AgentTraceViewer({ trace, onOpenEvidence }: { trace: AgentTrace;
     {tab === 0 && <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
       <Stack spacing={0.5} sx={{ minWidth: { md: 290 }, maxWidth: { md: 380 }, maxHeight: 650, overflowY: "auto" }}>
         {trace.stages.map(s => <Button key={s.id} variant={s.id === stage?.id ? "outlined" : "text"} color={s.status === "error" ? "error" : "primary"} onClick={() => setSelected(s.id)} sx={{ justifyContent: "flex-start", textAlign: "left", textTransform: "none", color: s.status === "error" ? "error.main" : "text.primary", ml: depth(s), flexShrink: 0 }}>
-          <Stack><Typography variant="body2">{s.id}. {s.label}</Typography><Typography variant="caption">{s.status} · +{s.started_seconds.toFixed(2)}s · {s.duration_seconds.toFixed(3)}s · {String(s.inputs.input_count ?? "—")} → {String(s.outputs.output_count ?? "—")}</Typography></Stack>
+          <Stack sx={{ width: "100%" }}>
+            <Typography variant="body2">{s.id}. {s.label}</Typography>
+            <Typography variant="caption">{s.status} · +{s.started_seconds.toFixed(2)}s · {s.duration_seconds.toFixed(3)}s
+              {s.outputs.output_count != null && ` · ${s.inputs.input_count != null ? `${s.inputs.input_count} → ` : ""}${s.outputs.output_count} results`}
+            </Typography>
+            <Box aria-hidden sx={{ position: "relative", height: 4, bgcolor: "action.hover", borderRadius: 1, overflow: "hidden" }}>
+              <Box sx={{ position: "absolute", height: "100%", minWidth: 2,
+                left: `${100 * s.started_seconds / Math.max(trace.elapsed_seconds, 0.001)}%`,
+                width: `${100 * s.duration_seconds / Math.max(trace.elapsed_seconds, 0.001)}%`,
+                bgcolor: s.status === "error" ? "error.main" : "primary.main" }} />
+            </Box>
+          </Stack>
         </Button>)}
       </Stack>
       {stage && <Stack spacing={1.5} sx={{ flex: 1, minWidth: 0 }}>
         <Typography variant="subtitle1">{stage.label}</Typography>
         <Typography variant="caption">{stage.kind} · {stage.status} · Parent: {stage.parent_id ?? "run root"}</Typography>
-        <Typography variant="subtitle2">Inputs</Typography><Box component="pre" sx={codeStyle}>{json(stage.inputs)}</Box>
-        <Typography variant="subtitle2">Outputs and limits</Typography><Box component="pre" sx={codeStyle}>{json(stage.outputs)}</Box>
+        <Typography variant="subtitle2">Inputs</Typography><StageValues value={stage.inputs} />
+        <Typography variant="subtitle2">Outputs and limits</Typography><StageValues value={stage.outputs} />
         {detailed && <><Divider /><Typography variant="subtitle2">Returned / retained evidence</Typography><EvidenceTable items={stage.items} onOpen={onOpenEvidence} />
           {stage.excluded.length > 0 && <><Typography variant="subtitle2">Excluded evidence</Typography><EvidenceTable items={stage.excluded} onOpen={onOpenEvidence} /></>}</>}
       </Stack>}
@@ -82,7 +116,7 @@ export function AgentTraceViewer({ trace, onOpenEvidence }: { trace: AgentTrace;
         <Typography variant="body2">{row.item.source_relpath ?? row.item.file_id} · {row.item.id ?? row.item.chunk_id} · {row.selected ? "retained / returned" : row.item.reason}</Typography>
       </Stack></Paper>)}
     </Stack>}
-    {tab === 2 && <Box component="pre" sx={{ ...codeStyle, maxHeight: 600, overflowY: "auto" }}>{json(trace)}</Box>}
+    {tab === 2 && <Box component="pre" sx={{ ...codeStyle, maxHeight: 600 }}>{json(trace)}</Box>}
     <Typography variant="caption" color="text.secondary">Trace {trace.id} · {trace.persistence}</Typography>
   </Stack></Paper>;
 }

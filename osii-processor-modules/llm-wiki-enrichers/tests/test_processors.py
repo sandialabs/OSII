@@ -218,10 +218,14 @@ def test_each_processor_has_independent_live_api_docs() -> None:
     ):
         client = TestClient(app)
         assert client.get("/health").json() == {"status": "ok"}
-        assert client.get("/v1/descriptor").json()["name"] == expected_name
+        descriptor = client.get("/v1/descriptor").json()
+        assert descriptor["name"] == expected_name
+        assert descriptor["kind"] == "enricher"
+        assert descriptor["operation"] == "synthesis"
         schema = client.get("/openapi.json")
         assert schema.status_code == 200
         assert "/v1/enrich" in schema.json()["paths"]
+        assert "/v1/synthesize" not in schema.json()["paths"]
         assert client.post("/v1/enrich", json=request().model_dump(mode="json")).status_code == 422
 
 

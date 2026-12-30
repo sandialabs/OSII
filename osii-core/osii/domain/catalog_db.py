@@ -13,6 +13,9 @@ import tomllib
 from typing import Any
 
 
+from osii.domain.file_visibility import POLICY_ID, excluded_source, system_file
+from osii.domain.scopes.collection_colors import collection_color
+
 SCHEMA_VERSION = 4
 
 
@@ -132,6 +135,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    conn.execute("INSERT OR REPLACE INTO catalog_meta(key, value) VALUES ('source_policy', ?)", (POLICY_ID,))
     now = utc_now()
     conn.execute(
         "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES ('schema_version', ?)",
@@ -154,7 +158,7 @@ def _normalize(path: Any) -> str:
     return str(path or "").replace("\\", "/").strip("/")
 
 
-def _scan_documents(osii_root: Path, file_id: str | None = None) -> list[dict[str, Any]]:
+def _scan_documents(osii_root: Path, file_id: str | None = None, *, excluded: set[str] | None = None) -> list[dict[str, Any]]:
     documents: dict[str, dict[str, Any]] = {}
     folders = osii_root / "folders"
     if folders.exists():
@@ -213,7 +217,14 @@ def _scan_documents(osii_root: Path, file_id: str | None = None) -> list[dict[st
                 "extractor_version": extractor.get("version"),
                 "updated_utc": (provenance or {}).get("provenance", {}).get("generated_utc") or utc_now(),
             }
-    return list(documents.values())
+    visible = []
+    for row in documents.values():
+        if excluded_source(row["source_relpath"]) or system_file(row["filename"]):
+            if excluded is not None:
+                excluded.add(row["file_id"])
+            continue
+        visible.append(row)
+    return visible
 
 
 def upsert_document(osii_root: Path, file_id: str) -> bool:
@@ -250,7 +261,7 @@ def _scan_folders(osii_root: Path) -> list[dict[str, Any]]:
         node = (data or {}).get("node", {})
         folder_id = node.get("folder_id")
         relpath = _normalize(node.get("path_hint"))
-        if not folder_id:
+        if not folder_id or excluded_source(relpath):
             continue
         folder = {
             "folder_id": str(folder_id),
@@ -287,7 +298,7 @@ def _scan_collections(osii_root: Path) -> tuple[list[dict[str, Any]], list[dict[
                 "name": str(record.get("name") or collection_id),
                 "description": record.get("description"),
                 "kind": str(record.get("kind") or "manual"),
-                "color": record.get("color"),
+                "color": collection_color(collection_id, record.get("color")),
                 "created_utc": str(record.get("created_utc") or utc_now()),
                 "updated_utc": str(record.get("updated_utc") or utc_now()),
             }
@@ -412,7 +423,8 @@ def _scan_indexes(osii_root: Path) -> list[dict[str, Any]]:
 
 
 def _populate(conn: sqlite3.Connection, osii_root: Path) -> None:
-    for document in _scan_documents(osii_root):
+    excluded: set[str] = set()
+    for document in _scan_documents(osii_root, excluded=excluded):
         conn.execute(
             """INSERT INTO documents VALUES (:file_id, :source_relpath, :filename, :mime, :suffix,
             :size_bytes, :mtime_utc, :sha256, :status, :extractor_name, :extractor_version, :updated_utc)""",
@@ -424,6 +436,8 @@ def _populate(conn: sqlite3.Connection, osii_root: Path) -> None:
     for collection in collections:
         conn.execute("INSERT INTO collections VALUES (:id, :name, :description, :kind, :color, :created_utc, :updated_utc)", collection)
     for member in members:
+        if member["file_id"] in excluded:
+            continue
         conn.execute("INSERT OR IGNORE INTO collection_documents VALUES (:collection_id, :file_id, :created_utc)", member)
     for artifact in _scan_artifacts(osii_root):
         conn.execute("INSERT INTO artifacts VALUES (?, ?, ?, ?, ?)", artifact)
@@ -495,9 +509,12 @@ def verify_catalog(osii_root: Path) -> dict[str, Any]:
     try:
         with closing(connect_catalog(osii_root)) as conn:
             integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+            policy = conn.execute("SELECT value FROM catalog_meta WHERE key='source_policy'").fetchone()
             version = conn.execute("SELECT value FROM catalog_meta WHERE key='schema_version'").fetchone()
             generated = conn.execute("SELECT value FROM catalog_meta WHERE key='generated_utc'").fetchone()
             counts = {table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]) for table in ("documents", "folders", "collections")}
+        if integrity == "ok" and version and int(version[0]) == SCHEMA_VERSION and (not policy or policy[0] != POLICY_ID):
+            return {"status": "stale", "ok": False, "path": str(path), "counts": counts}
         return {"status": "ready" if integrity == "ok" else "corrupt", "ok": integrity == "ok" and bool(version) and int(version[0]) == SCHEMA_VERSION, "integrity": integrity, "schema_version": int(version[0]) if version else None, "generation": generated[0] if generated else None, "rebuilding": False, "counts": counts, "path": str(path)}
     except (sqlite3.DatabaseError, OSError, ValueError) as exc:
         return {"status": "corrupt", "ok": False, "detail": str(exc), "path": str(path)}
@@ -507,6 +524,8 @@ def ensure_catalog(osii_root: Path) -> dict[str, Any]:
     status = verify_catalog(osii_root)
     if status.get("ok"):
         return status
+    if status.get("status") == "stale":
+        return rebuild_catalog(osii_root)
     path = catalog_path(osii_root)
     if path.exists():
         quarantine = path.with_name(f"catalog.corrupt-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.sqlite3")

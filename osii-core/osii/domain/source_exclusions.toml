@@ -1,0 +1,9 @@
+# Housekeeping files to skip in every library, before choosing a processing flow.
+# Use literal names, beginnings or endings. Matching ignores case.
+# OSII storage, sidecars and exported packages are always reserved by Core.
+names = [
+  "Thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini", "favicon.ico",
+  ".DS_Store", "Icon\r", ".directory", ".localized",
+]
+prefixes = ["~$", "._", ".~lock."]
+suffixes = []

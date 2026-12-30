@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from osii.processors.synthesis import synthesize_bounded
+from osii.processors.file_insights import FileSummary, FileTopics
 from osii.processors.document_metadata import metadata_prompt, parse_document_metadata
 
-import hashlib
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -13,11 +14,13 @@ from typing import Annotated, Any, Literal
 import uuid
 
 import requests
+from osii.openai_settings import embedding_settings_digest
+from osii.openai_transport import ModelRequestLimit, request_openai
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.env_credentials import resolve_secret
-from app.ollama_context import (
+from osii.processors.ollama_context import (
     OllamaPromptIncomplete,
     complete_document_chat,
     raise_for_context_overflow,
@@ -44,7 +47,8 @@ from osii.processor_sdk import (
     create_processor_app,
 )
 from osii.configuration import load_models_config, model_connection
-from osii.model_gateway_tokens import verify_model_gateway_token
+from osii.domain.model_provider_config import adapter_alias
+from osii.model_gateway_tokens import connection_fingerprint, gateway_destination, verify_model_gateway_token
 
 
 class CircuitBreaker:
@@ -78,8 +82,10 @@ class ProviderHTTP:
         self.breaker = CircuitBreaker()
 
     def configured_base_url(self, capability: str | None = None) -> str:
-        configured = _configured_provider(self.provider, capability)
-        if configured and configured.get("base_url"):
+        return self._base_url(_configured_provider(self.provider, capability) or {})
+
+    def _base_url(self, configured: dict) -> str:
+        if configured.get("base_url"):
             return str(configured["base_url"]).rstrip("/")
         if self.provider == "ollama":
             return os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -94,10 +100,13 @@ class ProviderHTTP:
         content_type: str | None = "application/json",
         capability: str | None = None,
     ) -> dict[str, str]:
+        connection = _configured_provider(self.provider, capability) or {}
+        return self._headers(connection, content_type)
+
+    def _headers(self, configured: dict, content_type: str | None = "application/json") -> dict[str, str]:
         headers = {"Content-Type": content_type} if content_type else {}
         if self.provider == "ollama":
             return headers
-        configured = _configured_provider(self.provider, capability) or {}
         configured_env = str(configured.get("credential_env") or "").strip()
         # A selected connection owns its credentials. Never leak a shared key
         # to another endpoint when its explicitly named key is absent.
@@ -117,25 +126,31 @@ class ProviderHTTP:
         payload: dict | None = None,
         timeout: float = 60,
         capability: str | None = None,
+        retry: bool = True,
     ) -> dict:
-        base_url = self.configured_base_url(capability)
+        connection = _configured_provider(self.provider, capability) or {}
+        base_url = self._base_url(connection)
         if not base_url:
             raise ValueError("Provider base URL is not configured.")
         self.breaker.before()
         try:
-            response = requests.request(
-                method,
-                f"{base_url}{path}",
-                json=payload,
-                headers=self.headers(capability=capability),
-                timeout=(3.0, timeout),
-            )
+            send = partial(requests.request, method)
+            headers = self._headers(connection)
+            if self.provider == "openai":
+                response = request_openai(send, base_url, path, payload=payload, headers=headers,
+                                          timeout=(3.0, timeout), advanced=connection.get("advanced"), retry=retry)
+            else:
+                response = send(f"{base_url}{path}", json=payload, headers=headers, timeout=(3.0, timeout))
             response.raise_for_status()
             data = response.json()
+        except ModelRequestLimit:
+            raise
         except requests.HTTPError as exc:
             if self.provider == "ollama" and path == "/api/chat" and (payload or {}).get("truncate") is False:
                 raise_for_context_overflow(exc.response)
             detail = (exc.response.text or str(exc))[:1000]
+            if exc.response.status_code == 429:
+                raise ModelRequestLimit(f"{self.provider} rate limit (HTTP 429): {detail}") from exc
             if 400 <= exc.response.status_code < 500:
                 # Processor API reports invalid provider inputs as 422 so the
                 # caller can adjust them instead of treating them as downtime
@@ -153,17 +168,18 @@ class ProviderHTTP:
         return data
 
 CLIENTS = {name: ProviderHTTP(name) for name in ("ollama", "openai")}
-_OLLAMA_MODEL_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_OLLAMA_MODEL_CACHE: tuple[str, float, list[dict[str, Any]]] = ("", 0.0, [])
 from osii.processors.text import synthesis_prompt, chat_synthesizer_descriptor, model_synthesis_response
 
 
 def _ollama_model_digest(model: str) -> str | None:
     global _OLLAMA_MODEL_CACHE
-    cached_at, rows = _OLLAMA_MODEL_CACHE
-    if time.monotonic() - cached_at > 60:
+    endpoint = CLIENTS["ollama"].configured_base_url("embedding")
+    cached_url, cached_at, rows = _OLLAMA_MODEL_CACHE
+    if endpoint != cached_url or time.monotonic() - cached_at > 60:
         payload = CLIENTS["ollama"].request("GET", "/api/tags", timeout=8, capability="embedding")
         rows = [item for item in payload.get("models", []) if isinstance(item, dict)]
-        _OLLAMA_MODEL_CACHE = (time.monotonic(), rows)
+        _OLLAMA_MODEL_CACHE = (endpoint, time.monotonic(), rows)
     record = next((item for item in rows if item.get("model") == model or item.get("name") == model), None)
     return str(record.get("digest")) if record and record.get("digest") else None
 
@@ -182,6 +198,9 @@ def _configured_provider(provider: str, capability: str | None = None) -> dict[s
         candidates = tuple(item for item in candidates if item[0] == capability)
     for candidate_capability, field in candidates:
         alias = str(defaults.get(candidate_capability) or "")
+        if candidate_capability in {"synthesis", "embedding"}:
+            kind = "synthesizer" if candidate_capability == "synthesis" else "embedder"
+            alias = adapter_alias(f"{provider}.{kind}", configuration)
         record = models.get(alias) if isinstance(models, dict) else None
         if isinstance(record, dict) and record.get("enabled", True) and record.get("type") == expected_type:
             return {
@@ -189,6 +208,7 @@ def _configured_provider(provider: str, capability: str | None = None) -> dict[s
                 "type": provider,
                 "base_url": record.get("base_url"),
                 "credential_env": record.get("api_key_env"),
+                "advanced": record.get("advanced"),
                 field: record.get("model"),
                 "enabled": True,
             }
@@ -243,7 +263,8 @@ class ProviderEmbedder(Embedder):
                 # using only the required model and input fields.
                 payload = CLIENTS[self.provider].request("POST", "/embeddings", payload={"model": model, "input": texts}, capability="embedding")
             rows = [row.get("embedding") for row in payload.get("data", [])]
-            model_digest = None
+            connection = _configured_provider(self.provider, "embedding") or {}
+            model_digest = embedding_settings_digest(connection.get("advanced"))
         if not isinstance(rows, list) or len(rows) != len(texts):
             raise ValueError("Provider returned an invalid number of embedding vectors.")
         vectors = []
@@ -278,12 +299,7 @@ class ProviderSynthesizer(Synthesizer):
             if self.provider == "ollama":
                 provider_payload = {"model": model, "messages": messages, "stream": False, "options": {"num_predict": max_tokens, "temperature": temperature}}
                 if metadata:
-                    from osii.processor_sdk import DocumentMetadata
-                    fields = ("descriptive_title", "title", "author", "date", "agency", "document_type")
-                    schema = DocumentMetadata.model_json_schema()
-                    schema["properties"] = {name: schema["properties"][name] for name in fields}
-                    schema["required"] = list(fields)
-                    provider_payload["format"] = schema
+                    provider_payload["format"] = _metadata_schema()
                 try:
                     payload = complete_document_chat(
                         lambda body: CLIENTS["ollama"].request(
@@ -315,6 +331,16 @@ class ProviderSynthesizer(Synthesizer):
 
 
 
+def _metadata_schema():
+    from osii.processor_sdk import DocumentMetadata
+
+    fields = ("descriptive_title", "title", "author", "date", "agency", "document_type")
+    schema = DocumentMetadata.model_json_schema()
+    schema["properties"] = {name: schema["properties"][name] for name in fields}
+    schema["required"] = list(fields)
+    return schema
+
+
 class DocumentMetadataEnricher(Enricher):
     descriptor = ProcessorDescriptor(
         name="core.document-metadata", version="1.0.0", display_name="Suggest document metadata",
@@ -332,10 +358,16 @@ class DocumentMetadataEnricher(Enricher):
             raise ValueError("Choose one document for metadata suggestions.")
         document = request.scope.documents[0]
         text = document.text or ""
+        alias = context.bindings["chat"]
+        payload = {"model": alias, "messages": [{"role": "user", "content": metadata_prompt(text, "")}],
+                   "max_tokens": 1600, "temperature": 0}
+        if (model_connection(alias) or {}).get("type") == "ollama-local":
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "document_metadata", "schema": _metadata_schema()},
+            }
         response = requests.post(context.gateway_url.rstrip("/") + "/chat/completions",
-            headers={"Authorization": "Bearer " + context.token},
-            json={"model": context.bindings["chat"], "messages": [{"role": "user", "content": metadata_prompt(text, "")}],
-                  "max_tokens": 1600, "temperature": 0}, timeout=180)
+            headers={"Authorization": "Bearer " + context.token}, json=payload, timeout=180)
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
         metadata = parse_document_metadata(content, text=text, model=context.bindings["chat"])
@@ -391,6 +423,8 @@ for provider in ("ollama", "openai"):
 
 
 app.mount("/metadata", create_processor_app(DocumentMetadataEnricher()))
+app.mount("/file-topics", create_processor_app(FileTopics()))
+app.mount("/file-summary", create_processor_app(FileSummary()))
 
 
 @app.get("/health")
@@ -461,8 +495,10 @@ def _bound_connection(claims: dict[str, Any], capability: str, requested: str) -
     connection = model_connection(alias)
     if connection is None:
         raise HTTPException(status_code=503, detail=f"Model connection {alias!r} is unavailable")
+    if claims.get("bind_destination"):
+        connection = gateway_destination(connection)
     expected = claims.get("connection_fingerprints", {}).get(capability)
-    if expected and hashlib.sha256(json.dumps(connection, sort_keys=True).encode()).hexdigest() != expected:
+    if expected and connection_fingerprint(connection) != expected:
         raise HTTPException(status_code=409, detail="This model changed since the job started. Start a new run.")
     if capability not in connection.get("capabilities", []):
         raise HTTPException(status_code=422, detail=f"Model connection {alias!r} does not support {capability}")
@@ -473,11 +509,10 @@ def _connection_client(connection: dict[str, Any]) -> ProviderHTTP:
     provider_type = str(connection.get("type") or "")
     provider = "ollama" if provider_type == "ollama-local" else "openai"
     client = ProviderHTTP(provider)
-    configured_url = str(connection.get("base_url") or "").rstrip("/")
-    if provider == "ollama" and os.getenv("OLLAMA_BASE_URL", "").strip():
-        configured_url = os.environ["OLLAMA_BASE_URL"].rstrip("/")
+    configured_url = str(gateway_destination(connection).get("base_url") or "").rstrip("/")
     client._gateway_base_url = configured_url  # type: ignore[attr-defined]
     client._gateway_credential_env = str(connection.get("api_key_env") or "OPENAI_API_KEY")  # type: ignore[attr-defined]
+    client._gateway_advanced = connection.get("advanced")  # type: ignore[attr-defined]
     return client
 
 
@@ -491,10 +526,21 @@ def _gateway_request(client: ProviderHTTP, method: str, path: str, *, payload: d
     if key:
         headers["Authorization"] = f"Bearer {key}"
     try:
-        response = requests.request(method, f"{base_url}{path}", json=payload, headers=headers, timeout=(3, timeout))
+        send = partial(requests.request, method)
+        if client.provider == "openai":
+            response = request_openai(send, base_url, path, payload=payload, headers=headers,
+                                      timeout=(3, timeout), advanced=getattr(client, "_gateway_advanced", None))
+        else:
+            response = send(f"{base_url}{path}", json=payload, headers=headers, timeout=(3, timeout))
         response.raise_for_status()
         return response.json()
     except (requests.RequestException, ValueError) as exc:
+        if isinstance(exc, ModelRequestLimit) or (isinstance(exc, requests.HTTPError)
+                                                 and exc.response is not None and exc.response.status_code == 429):
+            raise HTTPException(
+                status_code=429, detail=f"Selected model connection is rate limited: {exc}",
+                headers={"x-should-retry": "false"},
+            ) from exc
         if (
             client.provider == "ollama" and path == "/api/chat"
             and payload.get("truncate") is False
@@ -516,7 +562,10 @@ def _gateway_request(client: ProviderHTTP, method: str, path: str, *, payload: d
                 "model": model,
                 "provider_status": exc.response.status_code,
             }) from exc
-        raise HTTPException(status_code=502, detail=f"Selected model connection failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Selected model connection failed: {exc}",
+            headers={"x-should-retry": "false"} if getattr(client, "_gateway_advanced", None) else None,
+        ) from exc
 
 
 @app.get("/v1/models")
@@ -619,7 +668,8 @@ def gateway_embeddings(
 
 
 @app.post("/{provider}/v1/chat/completions")
-def chat(provider: str, request: ChatRequest) -> dict[str, Any]:
+def chat(provider: str, request: ChatRequest,
+         x_osii_no_retry: str | None = Header(default=None)) -> dict[str, Any]:
     if provider not in CLIENTS:
         raise HTTPException(status_code=404, detail="Unknown provider")
     model = request.model or _model(provider, "chat")
@@ -627,6 +677,10 @@ def chat(provider: str, request: ChatRequest) -> dict[str, Any]:
         payload = CLIENTS[provider].request("POST", "/api/chat", payload={"model": model, "messages": request.messages, "stream": False}, timeout=180, capability="chat")
         content = payload.get("message", {}).get("content", "")
         return {"model": model, "provider": provider, "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]}
-    payload = CLIENTS[provider].request("POST", "/chat/completions", payload={"model": model, "messages": request.messages, "max_tokens": request.max_tokens}, timeout=180, capability="chat")
+    payload = CLIENTS[provider].request(
+        "POST", "/chat/completions",
+        payload={"model": model, "messages": request.messages, "max_tokens": request.max_tokens},
+        timeout=180, capability="chat", **({"retry": False} if x_osii_no_retry == "1" else {}),
+    )
     payload["provider"] = provider
     return payload

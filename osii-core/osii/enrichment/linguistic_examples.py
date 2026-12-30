@@ -133,7 +133,7 @@ def _noun_or_adjective(word: str) -> tuple[str, str] | None:
 class NounAdjectiveNgramEnricher(BaseEnricher):
     name = "noun_adjective_ngrams"
     display_name = "Noun/adjective phrase keywords"
-    description = "Ranks 2-, 3-, and 4-grams of locally lemmatized English nouns and adjectives."
+    description = "Rank English phrases of two to four nouns or adjectives."
     version = "1.0"
 
     def enrich(
@@ -252,7 +252,7 @@ def _entity_type(name: str) -> str:
 class EntityCandidateEnricher(BaseEnricher):
     name = "entity_candidates"
     display_name = "Named entity candidates"
-    description = "Creates a grounded entity list from repeated capitalized names and acronyms."
+    description = "Find repeated names and acronyms with source examples."
     version = "1.0"
 
     def enrich(

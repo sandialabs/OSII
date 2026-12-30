@@ -103,15 +103,17 @@ def builtin_tools_config() -> dict[str, Any]:
     """Core registrations plus metadata discovered from processor manifests."""
     from osii.processor_modules import active_processors, modules_directory
     tools = {
-        "document-metadata": {
-            "enabled": True, "processor_id": "core.document-metadata",
-            "runtime": {"endpoint": f"http://127.0.0.1:{os.getenv('OSII_MODEL_BRIDGE_PORT', '8095')}/metadata"},
+        name: {
+            "enabled": True, "processor_id": f"core.{name}",
+            "runtime": {"endpoint": f"http://127.0.0.1:{os.getenv('OSII_MODEL_BRIDGE_PORT', '8095')}/{endpoint}"},
             "model_access": {"mode": "gateway", "bindings": {}},
             "model_requirements": {"chat": "required"},
-        },
+        }
+        for name, endpoint in (("document-metadata", "metadata"), ("file-topics", "file-topics"),
+                               ("file-summary", "file-summary"))
     }
     for processor in active_processors(modules_directory(), os.environ):
-        if processor.registration_id in tools or processor.processor_id == "core.document-metadata":
+        if processor.registration_id in tools or processor.processor_id in {t["processor_id"] for t in tools.values()}:
             from osii.processor_modules import ModuleManifestError
             raise ModuleManifestError(f"{processor.manifest}: registration conflicts with a Core processor")
         tools[processor.registration_id] = processor.registration(os.environ)
@@ -140,7 +142,7 @@ def _read_toml(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, dict):
         _CONFIG_ERRORS[path] = "The TOML document must be a table."
         return _CONFIG_CACHE.get(path, fallback)
-    expected = ("models", "defaults") if path == models_path() else ("tools", "routes", "processor_settings", "intake", "processor_startup", "processing_flows", "processing_flow_tests")
+    expected = ("models", "defaults") if path == models_path() else ("tools", "routes", "processor_settings", "processor_models", "intake", "processor_startup", "processing_flows", "processing_flow_tests")
     invalid = next((name for name in expected if name in value and not isinstance(value[name], dict)), None)
     if invalid:
         _CONFIG_ERRORS[path] = f"The [{invalid}] section must be a TOML table."
@@ -451,41 +453,58 @@ def configuration_status() -> dict[str, Any]:
     }
 
 
+def processor_model_access(processor_id: str, osii_root: Path | None = None) -> dict:
+    """Registered processors keep their existing settings. Discovery-only services have no registration."""
+    configured = tool_for_processor(processor_id, osii_root)
+    if configured:
+        return configured[1].get("model_access") or {}
+    return {"bindings": load_tools_config(osii_root).get("processor_models", {}).get(processor_id, {})}
+
+
+def model_choice(processor_id: str, capability: str, configuration: dict, bindings: dict,
+                 *, protocol: str = "") -> dict:
+    """Resolve both a runtime alias and the compatible choices shown in Services."""
+    models = configuration.get("models", {})
+    choices = [
+        name for name, record in models.items()
+        if isinstance(record, dict) and record.get("enabled", True) and record.get("model", name)
+        and capability in record.get("capabilities", [])
+        and (not protocol or record.get("type") == protocol)
+    ]
+    selected = str(bindings.get(capability) or "")
+    # Legacy wiki presets were shipped even in profiles without these aliases.
+    legacy = {"toolbox.readable-wiki": "top", "toolbox.concept-entity-wiki": "mid"}
+    if selected == legacy.get(processor_id) and selected not in models:
+        selected = ""
+    default = configuration.get("defaults", {}).get(capability)
+    # Provider-specific adapters have their own startup fallback. Never send the
+    # default for a different protocol to the adapter's endpoint.
+    inherited = default if default in choices else (choices[0] if choices and not protocol else "")
+    active = selected or inherited
+    return {"selected": selected, "inherited": inherited, "active": active if active in choices else "",
+            "choices": choices, "default": default if default in choices else ""}
+
+
 def resolve_tool_models(processor_id: str, requirements: dict[str, str], osii_root: Path,
                         overrides: dict[str, str] | None = None) -> dict[str, str]:
-    """Resolve visible library defaults; preserve valid explicit tool choices."""
-    configured = tool_for_processor(processor_id, osii_root)
-    tool = configured[1] if configured else {}
-    access = tool.get("model_access") or {}
+    """Use run choices first, then processor overrides, then the current profile defaults."""
+    if not requirements:
+        return {}
+    access = processor_model_access(processor_id, osii_root)
     if access.get("mode", "gateway") == "none":
         if "required" in requirements.values():
-            raise ValueError("This tool needs a model. Choose one in Setup.")
+            raise ValueError("This tool needs a model. Choose one in Intake & Setup.")
         return {}
     bindings = {**(access.get("bindings") or {}), **(overrides or {})}
     configuration = load_models_config(osii_root)
-    defaults = configuration.get("defaults", {})
     result = {}
-    legacy = {"toolbox.readable-wiki": "top", "toolbox.concept-entity-wiki": "mid"}
     for capability, requirement in requirements.items():
-        alias = str(bindings.get(capability) or "")
-        # These shipped aliases were never guaranteed to exist. A real alias
-        # with this name remains an explicit user choice, including an error
-        # when its capabilities are unsuitable.
-        if alias == legacy.get(processor_id) and alias not in configuration.get("models", {}):
-            alias = ""
-        explicit = bool(alias)
-        alias = alias or str(defaults.get(capability) or "")
-        connection = model_connection(alias, osii_root) if alias else None
-        if not explicit and (connection is None or not connection.get("enabled", True) or capability not in connection.get("capabilities", [])):
-            alias = next((name for name in configuration.get("models", {})
-                          if (model_connection(name, osii_root) or {}).get("enabled", True)
-                          and capability in (model_connection(name, osii_root) or {}).get("capabilities", [])), "")
-            connection = model_connection(alias, osii_root) if alias else None
-        if connection is None or not connection.get("enabled", True) or capability not in connection.get("capabilities", []):
-            if requirement == "required" or explicit:
-                raise ValueError(f"Choose an enabled {capability} model for this tool in Setup.")
+        choice = model_choice(processor_id, capability, configuration, bindings)
+        if not choice["active"]:
+            if requirement == "required" or choice["selected"]:
+                raise ValueError(f"Choose an enabled {capability} model for this tool in Intake & Setup.")
             continue
-        result[capability] = alias
+        result[capability] = choice["active"]
     return result
 
 

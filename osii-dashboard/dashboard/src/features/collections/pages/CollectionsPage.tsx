@@ -1,8 +1,10 @@
+import { ListHistory } from "../../../components/ListHistory";
+import { ProgressiveList } from "../../../components/MoreRows";
 import {
   Alert,
   Button,
   CircularProgress,
-  Grid,
+  Box,
   Stack,
   Typography,
 } from "@mui/material";
@@ -14,12 +16,17 @@ export function CollectionsPage() {
   const { data, isLoading, isError, error } = useCollections();
   const collections = data?.collections ?? [];
   return (
-    <Stack spacing={2}>
-      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-        <Typography component="h1" variant="h5" fontWeight={700}>Collections</Typography>
-        <Button component={Link} to="/tools/collections" size="small" variant="contained">
-          Open Collection Builder
-        </Button>
+    <Stack spacing={1.5}>
+      <Stack component="header" gap={0.5}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
+          <Typography component="h1" variant="h5" fontWeight={700}>Collections</Typography>
+          <Button component={Link} to="/tools/collections" size="small" variant="contained" sx={{ textTransform: "none" }}>
+            Open Collection Builder
+          </Button>
+        </Stack>
+        <Typography variant="body2" color="text.secondary">
+          A collection groups files from your library without moving them. Search or ask questions about just those files.
+        </Typography>
       </Stack>
       {isLoading ? (
         <CircularProgress size={24} />
@@ -29,13 +36,13 @@ export function CollectionsPage() {
           {error instanceof Error ? error.message : ""}
         </Alert>
       ) : collections.length ? (
-        <Grid container spacing={1.75}>
-          {collections.map((collection) => (
-            <Grid item xs={12} sm={6} lg={4} xl={3} key={collection.id}>
-              <CollectionCard collection={collection} />
-            </Grid>
-          ))}
-        </Grid>
+        <ListHistory>
+          <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))" }}>
+            <ProgressiveList items={collections} render={(collection) => (
+              <CollectionCard key={collection.id} collection={collection} />
+            )} />
+          </Box>
+        </ListHistory>
       ) : (
         <Stack spacing={1}>
           <Typography color="text.secondary">

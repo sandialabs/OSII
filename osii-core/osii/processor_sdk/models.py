@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel as PydanticBaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel as PydanticBaseModel, ConfigDict, Field, model_serializer, model_validator
 
 API_VERSION = "v1"
 
@@ -19,12 +19,43 @@ class ProcessorKind(StrEnum):
     ENRICHER = "enricher"
 
 
+class ProcessorOperation(StrEnum):
+    """Purpose, independent of the HTTP handler and artifact format."""
+
+    EXTRACTION = "extraction"
+    ENRICHMENT = "enrichment"
+    ANALYSIS = "analysis"
+    SYNTHESIS = "synthesis"
+    EMBEDDING = "embedding"
+
+
+_DEFAULT_OPERATIONS = {
+    ProcessorKind.EXTRACTOR: ProcessorOperation.EXTRACTION,
+    ProcessorKind.ENRICHER: ProcessorOperation.ENRICHMENT,
+    ProcessorKind.SYNTHESIZER: ProcessorOperation.SYNTHESIS,
+    ProcessorKind.EMBEDDER: ProcessorOperation.EMBEDDING,
+}
+
+
+def processor_operation(descriptor: dict, kind: str) -> ProcessorOperation:
+    """Resolve legacy descriptors without guessing from an output format."""
+    return ProcessorOperation(descriptor.get("operation") or _DEFAULT_OPERATIONS[kind])
+
+
 class Capability(BaseModel):
-    batch_reduction: Literal["partitioned", "wiki"] = "partitioned"
+    max_batch_documents: int | None = Field(default=None, ge=1, le=32)
+    batch_reduction: Literal["partitioned", "wiki", "tables"] = "partitioned"
     media_types: list[str] = Field(default_factory=list)
     file_extensions: list[str] = Field(default_factory=list)
     scope_types: list[Literal["object", "folder", "collection", "root"]] = Field(default_factory=list)
     output_kinds: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def serialize_capability(self, handler):
+        data = handler(self)
+        if self.max_batch_documents is None:
+            data.pop("max_batch_documents", None)
+        return data
 
 
 class ProcessorDescriptor(BaseModel):
@@ -34,11 +65,40 @@ class ProcessorDescriptor(BaseModel):
     display_name: str
     description: str
     kind: ProcessorKind
+    operation: ProcessorOperation | None = None
+    system_prompt: str | None = Field(default=None, max_length=16000)
+    input_product: Literal["table"] | None = None
     capabilities: Capability = Field(default_factory=Capability)
     config_schema: dict[str, Any] = Field(default_factory=dict)
     model_requirements: dict[
         Literal["chat", "embedding"], Literal["required", "optional"]
     ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_operation(self) -> "ProcessorDescriptor":
+        allowed = {_DEFAULT_OPERATIONS[self.kind]}
+        if self.kind == ProcessorKind.ENRICHER:
+            allowed.update({ProcessorOperation.ANALYSIS, ProcessorOperation.SYNTHESIS})
+        if self.operation and self.operation not in allowed:
+            raise ValueError(f"{self.kind} cannot run {self.operation}")
+        if self.capabilities.batch_reduction == "tables" and (
+            self.kind != ProcessorKind.ENRICHER or self.capabilities.output_kinds != ["table"]
+        ):
+            raise ValueError("Table reduction requires an enricher with only table outputs")
+        if self.input_product and self.operation != ProcessorOperation.ANALYSIS:
+            raise ValueError("Table inputs require the analysis operation")
+        if self.input_product and self.capabilities.batch_reduction != "partitioned":
+            raise ValueError("A table is processed in a single request")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_descriptor(self, handler):
+        # Keep legacy v1 wire payloads and durable job fingerprints unchanged.
+        data = handler(self)
+        for key in ("operation", "input_product", "system_prompt"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class ModelContext(BaseModel):
@@ -90,6 +150,14 @@ class TableArtifactData(BaseModel):
         if self.row_provenance and len(self.row_provenance) != len(self.rows):
             raise ValueError("row_provenance must be empty or match rows")
         return self
+
+
+class TableInput(BaseModel):
+    """The selected revision supplied in ScopeInput.metadata["table_input"]."""
+
+    filename: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    data: TableArtifactData
 
 
 class KnowledgeGraphNode(BaseModel):
@@ -203,6 +271,11 @@ class ScopeInput(BaseModel):
     scope_id: str
     documents: list[DocumentInput] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    def require_table(self) -> TableInput:
+        if self.documents or not self.metadata.get("table_input"):
+            raise ValueError("Choose a saved table for analysis")
+        return TableInput.model_validate(self.metadata["table_input"])
 
 
 class ExtractionRequest(BaseModel):

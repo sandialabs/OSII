@@ -1,9 +1,12 @@
+import { viewerPath } from "../features/admin/recordLinks";
 import { lazy, type ComponentType } from "react";
+import LibraryBooksOutlined from "@mui/icons-material/LibraryBooksOutlined";
+import MonitorHeartOutlined from "@mui/icons-material/MonitorHeartOutlined";
 import MoveToInboxOutlined from "@mui/icons-material/MoveToInboxOutlined";
-import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
 import BuildOutlined from "@mui/icons-material/BuildOutlined";
 import AutoStoriesOutlined from "@mui/icons-material/AutoStoriesOutlined";
 import ManageSearchOutlined from "@mui/icons-material/ManageSearchOutlined";
+import StorageOutlined from "@mui/icons-material/StorageOutlined";
 import ViewListOutlined from "@mui/icons-material/ViewListOutlined";
 import { CREATE_WIKI_PATH, QUEUE_ACTIVITY_PATH, READ_FILES_PATH, SEARCH_INDEX_PATH, SUGGEST_METADATA_PATH, SUMMARIZE_FILE_PATH } from "../utils/routes";
 import { sharedNavigation } from "./layout/workbenchNavigation";
@@ -13,6 +16,7 @@ const pages: Record<string, ComponentType> = {
   home: lazy(() => import("../features/home/pages/HomePage").then(m => ({ default: m.HomePage }))),
   files: lazy(() => import("../features/home/pages/FilesPage").then(m => ({ default: m.FilesPage }))),
   browse: lazy(() => import("../features/browse/pages/BrowsePage").then(m => ({ default: m.BrowsePage }))),
+  ask: lazy(() => import("../features/ask/AskPage")),
   search: lazy(() => import("../features/search/pages/SearchPage").then(m => ({ default: m.SearchPage }))),
   chat: lazy(() => import("../features/chat/pages/ChatPage").then(m => ({ default: m.ChatPage }))),
   "create-collections": lazy(() => import("../features/collections/pages/CreateCollectionsPage").then(m => ({ default: m.CreateCollectionsPage }))),
@@ -25,12 +29,16 @@ const pages: Record<string, ComponentType> = {
 };
 export const workbenchTools: readonly WorkbenchTool[] = [
   ...sharedNavigation.map(item => ({ ...item, Page: pages[item.id] })),
+  { id: "libraries", path: "/libraries", label: "Libraries", group: "start", icon: LibraryBooksOutlined,
+    Page: lazy(() => import("../features/library/pages/LibrariesPage")) },
   { id: "intake", path: "/intake", label: "Intake & Setup", group: "start", icon: MoveToInboxOutlined,
     Page: lazy(() => import("../features/queue/pages/QueuePage").then(m => ({ default: m.QueuePage }))) },
+  { id: "services", path: "/services", label: "Services", group: "start", icon: MonitorHeartOutlined,
+    Page: lazy(() => import("../features/admin/pages/ServicesPage")) },
   { id: "queue", path: QUEUE_ACTIVITY_PATH, label: "Queue", group: "start", icon: ViewListOutlined,
     Page: lazy(() => import("../features/queue/pages/QueueActivityPage").then(m => ({ default: m.QueueActivityPage }))) },
-  { id: "setup", path: "/admin/processors", label: "Advanced setup", group: "setup", icon: SettingsOutlined, navigation: false,
-    Page: lazy(() => import("../features/admin/pages/ProcessorsPage").then(m => ({ default: m.ProcessorsPage }))) },
+  { id: "data-viewer", path: viewerPath, label: "Data Viewer", group: "start", icon: StorageOutlined,
+    Page: lazy(() => import("../features/admin/pages/DataViewerPage").then(m => ({ default: m.DataViewerPage }))) },
   { id: "tools", path: "/tools", label: "Toolbox", group: "tools", icon: BuildOutlined,
     Page: lazy(() => import("../features/files/pages/ToolsPage").then(m => ({ default: m.ToolsPage }))) },
   { id: "create-wiki", path: CREATE_WIKI_PATH, label: "Create a wiki", group: "tools", icon: AutoStoriesOutlined, navigation: false,

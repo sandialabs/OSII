@@ -1,3 +1,4 @@
+import { libraryId } from "../../api/librarySession";
 import { useWorkbenchAvailability } from "../../hooks/useWorkbenchHome";
 import { useLocation, useNavigate } from "react-router-dom";
 import { workbenchTools } from "../tools";
@@ -15,8 +16,10 @@ export function SidebarNav() {
   return (
     <WorkbenchNavigation
       availability={availability}
-      items={workbenchTools.filter(tool => tool.navigation !== false)}
-      selected={pathname.startsWith("/intake/runs/") ? "queue" : current?.id === "setup" ? "intake"
+      items={workbenchTools.filter(tool => tool.navigation !== false && (tool.id !== "libraries" || Boolean(libraryId())))}
+      selected={pathname.startsWith("/intake/runs/") ? "queue"
+        : pathname.startsWith("/admin/processing-flows/") ? "intake"
+        : pathname.startsWith("/admin/processors/") ? "services"
         : current?.id === "create-wiki" ? "wiki"
         : current?.navigation === false && current.group === "tools" ? "tools" : current?.id ?? "home"}
       onNavigate={(id) => {

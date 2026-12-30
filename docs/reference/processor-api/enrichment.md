@@ -1,9 +1,9 @@
-# Enricher API: add inspectable knowledge
+# Enricher API
 
-An **enricher** turns existing evidence into a useful knowledge product:
-a comparison table, a relationship graph, a list of entities or a cited wiki.
-It adds derived knowledge alongside the source without redefining what the
-source originally contained.
+**Enrichment** identifies attributes, entities and relationships in supplied
+evidence. **Analysis** compares or aggregates evidence to produce findings.
+**Synthesis** explains it. These operations can all use the same contract for
+structured outputs.
 
 **Python:** `Enricher.enrich(request: EnrichmentRequest) -> EnrichmentResponse`
 
@@ -11,19 +11,19 @@ source originally contained.
 
 ## When should I use it?
 
-This is usually the right extension point for your domain expertise.
-You might compare laboratory measurements, identify equipment mentioned in
-reports, or build a cited account of a research campaign.
-
-An [extractor](extraction.md) reads what the source says.
-A [synthesizer](synthesis.md) produces an explanation.
-An enricher returns a standard knowledge artifact that people can browse
-and agents can consume without custom dashboard code.
+Use the default operation to populate a table from reports. Set
+`operation="analysis"` to count recurring lessons in those reports or in a
+[saved table revision](analysis.md). Set `operation="synthesis"` to write a
+wiki. Use the [synthesizer API](synthesis.md) for a plain Markdown response.
 
 Core supplies the object, folder, collection or root scope. Your method works
 on that explicit evidence, reports provenance, and returns its result. Core
 owns saving it. A method can be deterministic or model-backed; label
 heuristics and generated interpretations honestly.
+
+[Semantic evidence](semantic-evidence.md) is a working example that uses
+both model capabilities and returns two cited tables. See its descriptor
+for an inline question, settings and a public system prompt.
 
 ## Endpoint
 
@@ -392,6 +392,28 @@ Reduce inputs are explicitly derived summaries, not original source passages;
 Core retains the intermediate results and their original text ranges. A custom
 method should opt in only if it can handle both phases correctly. Unknown table,
 graph and entity outputs are never combined through an invented global ranking.
+
+### Combine evidence tables
+
+For one table per output across all batches, declare
+`Capability(output_kinds=["table"], batch_reduction="tables")`. Return the
+same artifact IDs, titles and column schemas on every call, even for zero
+matches. Supply a file ID and a nonempty window-relative character range in
+each row reference. For multi-value cells, add `source_origin={"value": term}`
+to the corresponding references to support links from a grouped finding.
+OSII-local supplies optional window-relative `page_breaks` in document metadata.
+Core translates spans and resolves page numbers from the frozen extraction.
+
+Core appends rows in input order and rejects a missing table, inconsistent
+schema or oversized result before publishing. Each combined table must fit
+the 4 MB saved-table input limit. Reruns with the same processor, options and
+output ID create revisions. Changed options produce independent tables.
+
+See `osii-processor-modules/tabular-dataset-processors/tabular_processors/evidence.py`
+for a complete [manifest-discovered processor](../../extending/processor-modules.md).
+Use `format="inline"` on a config property for a per-run control beside **Run**.
+
+### Limits and recovery
 
 Input limits apply to each request, not to the corpus. Core observes configured
 `max_input_chars` and `window_chars` budgets when present. A batch-aware processor

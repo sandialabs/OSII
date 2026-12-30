@@ -15,7 +15,7 @@ export const SUMMARIZE_FILE_PATH = "/tools/summary";
 export const SUGGEST_METADATA_PATH = "/tools/metadata";
 export const READ_FILES_PATH = "/tools/read-files";
 
-export function buildWikiRoute(path: string, scope?: ScopeDescribeRequest, selection?: { file?: string; method?: string }) {
+export function buildScopedRoute(path: string, scope?: ScopeDescribeRequest, selection?: { file?: string; method?: string }) {
   const query = new URLSearchParams();
   if (scope) {
     query.set("scope", scope.scope_type);
@@ -28,7 +28,7 @@ export function buildWikiRoute(path: string, scope?: ScopeDescribeRequest, selec
   return query.size ? `${path}?${query}` : path;
 }
 
-export function wikiRouteScope(query: URLSearchParams): ScopeDescribeRequest | undefined {
+export function routeScope(query: URLSearchParams): ScopeDescribeRequest | undefined {
   const id = query.get("id") ?? "";
   switch (query.get("scope")) {
     case "root": return { scope_type: "root" };
@@ -38,6 +38,9 @@ export function wikiRouteScope(query: URLSearchParams): ScopeDescribeRequest | u
     default: return undefined;
   }
 }
+
+export const buildWikiRoute = buildScopedRoute;
+export const wikiRouteScope = routeScope;
 
 export function wikiRunRoute(run?: ProcessingRun) {
   if (run?.status !== "done" || !run.scope) return undefined;

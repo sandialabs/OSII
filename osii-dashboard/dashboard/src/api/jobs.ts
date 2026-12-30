@@ -38,6 +38,7 @@ export function runCollectionSynthesis(collectionId: string, payload: ObjectSynt
 }
 
 export async function runEnrichmentJob(payload: {
+  input_product?: import("./tools").ProductSelection;
   enricher_name: string;
   scope: ScopeDescribeRequest;
   model_bindings?: Record<string, string>;

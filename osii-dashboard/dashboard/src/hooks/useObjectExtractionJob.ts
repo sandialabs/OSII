@@ -22,7 +22,7 @@ export function useObjectExtractionJob(fileId: string, source?: { path: string; 
       build_embeddings: false,
     }) : queueObjectExtraction(fileId, payload),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["processing-runs"], exact: true });
+      void queryClient.invalidateQueries({ queryKey: ["processing-runs"] });
     },
   });
 }

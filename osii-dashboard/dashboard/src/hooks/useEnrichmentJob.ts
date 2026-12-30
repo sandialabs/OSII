@@ -10,6 +10,7 @@ export function useEnrichmentJob() {
   return useMutation({
     mutationFn: (payload: {
       enricher_name: string;
+      input_product?: import("../api/tools").ProductSelection;
       scope: ScopeDescribeRequest;
       model_bindings?: Record<string, string>;
       enricher_config?: Record<string, unknown>;

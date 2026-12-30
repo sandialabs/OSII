@@ -18,10 +18,11 @@ and shared-wording similarity; it is not a semantic language model.
 
 ## Choose processing explicitly
 
-Use **Setup** to select readers and any model connections. In **Intake**, choose
-text-only processing when you want no model calls. Selecting summaries or
-embeddings requires the corresponding configured method. Starting a service or
-saving a connection does not process your documents.
+In **Intake & Setup → Simple**, **Use models** starts checked. Connect one
+model for chat and writing or AI-powered search. Add the other at any time.
+Clear the checkbox for text-only processing. **Advanced** keeps these options
+under **Automatic**. Choose **New flow** for reusable file-type rules or
+**Build runs** for one-time choices. Processing starts when you queue work.
 
 Keep extracted text and search indexes separate. A new embedding model requires
 a compatible index. Installing a model does not re-embed an existing library.
@@ -32,7 +33,7 @@ Use [model endpoints](model-endpoints.md) for connection setup and
 
 - Chat and synthesis follow their configured provider order and report which
   provider produced the result. An extractive result is identified as such.
-- Semantic search reports keyword fallback when query embeddings are unavailable.
+- When AI-powered search is unavailable, OSII tells you when it uses keyword search.
 - Embedding retries preserve their checkpoint and model identity; they do not
   silently switch models in the same index.
 - OCR needs a working extractor. A running HTTP service alone does not prove

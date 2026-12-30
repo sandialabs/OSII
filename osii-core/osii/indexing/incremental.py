@@ -44,10 +44,9 @@ from osii.indexing.common import (
     get_embedding_model,
     get_model_char_limit,
     is_context_length_error,
-    more_aggressive_truncation,
-    truncate_for_embedding,
 )
-from osii.model_clients import create_embedding_client
+from osii.model_clients import OpenAICompatibleClient, create_embedding_client
+from osii.openai_transport import ModelRequestLimit
 from osii.processor_sdk.diagnostics import retry_file_access
 from osii.search.lexical import build_bm25_index
 
@@ -133,6 +132,20 @@ def _vectors(
         )
     faiss.normalize_L2(values)
     return values
+
+
+def _pool_passage(client, model, text, dimension, digest):
+    """Fit a dense passage in one bounded request without discarding its tail."""
+    width = min(192, get_model_char_limit(model), (len(text) + 1) // 2)
+    if width < 1 or len(text) > 32 * width:
+        raise ValueError("Passage exceeds the split embedding limit. Use smaller chunks.")
+    parts = [text[i:i+width] for i in range(0, len(text), width) if text[i:i+width].strip()]
+    values = _vectors(client, model, parts, dimension, digest)
+    pooled = np.average(values, axis=0, weights=[len(part) for part in parts])
+    magnitude = np.linalg.norm(pooled)
+    if not np.isfinite(magnitude) or magnitude <= 1e-12:
+        raise ValueError("Cannot combine embedding parts into a valid vector")
+    return (pooled / magnitude).astype("float32").reshape(1, -1), len(parts)
 
 
 def _merge_chunks(
@@ -223,7 +236,9 @@ def _embed_selected(
         # The launcher assigns the bundled processor a fresh loopback port
         # on each run. Its provider, model, and digest still identify the vectors.
         endpoint = f"bundled:{provider}"
+    openai_digest = client.model_digest if isinstance(client, OpenAICompatibleClient) else None
     identity = {
+        **({"embedding_options_digest": openai_digest} if openai_digest else {}),
         "provider": provider,
         "model": model,
         "endpoint_hash": hashlib.sha256(endpoint.encode()).hexdigest(),
@@ -243,6 +258,8 @@ def _embed_selected(
     else:
         old_index, old_rows, metadata = _existing(directory, model, provider)
     old_meta = metadata.get("embeddings", {})
+    if isinstance(client, OpenAICompatibleClient) and old_index is not None and old_meta.get("model_digest") != openai_digest:
+        raise IncompatibleIndexError("OpenAI embedding settings changed. Rebuild the search index to use the new settings.")
     report = {
         "identity": identity,
         "total_documents": len(file_ids),
@@ -307,6 +324,7 @@ def _embed_selected(
         )
         conn.commit()
         cached = {}
+        partial_keys = set()
         for file_id, desired in keys.items():
             for key in desired:
                 row = conn.execute(
@@ -324,6 +342,9 @@ def _embed_selected(
                         raise IncompatibleIndexError(
                             "An embedding checkpoint is inconsistent; restore it before retrying"
                         )
+                    if mapped.get("truncated"):
+                        partial_keys.add(key)
+                        continue
                     cached[key] = (mapped, vector)
         # New full rebuilds record fingerprints too. Import matches without
         # asking the provider again; fingerprint-less legacy rows stay intact.
@@ -331,6 +352,9 @@ def _embed_selected(
         for ordinal, row in enumerate(old_rows):
             key = row.get("embedding_key")
             if key in wanted and key not in cached:
+                if key in partial_keys or row.get("truncated"):
+                    partial_keys.add(key)
+                    continue
                 vector = old_index.reconstruct(ordinal)
                 cached[key] = (row, vector)
                 conn.execute(
@@ -352,7 +376,7 @@ def _embed_selected(
             if on_progress:
                 on_progress(report.copy())
 
-        def commit(items, vectors, inputs):
+        def commit(items, vectors, inputs, *, parts=1):
             nonlocal dimension, digest
             dimension = vectors.shape[1]
             digest = getattr(client, "model_digest", None) or digest
@@ -369,6 +393,8 @@ def _embed_selected(
                         source_item_index=0,
                         truncated=text != row["text"],
                     )
+                    if parts > 1:
+                        mapped["pooled_parts"] = parts
                     mapped.update(
                         embedding_key=key,
                         embedded_text_sha256=hashlib.sha256(text.encode()).hexdigest(),
@@ -384,56 +410,67 @@ def _embed_selected(
             progress()
 
         progress()  # Pin the connection in the durable run before any model call.
-        pending = [
-            (row, key)
-            for file_id, rows in documents.items()
-            for row, key in zip(rows, keys[file_id])
-            if key not in cached
-        ]
-        for start in range(0, len(pending), max(1, batch_size)):
+        pending = []
+        fallback = []
+        for file_id, rows in documents.items():
+            for row, key in zip(rows, keys[file_id]):
+                if key in cached:
+                    continue
+                if key in partial_keys or len(row["text"]) > get_model_char_limit(model):
+                    fallback.append((row, key))
+                else:
+                    pending.append((row, key))
+        batch_size = max(1, batch_size)
+        for start in range(0, len(pending), batch_size):
             if should_stop and should_stop():
                 report["paused"] = True
                 break
-            items = pending[start : start + max(1, batch_size)]
-            inputs = [
-                truncate_for_embedding(
-                    row["text"], max_chars=get_model_char_limit(model)
-                )[0]
-                for row, _ in items
-            ]
+            items = pending[start : start + batch_size]
+            inputs = [row["text"] for row, _ in items]
             try:
                 values = _vectors(client, model, inputs, dimension, digest)
             except IncompatibleIndexError:
                 raise
+            except ModelRequestLimit as exc:
+                # The connection limit applies to the batch. Splitting it
+                # would multiply requests to an already throttled endpoint.
+                for row, _ in items:
+                    report["failures"][row["file_id"]] = str(exc)
             except Exception:
                 # Isolate a bad chunk/provider response, keeping healthy siblings.
                 for item, text in zip(items, inputs):
                     if should_stop and should_stop():
                         report["paused"] = True
                         break
-                    candidates = [text]
-                    last_error = None
-                    while candidates:
-                        candidate = candidates.pop(0)
-                        try:
-                            values = _vectors(
-                                client, model, [candidate], dimension, digest
-                            )
-                        except IncompatibleIndexError:
-                            raise
-                        except Exception as exc:
-                            last_error = exc
-                            if candidate == text and is_context_length_error(exc):
-                                candidates.extend(more_aggressive_truncation(text))
+                    try:
+                        values = _vectors(client, model, [text], dimension, digest)
+                    except IncompatibleIndexError:
+                        raise
+                    except Exception as exc:
+                        if not isinstance(exc, ModelRequestLimit) and is_context_length_error(exc):
+                            fallback.append(item)
                         else:
-                            commit([item], values, [candidate])
-                            break
+                            report["failures"][item[0]["file_id"]] = str(exc)
                     else:
-                        report["failures"][item[0]["file_id"]] = str(last_error)
+                        commit([item], values, [text])
                 if report["paused"]:
                     break
             else:
                 commit(items, values, inputs)
+
+        for row, key in fallback:
+            if report["paused"] or (should_stop and should_stop()):
+                report["paused"] = True
+                break
+            try:
+                values, parts = _pool_passage(client, model, row["text"], dimension, digest)
+            except IncompatibleIndexError:
+                raise
+            except Exception as exc:
+                report["failures"][row["file_id"]] = str(exc)
+            else:
+                commit([(row, key)], values, [row["text"]], parts=parts)
+
         completed = {
             file_id
             for file_id, group in keys.items()
@@ -483,6 +520,8 @@ def _embed_selected(
                         embedding_key=key,
                         embedded_text_sha256=row.get("embedded_text_sha256", ""),
                     )
+                    if row.get("pooled_parts"):
+                        mapped["pooled_parts"] = row["pooled_parts"]
                     index.add(vector.reshape(1, -1))
                     final_rows.append(mapped)
             snapshot = new_snapshot(directory)

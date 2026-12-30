@@ -9,8 +9,16 @@ backend processor modules.
 | --- | --- |
 | [banyan](banyan/README.md) | Nemotron PDF/image extraction with element provenance |
 | [llm-wiki-enrichers](llm-wiki-enrichers/README.md) | Readable and concept/entity wikis |
-| [tabular-dataset-processors](tabular-dataset-processors/README.md) | CSV extraction and collection tables |
+| [tabular-dataset-processors](tabular-dataset-processors/README.md) | CSV extraction, collection tables and offline Structured evidence |
+| [semantic-evidence](semantic-evidence/README.md) | Questions over saved text with AI findings, exact quotes and coverage |
 | [embeddinggemma](embeddinggemma/README.md) | Opt-in CPU embeddings for local semantic search |
+
+**Where to start:** try the [sample walkthrough](../scripts/demo-data/README.md).
+CSV and Structured evidence run without AI. Semantic evidence needs both a
+chat and an embedding connection. The wikis need chat, Banyan needs a vision
+endpoint and EmbeddingGemma needs staged local files. A running service does
+not mean these prerequisites are met. Check **Services** before sending data.
+For OCR, native text and metadata see the [bundled services](../osii-core/services/README.md).
 
 `make dev` and `.\scripts\osii.ps1 dev` prepare independent environments and
 start enabled modules. Set `OSII_ENABLE_BANYAN=false`
@@ -29,6 +37,9 @@ that module or change the flow to `local.tesseract-page-ocr`.
 
 ## Contributor pattern
 
+In each README, explain **each method**: what to choose it for, the input and
+scope, what runs locally or leaves the machine, what the result looks like,
+one limitation and a small example with a result the reader can check.
 Keep one directory per module, containing `processor-module.toml`, `pyproject.toml`, implementation,
 README, configuration template if needed, and focused tests. Implement the shared
 `osii.processor_sdk` interface; declare accepted file types and model needs in the

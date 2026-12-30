@@ -29,14 +29,17 @@ def wiki(text):
     }
 
 
-def test_sidecar_database_explorer_stays_unavailable_without_optional_drivers(client):
+def test_sidecar_database_explorer_without_optional_drivers(client, temp_osii_root):
+    from osii.domain.catalog_db import rebuild_catalog
+
+    rebuild_catalog(temp_osii_root)
     schema = client.get("/api/admin/database/schema")
-    assert schema.status_code == 200
-    assert schema.json()["available"] is False
-    assert schema.json()["backend"] == "sidecar"
-    assert schema.json()["tables"] == []
-    result = client.post("/api/admin/database/query", json={"sql": "SELECT 1"})
-    assert result.status_code == 409
+    assert schema.status_code == 200 and schema.json()["backend"] == "sqlite"
+    assert schema.headers["Cache-Control"] == "no-store"
+    assert "documents" in {item["name"] for item in schema.json()["tables"]}
+    result = client.post("/api/admin/database/query", json={"sql": "SELECT count(*) FROM documents"})
+    assert result.status_code == 200 and result.json()["rows"] == [{"c0": 0}]
+    assert result.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.parametrize(
@@ -275,6 +278,7 @@ def test_new_wiki_method_appears_from_descriptor_without_ui_registration(
             return {
                 "version": "2",
                 "display_name": "SME Wiki",
+                "description": "Write a cited article.",
                 "capabilities": {
                     "scope_types": ["collection"],
                     "output_kinds": ["wiki_markdown"],
@@ -286,6 +290,7 @@ def test_new_wiki_method_appears_from_descriptor_without_ui_registration(
     result = tool_actions.tool_catalog(temp_osii_root)
     method = next(item for item in result["methods"] if item["id"] == Method.name)
     assert method["action"] == "wiki.write"
+    assert method["description"] == "Write a cited article."
     assert method["scopes"] == ["collection"]
     assert method["execution"] == "scope"
 
@@ -410,3 +415,62 @@ def test_legacy_wiki_reading_view_preserves_raw_and_human_revisions(
     assert "reading_markdown" not in history
     assert history["data"]["markdown"] == "Preface\n\n" + markdown
     assert history["revisions"][0]["data"]["markdown"] == markdown
+
+
+def test_metadata_tool_publishes_typed_suggestions_to_file_details(
+    temp_osii_root, sample_osii_object, monkeypatch
+):
+    from osii.domain.document_metadata import METADATA_ENRICHER
+    from osii.domain.read.synthesis import get_suggested_metadata
+    from osii.processor_sdk import Capability, ProcessorDescriptor, ProcessorKind
+    from osii.processors import remote
+
+    root, fid = temp_osii_root, sample_osii_object["file_id"]
+    descriptor = ProcessorDescriptor(
+        name=METADATA_ENRICHER, version="1.0.0", display_name="Suggest metadata",
+        description="Metadata", kind=ProcessorKind.ENRICHER,
+        capabilities=Capability(scope_types=["object"], output_kinds=["document_metadata"]),
+    ).model_dump(mode="json")
+    method = remote.RemoteEnricher({**descriptor, "base_url": "http://metadata.test"})
+    monkeypatch.setattr(tool_actions, "resolve_enricher", lambda _: method)
+
+    def complete(url, *, payload):
+        assert payload["scope"]["documents"][0]["text"] == "Thermal calibration drift was reduced."
+        return {
+            "request_id": payload["request_id"], "processor": descriptor,
+            "artifacts": [{
+                "id": "metadata", "kind": "document_metadata", "media_type": "application/json",
+                "standard_data": {"artifact_type": "table", "title": "Suggestions",
+                                  "columns": [{"key": "value", "label": "Value"}],
+                                  "rows": [{"value": "Thermal calibration"}]},
+                "metadata": {"document_metadata": {
+                    "title": {"value": "Thermal calibration", "evidence": "Thermal calibration"},
+                    "author": {}, "date": {},
+                }},
+            }],
+        }
+
+    monkeypatch.setattr(remote, "_request_json", complete)
+    job = tool_actions.submit_tool(root, {
+        "scope": {"scope_type": "object", "file_id": fid}, "enricher_name": METADATA_ENRICHER,
+    })
+    execute_job(jobs.claim_next_queue_job("metadata-worker"))
+    assert jobs.get_run(job["run_id"])["status"] == "done"
+    labels = get_suggested_metadata(root, fid)
+    assert labels["metadata_processor"] == METADATA_ENRICHER
+    assert labels["document_metadata"]["title"]["evidence"] == "Thermal calibration"
+
+
+def test_metadata_snapshot_keeps_front_and_back_of_long_document(
+    temp_osii_root, sample_osii_object, monkeypatch
+):
+    from osii.enrichment import common
+
+    root, fid = temp_osii_root, sample_osii_object["file_id"]
+    record = common.get_preferred_text_representation(root, fid)
+    text = "a" * 16000 + "x" * 200000 + "b" * 8000
+    monkeypatch.setattr(common, "get_preferred_text_representation", lambda *_: dict(record, text=text))
+    scope = {"scope_type": "object", "file_id": fid}
+    doc = common.snapshot_scope(root, scope, max_chars=24000, tail_chars=8000)["documents"][0]
+    assert doc["truncated"] and doc["text"] == "a" * 16000 + "b" * 8000
+    assert doc["retained_spans"] == [{"start": 0, "end": 16000}, {"start": 216000, "end": 224000}]

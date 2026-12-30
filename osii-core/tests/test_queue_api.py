@@ -48,9 +48,9 @@ def test_slow_shared_drive_does_not_block_health(client, temp_data_root, monkeyp
 
 
 def test_local_folder_selection_includes_files_and_preserves_uploads(
-    client, tmp_path, temp_data_root, temp_upload_root,
+    client, temp_data_root, temp_upload_root,
 ):
-    folder = tmp_path / "Research papers"
+    folder = temp_data_root / "Research papers"
     nested = folder / "reports"
     nested.mkdir(parents=True)
     first = folder / "first.txt"
@@ -64,7 +64,7 @@ def test_local_folder_selection_includes_files_and_preserves_uploads(
     assert browse.status_code == 200
     assert browse.json()["current_path"] == str(folder)
     assert browse.json()["folder_name"] == "Research papers"
-    assert browse.json()["display_path"] == folder.as_posix()
+    assert browse.json()["display_path"] == f"{temp_data_root.name}/{folder.name}"
     payload = {
         "queue_paths": [str(folder), str(uploaded)],
         "exclude_patterns": "reports/*.tmp",
@@ -428,7 +428,7 @@ def test_intake_readiness_hides_compatibility_duplicates_and_labels_model(
     monkeypatch.setattr(
         capability_readiness,
         "_ollama_model_status",
-        lambda model: (True, f"Ollama model {model} is installed."),
+        lambda model, base_url="": (True, f"Ollama model {model} is installed."),
     )
     models = load_models_config()
     models["models"]["base"]["model"] = "llama3.2:3b"
@@ -486,7 +486,7 @@ def test_ollama_adapter_is_not_ready_when_ollama_is_missing(
     monkeypatch.setattr(
         capability_readiness,
         "_ollama_model_status",
-        lambda model: (
+        lambda model, base_url="": (
             False,
             "OSII's adapter is running, but Ollama is not reachable.",
         ),
@@ -622,6 +622,44 @@ def test_run_control_api_pauses_resumes_and_cancels_a_queued_run(
     assert cancelled.json()["status"] == "cancelled"
 
 
+def test_queue_activity_reports_live_stages_without_history(client, temp_data_root, temp_upload_root, temp_osii_root):
+    from osii.domain.processing.jobs import (
+        claim_next_queue_job, complete_queue_job, create_run_record, enqueue_run, register_worker,
+        save_intake_embedding_receipt, save_run,
+    )
+
+    file = temp_data_root / "field-notes.pdf"
+    run = create_run_record([file], temp_data_root, temp_upload_root, osii_root=temp_osii_root)
+    run["processing_flow"] = {"name": "Intermediate"}
+    run["items"][0].update(status="running", display=r"reports\field-notes.pdf", current_step="Read text")
+    save_run(run)
+    enqueue_run(run["id"], {})
+    register_worker("test-worker")
+    job = claim_next_queue_job("test-worker")
+    save_intake_embedding_receipt(run["id"], {"running": ["another-file"]}, job)
+
+    for _ in range(2):
+        waiting = create_run_record([], temp_data_root, temp_upload_root)
+        enqueue_run(waiting["id"], {})
+    assert client.post(f"/api/runs/{waiting['id']}/pause").status_code == 200
+
+    activity = client.get("/api/queue/activity")
+    assert activity.status_code == 200
+    assert activity.json() == {
+        "running": 1, "queued": 1, "paused": 1, "worker_available": True,
+        "runs": [{
+            "run_id": run["id"], "status": "running", "title": "Intermediate",
+            "completed": 0, "total": 1, "embedding": True,
+            "file": "field-notes.pdf", "stage": "Read text",
+        }],
+    }
+
+    complete_queue_job(job["id"])
+    assert client.get("/api/queue/activity").json() == {
+        "running": 0, "queued": 1, "paused": 1, "worker_available": True, "runs": [],
+    }
+
+
 def test_intake_preserves_expert_context_on_the_run(
     client,
     temp_data_root: Path,
@@ -715,7 +753,7 @@ def test_preview_directory_failure_is_actionable(client, temp_data_root, monkeyp
     monkeypatch.setattr(intake_routes, 'expand_queue_to_files', denied)
     response = client.post('/api/resolve', json={'queue_paths': [str(temp_data_root)]})
     assert response.status_code == 503
-    assert 'Browse files' in response.json()['detail']
+    assert 'choose individual files' in response.json()['detail']
     assert 'PermissionError' in response.json()['detail']
     assert 'private platform details' not in response.text
 

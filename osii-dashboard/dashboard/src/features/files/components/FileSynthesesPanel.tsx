@@ -1,3 +1,4 @@
+import { acceptsFileText } from "../../../domain/processorActions";
 import { SuggestedMetadata } from "./SuggestedMetadata";
 import { DerivedProductEditor } from "./DerivedProductEditor";
 // src/features/files/components/FileSynthesesPanel.tsx
@@ -34,7 +35,7 @@ export function FileSynthesesPanel({ fileId, showActions = true }: FileSyntheses
   const readiness = useQuery({ queryKey: ["intake", "readiness"], queryFn: getIntakeReadiness, enabled: showActions });
   const [synthesizerName, setSynthesizerName] = useState("");
   const synthesizerOptions = (readiness.data?.synthesizers ?? []).filter(
-    (item) => item.available && !["firstN", "firstN_folder", "collection_firstn"].includes(item.id),
+    (item) => item.available && acceptsFileText(item) && !["firstN", "firstN_folder", "collection_firstn"].includes(item.id),
   );
   const selectedSynthesizer = synthesizerName
     || synthesizerOptions.find((item) => item.id === readiness.data?.defaults.synthesizer)?.id
@@ -47,9 +48,9 @@ export function FileSynthesesPanel({ fileId, showActions = true }: FileSyntheses
         <CardContent>
           <Stack spacing={1.5}>
             <Stack spacing={0.25}>
-              <Typography variant="subtitle1" fontWeight={700}>Generate a synthesis</Typography>
+              <Typography variant="subtitle1" fontWeight={700}>Create a summary</Typography>
               <Typography variant="body2" color="text.secondary">
-                Synthesis uses the current primary extraction to create a separate cited preview or model-generated summary. It does not alter extracted text.
+                Create a cited preview or a summary from the file’s saved text.
               </Typography>
             </Stack>
             <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "flex-start" }}>
@@ -60,7 +61,7 @@ export function FileSynthesesPanel({ fileId, showActions = true }: FileSyntheses
                 value={selectedSynthesizer}
                 onChange={(event) => setSynthesizerName(event.target.value)}
                 sx={{ minWidth: 280 }}
-                helperText="Choose a ready synthesis method configured in Setup."
+                helperText="Choose a configured method."
               >
                 {synthesizerOptions.map((item) => (
                   <MenuItem key={item.id} value={item.id}>{item.display_name}</MenuItem>
@@ -72,30 +73,30 @@ export function FileSynthesesPanel({ fileId, showActions = true }: FileSyntheses
                 onClick={() => synthesisJob.mutate({ synthesizer_name: selectedSynthesizer })}
                 disabled={synthesisJob.isPending || !selectedSynthesizer}
               >
-                {synthesisJob.isPending ? "Starting…" : "Run synthesis"}
+                {synthesisJob.isPending ? "Starting…" : "Summarize"}
               </Button>
             </Stack>
             {!readiness.isLoading && !synthesizerOptions.length ? (
-              <Alert severity="info">No synthesis method is currently ready. Start or configure one in Setup.</Alert>
+              <Alert severity="info">Set up a synthesizer to create summaries.</Alert>
             ) : null}
-            {synthesisJob.isSuccess ? <Alert severity="success">Synthesis job started.</Alert> : null}
+            {synthesisJob.isSuccess ? <Alert severity="success">Summary started.</Alert> : null}
             {synthesisJob.isError ? (
               <Alert severity="error">
-                {synthesisJob.error instanceof Error ? synthesisJob.error.message : "Failed to start synthesis job."}
+                {synthesisJob.error instanceof Error ? synthesisJob.error.message : "Failed to start the summary job."}
               </Alert>
             ) : null}
           </Stack>
         </CardContent>
       </Card>}
 
-      {synthesis.isLoading ? <Typography>Loading syntheses…</Typography> : null}
+      {synthesis.isLoading ? <Typography>Loading summaries…</Typography> : null}
       {synthesis.isError ? (
         <Alert severity="warning">
           Failed to load syntheses.
           {synthesis.error instanceof Error ? ` ${synthesis.error.message}` : ""}
         </Alert>
       ) : null}
-      {!synthesis.isLoading && !synthesis.isError && !synthesis.data ? <Alert severity="info">No synthesis data available.</Alert> : null}
+      {!synthesis.isLoading && !synthesis.isError && !synthesis.data ? <Alert severity="info">No summaries available.</Alert> : null}
       {synthesis.data ? (
         <>
           <SuggestedMetadata metadata={synthesis.data.document_metadata} fileId={fileId} />

@@ -1,3 +1,4 @@
+import { searchLabel } from "../../../domain/searchLabels";
 // src/features/search/components/SearchResultCard.tsx
 import {
   Box,
@@ -109,7 +110,7 @@ export function SearchResultCard({
 
                   <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
                     {result.mode ? (
-                      <Chip label={result.mode} size="small" variant="outlined" />
+                      <Chip label={searchLabel(result.mode)} size="small" variant="outlined" />
                     ) : null}
                     {result.page != null ? (
                       <Chip label={`Page ${result.page}`} size="small" variant="outlined" />

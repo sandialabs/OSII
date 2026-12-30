@@ -1,3 +1,4 @@
+from osii.domain.file_visibility import excluded_source, system_file
 from pathlib import Path
 import re
 import sqlite3
@@ -45,7 +46,7 @@ def scan_folders_catalog(osii_store: Path) -> list[dict]:
         folder_id = node.get("folder_id")
         folder_path = node.get("path_hint", "")
 
-        if not folder_id:
+        if not folder_id or excluded_source(folder_path):
             continue
 
         normalized_path = str(folder_path).strip().replace("\\", "/").strip("/")
@@ -75,7 +76,7 @@ def scan_files_catalog(osii_store: Path) -> list[dict]:
     seen_source_relpaths: set[str] = set()
 
     def add_entry(source_relpath: str | None, file_id: str | None) -> None:
-        if not file_id:
+        if not file_id or excluded_source(source_relpath or ""):
             return
         normalized_relpath = str(source_relpath or "").replace("\\", "/").strip("/")
         if file_id in seen_file_ids:
@@ -121,6 +122,8 @@ def scan_files_catalog(osii_store: Path) -> list[dict]:
                 continue
             status = provenance.get("provenance", {}).get("status")
             if status not in {"done", "partial", "metadata_only"}:
+                continue
+            if system_file(meta.get("file", {}).get("filename")):
                 continue
             add_entry(
                 meta.get("file", {}).get("source_relpath"),

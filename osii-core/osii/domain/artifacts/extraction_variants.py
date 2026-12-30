@@ -295,13 +295,18 @@ def extract_document_variant(
     make_primary: bool | None = None,
     dispatcher=None,
     operation_id: str | None = None,
+    expected_file_id: str | None = None,
+    processing_provenance: dict | None = None,
 ) -> dict:
     """Run an extractor in isolation, then atomically register its output."""
     if dispatcher is None:
         from osii.extraction.dispatcher import dispatch_extract
         dispatcher = dispatch_extract
 
-    file_id = compute_file_id(source_path)
+    from osii.processor_sdk.diagnostics import retry_file_access
+    file_id = retry_file_access(lambda: compute_file_id(source_path))
+    if expected_file_id and file_id != expected_file_id:
+        raise ValueError("Original changed. Use Intake to register the new file.")
     scope = {"scope_type": "object", "file_id": file_id}
     expert_context = resolve_expert_context(osii_root, scope, expert_context)
     with tempfile.TemporaryDirectory(prefix="ox-") as temporary:
@@ -348,6 +353,9 @@ def extract_document_variant(
                 artifacts.append(Artifact(id=row["id"], kind=row["kind"], media_type=row["type"],
                     data_base64=base64.b64encode(path.read_bytes()).decode(), source_origin=row.get("source_origin", {})))
         request_id = operation_id or str(uuid.uuid4())
+        # Keep a usable partial result without consuming the successful retry's receipt.
+        if result.get("error"):
+            request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{request_id}:partial:{result['error']}"))
         request = ExtractionRequest(request_id=request_id, document=DocumentInput(file_id=file_id,
             filename=source_path.name, media_type=meta["file"]["mime"]), config=extractor_config or {}, expert_context=expert_context)
         response = ExtractionResponse(request_id=request_id, processor=descriptor, segments=segments, artifacts=artifacts,
@@ -355,12 +363,14 @@ def extract_document_variant(
         index = _load_index(osii_root, file_id)
         previous = next((item for item in index["variants"] if item["id"] == index.get("primary_id")), None)
         same_method = previous and previous.get("extractor", {}).get("name") == extractor_actual
-        promote = bool(make_primary) or not index.get("primary_id") or (make_primary is None and bool(same_method))
+        promote = bool(make_primary) or not index.get("primary_id") or (
+            make_primary is None and bool(same_method) and not result.get("error")
+        )
         source = SourceRecord(file_id, meta["file"]["source_relpath"], source_path.name,
             meta["file"]["mime"], meta["hash"]["sha256"], meta["file"]["size_bytes"],
             {**meta.get("meta", {}), **{key: meta["file"][key] for key in ("mtime_utc", "birthtime_utc") if key in meta["file"]}})
         saved = SidecarProcessingCommitter(osii_root).commit(ProcessingCommit(request_id, file_id, request, response,
-            descriptor, source=source, make_primary=bool(promote), text_separator="",
-            provenance={**provenance.get("config", {}), "expert_context": expert_context,
+            descriptor, source=source, make_primary=bool(promote), text_separator="\n\n" if result.get("pdf_ocr") else "",
+            provenance={**provenance.get("config", {}), **(processing_provenance or {}), "expert_context": expert_context,
                         "expert_context_supplied": bool(expert_context)}))
         return {**result, **saved.result}

@@ -784,3 +784,98 @@ def test_embedding_starts_while_summary_waits_and_reuses_completed_work(
         assert calls == ["summary", "enrichment", "summary"]
     else:
         assert calls == ["summary", "summary", "enrichment"]
+
+
+def test_openai_embedding_settings_require_a_rebuild_even_at_same_dimension(library, monkeypatch):
+    from osii.configuration import load_models_config, save_models_config
+    from osii.model_clients import OpenAICompatibleClient
+    from osii.search import common
+
+    root, fake = library
+    file_id = document(root, "one.txt", "One synthetic indexed paragraph.")
+    original = OpenAICompatibleClient(fake.base_url)
+    monkeypatch.setattr(original, "embed", fake.embed)
+    monkeypatch.setattr(incremental, "create_embedding_client", lambda: original)
+    assert embed(root, [file_id])["completed_documents"] == 1
+    snapshot = published(root)[0]
+
+    advanced = {"embeddings": {"dimensions": 3}}
+    config = load_models_config(root)
+    config["models"]["test"]["advanced"] = advanced
+    save_models_config(config)
+    current = OpenAICompatibleClient(fake.base_url, advanced=advanced)
+    monkeypatch.setattr(current, "embed", fake.embed)
+    monkeypatch.setattr(incremental, "create_embedding_client", lambda: current)
+    with pytest.raises(incremental.IncompatibleIndexError, match="Rebuild the search index"):
+        embed(root, [file_id])
+    with pytest.raises(RuntimeError, match="Rebuild the search index"):
+        common.load_faiss_index(root, directory=snapshot)
+
+    assert embed(root, [file_id], rebuild_id="new-vector-settings")["completed_documents"] == 1
+    assert common.load_faiss_index(root, directory=published(root)[0]).d == 3
+
+
+def test_embedding_rate_limit_does_not_retry_each_chunk(library, monkeypatch):
+    from osii.openai_transport import ModelRequestLimit
+
+    root, client = library
+    file_ids = [document(root, name, text) for name, text in (
+        ("one.txt", "One synthetic paragraph."),
+        ("two.txt", "Two synthetic paragraphs."),
+    )]
+    calls = []
+
+    def limited(*, model, texts):
+        calls.append(texts)
+        raise ModelRequestLimit("Provider rate limit")
+
+    monkeypatch.setattr(client, "embed", limited)
+    with pytest.raises(incremental.IncrementalEmbeddingError) as failed:
+        embed(root, file_ids, batch_size=2)
+    assert failed.value.report["failures"] == dict.fromkeys(file_ids, "Provider rate limit")
+    assert len(calls) == 1
+
+
+def test_dense_passages_keep_the_tail_and_checkpoint_the_pooled_vector(library, monkeypatch):
+    root, client = library
+    text = "letters " * 54 + "final word"
+    doc = document(root, "dense.txt", text)
+    original = client.embed
+
+    def limited(*, model, texts):
+        if max(map(len, texts)) > 200:
+            raise ValueError("model context length exceeded")
+        return original(model=model, texts=texts)
+
+    monkeypatch.setattr(client, "embed", limited)
+    assert not embed(root, [doc])["failures"]
+    _, rows, vectors = published(root)
+    assert len(rows) == 1
+    assert rows[0]["pooled_parts"] == len(client.calls[-1]) == 3
+    assert "".join(client.calls[-1]) == text
+    assert not rows[0]["truncated"]
+    assert np.isclose(np.linalg.norm(next(iter(vectors.values()))), 1)
+    client.calls.clear()
+    assert embed(root, [doc])["reused_chunks"] == 1
+    assert published(root)[1][0]["pooled_parts"] == 3
+    assert not client.calls
+
+
+def test_truncated_vector_is_refreshed_without_repeating_healthy_chunks(library):
+    root, client = library
+    first = document(root, "first.txt", "unchanged")
+    second = document(root, "second.txt", "text with a tail")
+    embed(root, [first, second])
+    _, rows, _ = published(root)
+    item = next(r for r in rows if r["file_id"] == second)
+    item["truncated"] = True
+    from contextlib import closing
+
+    with closing(sqlite3.connect(ensure_embeddings_dir(root) / "incremental.sqlite3")) as db:
+        db.execute("UPDATE vectors SET row_json=? WHERE key=?", (json.dumps(item), item["embedding_key"]))
+        db.commit()
+    client.calls.clear()
+    assert not embed(root, [first, second])["failures"]
+    assert len(client.calls) == 1
+    assert "".join(client.calls[0]) == "text with a tail"
+    assert not any(row["truncated"] for row in published(root)[1])
